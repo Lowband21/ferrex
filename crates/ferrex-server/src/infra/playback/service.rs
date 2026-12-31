@@ -1045,6 +1045,16 @@ impl Playbacks {
         lock(&self.cue_reports).allow(account, Instant::now())
     }
 
+    /// Automatic retention waits for direct readers and converted streams,
+    /// including devices that are still playing their most recent download.
+    pub(crate) fn watching_file(&self, file: Uuid) -> bool {
+        lock(&self.originals).iter().any(|(viewer, load)| {
+            viewer.media_file_id == file && load.goes_on()
+        }) || lock(&self.live).values().any(|live| {
+            live.viewer.media_file_id == file && live.idle() < AWAY_AFTER
+        })
+    }
+
     /// Discretionary file reads yield to a viewer or a converter. Avoid
     /// allocating a viewer list or consulting the database on every poll.
     pub(super) fn busy_for_markers(&self) -> bool {

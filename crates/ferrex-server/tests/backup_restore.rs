@@ -1068,3 +1068,93 @@ async fn nothing_in_a_backup_needs_what_is_left_out(
     assert_eq!(missing, Vec::<String>::new());
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn broadcast_archive_restores_the_edition_and_its_private_trash_state(
+    pool: PgPool,
+) -> Result<()> {
+    let (home, store) = home_with(EVERY_5)?;
+    let disk = tempfile::tempdir()?;
+    let [owner, other, origin, item, file] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    let library = Uuid::new_v5(&origin, b"recorded-films");
+    let settings = format!(
+        "[storage]\ndirectory='{}'\n[[sources]]\nid='{origin}'\nkind='xtream'\nname='Television'\nusers=['{owner}']\n",
+        disk.path().display()
+    );
+    let config = home.path().join("live-tv.toml");
+    fs::write(&config, &settings)?;
+    let root = disk.path().join(".ferrex-dvr-v1");
+    let media = root.join("media");
+    fs::create_dir_all(&media)?;
+    let path = media.join(format!("{item}.mkv"));
+    fs::write(&path, b"local recording")?;
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES ($1,'one','One'),($2,'two','Two')")
+        .bind(owner).bind(other).execute(&pool).await?;
+    let roots = json!({"folder":root,"libraries":[{"library":library,"origin":origin,"name":"Recordings",
+        "episodic":false,"everyone":false,"audience":[owner]}]});
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT ferrex.broadcast_configure($1)")
+            .bind(roots)
+            .fetch_one(&pool)
+            .await?
+    );
+    let data = json!({"item":item,"file":file,"home":library,"library":library,"origin":origin,"owner":owner,
+        "path":path,"filename":format!("{item}.mkv"),"bytes":15,"duration_ms":45_000,
+        "technical":{"broadcast":{"recording":item}},"title":"Morning news","station":"Television","aired":1_800_000_000});
+    let published: serde_json::Value =
+        sqlx::query_scalar("SELECT ferrex.broadcast_publish($1)")
+            .bind(data)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(published["item"], json!(item));
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT ferrex.broadcast_trash($1, true)"
+        )
+        .bind(item)
+        .fetch_one(&pool)
+        .await?
+    );
+    let ledger = json!({"history":{(owner.to_string()):{(item.to_string()):1_800_000_000}}});
+    sqlx::query(
+        "INSERT INTO ferrex.broadcast_state(revision,ledger) VALUES (7,$1)",
+    )
+    .bind(&ledger)
+    .execute(&pool)
+    .await?;
+    let made = Backups::default()
+        .make(pool.clone(), &store, &NOTHING, Why::Schedule)
+        .await?;
+    let archive = Places::of(&store).folder.join(made.name);
+    assert_eq!(
+        archive::home_file(&archive, "live-tv.toml")?.as_deref(),
+        Some(settings.as_bytes())
+    );
+    fs::remove_file(&config)?;
+    fs::write(&path, b"the disk stayed mounted")?;
+    lose(&pool).await?;
+    before_start(&pool, &store).await?;
+    assert_eq!(fs::read_to_string(config)?, settings);
+    assert_eq!(fs::read_to_string(path)?, "the disk stayed mounted");
+    let saved: (i64, serde_json::Value) =
+        sqlx::query_as("SELECT revision,ledger FROM ferrex.broadcast_state")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(saved, (7, ledger));
+    let recovered:(Uuid,bool,bool,bool,bool)=sqlx::query_as(
+        "SELECT a.file_id,a.trashed,f.is_available,
+         ferrex.content_account_can_read_library($2,a.home),ferrex.content_account_can_read_library($3,a.home)
+         FROM ferrex.broadcast_assets a JOIN ferrex.media_files f ON a.file_id=f.id WHERE a.recording=$1")
+        .bind(item).bind(owner).bind(other).fetch_one(&pool).await?;
+    assert_eq!(recovered, (file, true, false, true, false));
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT ferrex.broadcast_trash($1, false)"
+        )
+        .bind(item)
+        .fetch_one(&pool)
+        .await?
+    );
+    Ok(())
+}

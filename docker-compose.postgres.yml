@@ -18,6 +18,8 @@ services:
       - ./config:/config
       # Your films and series. Put the folder with them on the left.
       - ./media:/media:ro
+      # Optional Live TV storage. Create this folder with write access for Ferrex.
+      # - ./recordings:/recordings
     ports:
       - 3000:3000
     depends_on:

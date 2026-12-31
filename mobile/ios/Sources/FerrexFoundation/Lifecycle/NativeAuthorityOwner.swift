@@ -88,6 +88,7 @@ public final class NativeAuthorityOwner {
     private var cachePermit: ScopedContentCache.Permit?
     private var currentMedia: UUID?
     private var catalogMedia: NativeMediaSession?
+    private weak var broadcastPlayer: AVPlayer?
     private var savedMediaLogin: UUID?
 
     /// The request whose item is loaded (`currentMedia` is its file).
@@ -560,6 +561,7 @@ public final class NativeAuthorityOwner {
     /// kept, parked at its position, and Play loads it again once permits are
     /// bound again. `keepingItem` is false when the session itself ends.
     private func revoke(retireConnection: Bool, keepingItem: Bool = true) {
+        stopBroadcast()
         endExcerpt()
         if savedMediaLogin == nil || !keepingItem || endingSession { releaseCatalogMedia() }
         let interrupted = keepingItem && !endingSession ? interruptedItem() : nil
@@ -665,6 +667,7 @@ public final class NativeAuthorityOwner {
             }
         case .backgrounded:
             interruptStory()
+            stopBroadcast()
             endExcerpt()
             reportProgress()
             foreground = false
@@ -898,6 +901,7 @@ public final class NativeAuthorityOwner {
     /// capability.
     func proxyChanged(enabled: Bool) {
         guard enabled, connection.profile?.direct == true else { return }
+        stopBroadcast()
         endExcerpt()
         if currentMedia != nil { mediaStopped(.proxyIsolation) }
     }
@@ -1217,6 +1221,7 @@ public final class NativeAuthorityOwner {
     /// Closes the player: the loaded or parked item is released after a last
     /// checkpoint, and the session, its route and caches stay.
     public func stopPlayback() {
+        stopBroadcast()
         endExcerpt()
         releaseCatalogMedia()
         checkpoint()
@@ -2035,6 +2040,7 @@ public final class NativeAuthorityOwner {
             // Refused before anything loads; the session is untouched.
             throw PlaybackTransportError.proxyIsolationUnavailable
         }
+        stopBroadcast()
         endExcerpt()
         releaseCatalogMedia()
         if !continuing {
@@ -2558,6 +2564,7 @@ public final class NativeAuthorityOwner {
         if connection.profile?.direct == true, !PlaybackCookieLease.systemProxyIsDisabled() {
             throw PlaybackTransportError.proxyIsolationUnavailable
         }
+        stopBroadcast()
         endExcerpt()
         played.film.allow(allowedNow)
         let file = played.file
@@ -2585,6 +2592,31 @@ public final class NativeAuthorityOwner {
     }
 
     private func endExcerpt() { excerpt?.stop() }
+
+    /// The ticket only authorizes one HLS feed. This player has neither
+    /// login cookies nor an ordinary playback journal or companion target.
+    public func openBroadcast(screen: UUID, key: UUID) throws -> AVPlayer {
+        guard foreground, nativelyVerified, canBrowse, currentMedia == nil,
+              loading == nil, catalogMedia == nil, !playIntent, requested == nil,
+              storyHold == nil, media.routeUserCommand == nil,
+              let host = connection as? DirectConnectionHost else { throw NativeRequestError.stale }
+        if connection.profile?.direct == true, !PlaybackCookieLease.systemProxyIsDisabled() {
+            throw PlaybackTransportError.proxyIsolationUnavailable
+        }
+        let url = try host.broadcastManifest(screen: screen, key: key)
+        endExcerpt()
+        stopBroadcast()
+        let tuned = BroadcastPlayback.player(at: url)
+        broadcastPlayer = tuned
+        return tuned
+    }
+
+    public func stopBroadcast(_ expected: AVPlayer? = nil) {
+        guard let current = broadcastPlayer, expected == nil || expected === current else { return }
+        broadcastPlayer = nil
+        current.pause()
+        current.replaceCurrentItem(with: nil)
+    }
 
     // MARK: Waiting for AVPlayer
 
@@ -3092,6 +3124,7 @@ public final class NativeAuthorityOwner {
 
     private func command(_ command: NativeMediaSession.Command, precise: Bool = false) {
         interruptStory()
+        stopBroadcast()
         endExcerpt()
         wake() // a remote command can be the first thing a suspended process does
         redialIfPending()
@@ -3290,6 +3323,7 @@ extension NativeAuthorityOwner {
               currentMedia == nil, loading == nil, parked == nil, requested == nil, media.routeUserCommand == nil,
               (catalogMedia == nil || catalogMedia === proposed),
               min(verifiedDeadline, deadline) > now else { throw NativeRequestError.stale }
+        stopBroadcast()
         if catalogMedia == nil {
             try proposed.start(observeSystemEvents: platformEvents)
             media.removeRemoteCommands()
@@ -3351,6 +3385,7 @@ extension NativeAuthorityOwner {
               requested == nil, media.routeUserCommand == nil, deadline > now,
               catalogMedia == nil || (catalogMedia === proposed && savedMediaLogin == key.id)
         else { throw NativeRequestError.stale }
+        stopBroadcast()
         if catalogMedia == nil {
             try proposed.start(observeSystemEvents: platformEvents)
             media.removeRemoteCommands()

@@ -45,7 +45,8 @@ let clientTargets: [Target] = !stagesClient ? [] : [
         // REMOTE_DEPENDENCY
         "FerrexClient", "FerrexDesign", "FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi",
         .product(name: "FlatBuffers", package: "flatbuffers"),
-    ], path: "AppTests", resources: [.copy("Fixtures/PresentationCorpus"), .copy("Fixtures/RemoteCorpus")]),
+    ], path: "AppTests", resources: [.copy("Fixtures/PresentationCorpus"), .copy("Fixtures/RemoteCorpus"),
+                                     .copy("Fixtures/BroadcastCorpus")]),
 ]
 #else
 let clientProducts: [Product] = []

@@ -73,6 +73,8 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     private var foreignCookies = 0
     private var redirect: URL?
     private var streams: [String: Stream] = [:]
+    private let screenKey = UUID().uuidString.lowercased()
+    private var recording: [String: Data] = [:]
     private var subtitles: [String: Data] = [:]
     private var accountWishes: [String: String] = [:]
     private var markers: [[String: Any]] = []
@@ -232,6 +234,26 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         return (session, address("main.m3u8"))
     }
 
+    /// Like the recorder, this EVENT timeline grows without changing
+    /// earlier segments. The simulator supplies fMP4 pictures in memory.
+    func publishRecording(_ pieces: [Data], through count: Int) -> String {
+        let root = "/__ferrex_connect/\(capability)/api/v1/live/screens/\(mediaID.uuidString.lowercased())/"
+        func part(_ name: String) -> String { "\(name)?key=\(screenKey)" }
+        let index = root + part("index.m3u8")
+        var files = [root + part("header.mp4"): pieces[0]]
+        var playlist = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n"
+            + "#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n"
+            + "#EXT-X-MAP:URI=\"\(part("header.mp4"))\"\n"
+        for (number, bytes) in pieces.dropFirst().prefix(count).enumerated() {
+            let name = part("\(number).m4s")
+            files[root + name] = bytes
+            playlist += "#EXTINF:4.000,\n\(name)\n"
+        }
+        files[index] = Data(playlist.utf8)
+        lock.withLock { recording = files }
+        return index
+    }
+
     /// Hold a subtitle file from beside the film. Returns its address as the server says it. A `late` one is on its
     /// way until `sendSubtitles()`.
     func addSubtitles(_ text: String, name: String, late: Bool = false) -> String {
@@ -329,6 +351,15 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
                 otherHostNameRequests += 1
                 if !cookie.isEmpty { cookiesToOtherHostName += 1 }
                 return (403, [:], Data())
+            }
+            if let piece = recording[target], method == "GET" || method == "HEAD" {
+                if headers["authorization"] != nil || headers["cookie"] != nil {
+                    leakedAccountHeaders += 1
+                    return (401, [:], Data())
+                }
+                mediaRequests += 1
+                let kind = target.contains(".m3u8?") ? "application/vnd.apple.mpegurl" : "video/mp4"
+                return (200, ["Content-Type": kind, "Content-Length": String(piece.count)], method == "HEAD" ? Data() : piece)
             }
             if target == path + "/ticket?transport=cookie_v1" && method == "GET" {
                 guard headers["authorization"] == "Bearer \(login)", headers["cookie"] == nil else {

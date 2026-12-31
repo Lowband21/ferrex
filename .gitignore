@@ -63,6 +63,8 @@ test-media/
 *.ts
 *.mts
 *.m2ts
+# Synthetic silent AAC transport for the growing recording decoder test
+!crates/ferrex-server/tests/fixtures/broadcast/silent.ts
 
 # Database
 *.db

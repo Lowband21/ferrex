@@ -409,9 +409,20 @@ async fn known(
     let hidden = !corpus.permits_library(id)
         || demo_mode::is_demo_mode(state) && !demo_mode::is_demo_library(&id);
     let library = state.unit_of_work().libraries.get_library(id).await?;
-    library
+    let library = library
         .filter(|_| !hidden)
-        .ok_or_else(|| AppError::not_found("There is no such library"))
+        .ok_or_else(|| AppError::not_found("There is no such library"))?;
+    if state
+        .broadcast
+        .get()
+        .await
+        .is_some_and(|live| live.manages(id.0))
+    {
+        return Err(AppError::conflict(
+            "This library is managed under Live TV",
+        ));
+    }
+    Ok(library)
 }
 
 /// Whether a library can be like that. Returns where its folders really are.
@@ -490,6 +501,16 @@ async fn checked(
         let path = resolve_configured_root(&path).await.map_err(|error| {
             refuse(format!("The folder {folder} cannot be used: {error}"))
         })?;
+        if state
+            .broadcast
+            .get()
+            .await
+            .is_some_and(|live| live.overlaps(&path))
+        {
+            return Err(AppError::conflict(
+                "Choose a folder outside the recording storage",
+            ));
+        }
         if !paths.contains(&path) {
             paths.push(path.clone());
             new.push(path);

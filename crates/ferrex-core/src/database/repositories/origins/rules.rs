@@ -91,7 +91,9 @@ pub async fn replace(
              )
              SELECT $1, $2, library.id, $4, $5, $6, $7, $8
              FROM ferrex.libraries library
-             WHERE library.id = $3 AND library.library_type = $9",
+             WHERE library.id = $3 AND library.library_type = $9
+               AND NOT EXISTS (SELECT FROM ferrex.broadcast_roots recording
+                               WHERE recording.library_id = library.id)",
             origin,
             holds,
             rule.library.0,
@@ -104,7 +106,7 @@ pub async fn replace(
         );
         if added.execute(&mut *connection).await?.rows_affected() == 0 {
             return Err(MediaError::InvalidMedia(format!(
-                "Choose a library of {holds} for these titles"
+                "Choose a library of {holds} outside Live TV for these titles"
             )));
         }
     }

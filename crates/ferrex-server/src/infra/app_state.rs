@@ -46,6 +46,7 @@ use crate::demo::DemoCoordinator;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) broadcast: Arc<crate::infra::broadcast::Host>,
     inspector: Arc<Inspector>,
     playbacks: Arc<Playbacks>,
     pub(crate) music_audio: crate::handlers::catalog::audio::Conversions,
@@ -139,6 +140,7 @@ impl AppState {
             inspector,
             playbacks,
             music_audio: Default::default(),
+            broadcast: Default::default(),
             context,
             discovery_model_settings_lock: Arc::new(Mutex::new(())),
             discovery_runtime: None,

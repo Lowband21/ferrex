@@ -22,7 +22,7 @@ pub(crate) use watch_party::{
     start_programme,
 };
 
-pub(super) fn backend_request() -> BackendRequest {
+pub(in crate::domains::ui) fn backend_request() -> BackendRequest {
     #[cfg(all(test, feature = "mpv"))]
     if std::env::var("FERREX_TEST_NULL_OUTPUT").as_deref() == Ok("1") {
         return BackendRequest::NativeWindowProbe;
@@ -30,7 +30,7 @@ pub(super) fn backend_request() -> BackendRequest {
     BackendRequest::Auto
 }
 
-pub(super) fn supported(state: &State) -> bool {
+pub(in crate::domains::ui) fn supported(state: &State) -> bool {
     ferrex_player_playback::video::embedded_playback_ready(
         &state.domains.player.state,
         backend_request(),
@@ -39,7 +39,7 @@ pub(super) fn supported(state: &State) -> bool {
 
 /// Recheck on the tap and after asynchronous open and range work. Never
 /// displace a newly admitted movie, channel or party with an older reply.
-pub(super) fn can_start(state: &State) -> bool {
+pub(in crate::domains::ui) fn can_start(state: &State) -> bool {
     state.catalog.listening.is_none() && available(state)
 }
 

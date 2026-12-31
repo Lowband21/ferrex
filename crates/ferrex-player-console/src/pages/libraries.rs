@@ -267,7 +267,7 @@ fn explained<'a>(
     let content = Column::new()
         .push(now)
         .push(facts)
-        .push(title(kit, "Folders"))
+        .push((!one.recordings).then(|| title(kit, "Folders")))
         .extend(folders)
         .push(none)
         .push((!one.ended.is_empty()).then(|| title(kit, "Last scans")))
@@ -292,7 +292,11 @@ fn explained<'a>(
     let all = Column::new()
         .push(bar(kit, one.name.as_str()))
         .push(scroll(kit, content))
-        .push(actions.map(|all| footer(kit, all)));
+        .push(
+            actions
+                .filter(|_| !one.recordings)
+                .map(|all| footer(kit, all)),
+        );
     surface(Paint::fill(tone::raised()), all).fill().into()
 }
 

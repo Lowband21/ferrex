@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.origin_rules (\n                 origin_id, holds, library_id, sections, languages, min_height,\n                 adult, unsure\n             )\n             SELECT $1, $2, library.id, $4, $5, $6, $7, $8\n             FROM ferrex.libraries library\n             WHERE library.id = $3 AND library.library_type = $9\n               AND NOT EXISTS (SELECT FROM ferrex.broadcast_roots recording\n                               WHERE recording.library_id = library.id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "TextArray",
+        "TextArray",
+        "Int4",
+        "Bool",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c1d0651bbcdfa49d60691b899160f2af2ee3dc93acc130ed5f28d76440339ed1"
+}

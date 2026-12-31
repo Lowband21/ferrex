@@ -75,6 +75,7 @@ fn token(access: &str) -> AuthToken {
 fn library(id: LibraryId) -> Library {
     Library {
         id: id.0,
+        recordings: false,
         name: "Films".into(),
         kind: Kind::Films,
         on: true,

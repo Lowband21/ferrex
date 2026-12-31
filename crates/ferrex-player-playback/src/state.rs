@@ -86,6 +86,8 @@ pub enum ChannelLineupAction {
 /// reported for it, and no other device can take it over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Untitled {
+    /// A server-owned live buffer or a recording still in progress.
+    Broadcast(String),
     /// A catalog rendition with a library-qualified position writer.
     Catalog,
     /// A trailer, with the words that say so: "Dune (2021) · Trailer".
@@ -646,8 +648,11 @@ impl PlayerDomainState {
     }
 
     pub(crate) fn named_title(&self) -> Option<&str> {
-        if let Some(Untitled::Trailer(words) | Untitled::ExtraScene(words)) =
-            &self.untitled
+        if let Some(
+            Untitled::Trailer(words)
+            | Untitled::ExtraScene(words)
+            | Untitled::Broadcast(words),
+        ) = &self.untitled
         {
             return Some(words);
         }

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origins\n         SET uses = CASE WHEN id = ANY($1::uuid[])\n             THEN array_append(uses, 'live')\n             ELSE array_remove(uses, 'live') END\n         WHERE kind = 'xtream' AND removed_at IS NULL\n           AND ('live' = ANY(uses)) IS DISTINCT FROM (id = ANY($1::uuid[]))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f18dc12fb281e827266c9e6b9d8a2ee05dfd032ed8e1e97e8989623d45b36a4c"
+}

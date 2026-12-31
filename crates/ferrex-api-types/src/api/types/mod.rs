@@ -3,6 +3,7 @@
 //! specialized namespaces instead of the entire API layer.
 
 pub mod admin;
+pub mod broadcast;
 pub mod catalog;
 pub mod catalog_indices;
 pub mod channels;

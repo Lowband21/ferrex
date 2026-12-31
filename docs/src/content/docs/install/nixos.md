@@ -71,3 +71,13 @@ services.ferrex.settings.backup.folder = "/mnt/backup/ferrex";
 ```
 
 Create the backup directory and give the `ferrex` user write access. Verify that the intended disk is mounted before switching.
+
+### Recording volume
+
+For [Live TV](/operator/live-tv/), mount a separate disk or create a dedicated directory outside every scanned library. Give the Ferrex service user write access. If the directory is outside the service's writable paths, grant access in the module.
+
+```nix
+services.ferrex.recordingFolder = "/mnt/recordings";
+```
+
+After switching, enter the same path in **Libraries → Live TV**. This option adds the directory to the service's writable paths. The module leaves a missing folder alone. Keep provider logins out of the Nix store and back up the recording directory separately.

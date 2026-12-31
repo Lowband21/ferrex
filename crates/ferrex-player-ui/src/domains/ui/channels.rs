@@ -1,5 +1,6 @@
 //! Ordinary desktop channel authoring. Opening, previewing and saving stay silent.
 pub mod authoring;
+pub mod broadcast;
 mod feedback;
 pub mod keypad;
 pub mod lineup;
@@ -42,6 +43,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Default)]
 pub struct ChannelsState {
+    pub broadcast: broadcast::Live,
     pub(crate) programme_art: programme_art::Cache,
     #[cfg(test)]
     pub(crate) source_restore_test_port:
@@ -262,6 +264,7 @@ pub enum FiniteReviewMenuMessage {
 }
 #[derive(Debug, Clone)]
 pub enum ChannelsMessage {
+    Broadcast(Box<broadcast::Message>),
     ProgrammeArtwork(
         Uuid,
         Option<
@@ -1032,6 +1035,9 @@ pub fn update(
             ..Default::default()
         };
     }
+    if let ChannelsMessage::Broadcast(message) = message {
+        return broadcast::update(state, *message);
+    }
     if let ChannelsMessage::PlayerRecovery(choice) = message {
         return player_recovery::choose(state, choice);
     }
@@ -1431,6 +1437,7 @@ pub fn update(
     }
     match message {
         ChannelsMessage::Scoped(..)
+        | ChannelsMessage::Broadcast(_)
         | ChannelsMessage::UpcomingAction(..)
         | ChannelsMessage::FiniteReviewMenu(_)
         | ChannelsMessage::Personal(_)
@@ -2731,6 +2738,9 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     if let Some(editor) = super::artwork::editor_view(state) {
         return editor;
     }
+    if state.domains.ui.state.channels.broadcast.open {
+        return broadcast::view(state);
+    }
     if !state.interface_mode.is_tenfoot()
         && !state.domains.ui.state.channels.personal_finite
     {
@@ -2739,7 +2749,16 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         let dispatch =
             |message| UiMessage::from(ChannelsMessage::Personal(message));
         let view = personal::view(personal, state).map(dispatch);
-        let view = if let Route::Board(id) = personal.presentation.route
+        let view = if personal.presentation.route == Route::Directory {
+            let c = personal::PresentationContext::new(state);
+            column![
+                container(broadcast::entry(c))
+                    .padding([c.scale(6.), c.inset()]),
+                view
+            ]
+            .height(Length::Fill)
+            .into()
+        } else if let Route::Board(id) = personal.presentation.route
             && let Some(board) = personal.boards.get(&id)
         {
             let c = personal::PresentationContext::new(state);

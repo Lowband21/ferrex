@@ -12,6 +12,7 @@ pub mod app_state;
 /// Who makes a change and from where, and how it gets on record.
 pub mod author;
 pub mod backup;
+pub mod broadcast;
 /// Server-side cache adapters for media batch payloads.
 pub mod cache;
 /// Background scalar catalog lifecycle.

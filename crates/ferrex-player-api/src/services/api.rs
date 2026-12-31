@@ -768,6 +768,11 @@ pub trait ApiService: Send + Sync + Debug {
         query: MediaQuery,
     ) -> RepositoryResult<Vec<MediaWithStatus>>;
 
+    /// Bind live actions to the login and server at the time of the gesture.
+    fn broadcast_api(&self) -> Option<crate::broadcast::BroadcastApi> {
+        None
+    }
+
     /// Capture synchronously before queueing any personal-channel effect.
     /// The handle fences every later read and immutable write to this login.
     fn personal_channel_api(

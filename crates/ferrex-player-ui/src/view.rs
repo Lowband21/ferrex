@@ -1074,7 +1074,10 @@ fn view_player(
             state.domains.ui.state.size_provider.scale,
             crate::remote::party::transport(state),
             DomainMessage::Player,
-            |size| player::cut::controls_row(state, size),
+            |size| {
+                ui::channels::broadcast::transport(state, size)
+                    .or_else(|| player::cut::controls_row(state, size))
+            },
         )
     }
 }

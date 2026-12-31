@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ferrex.broadcast_configure($1) AS \"configured!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "configured!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d158fe80cac1954521fcd67ac40d11a7ded5a11d185e4e8ace6151cbf76be962"
+}

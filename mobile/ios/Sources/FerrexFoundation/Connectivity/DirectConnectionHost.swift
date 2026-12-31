@@ -191,6 +191,15 @@ public final class DirectConnectionHost {
         return (answer.body, answer.status)
     }
 
+    /// Construct the one permitted playlist from typed identifiers. Never
+    /// let a guide or a provider supply an absolute URL to a native decoder.
+    func broadcastManifest(screen: UUID, key: UUID) throws -> URL {
+        guard let route, !invalidating else { throw Failure.stale }
+        return try Self.resolve(route: route,
+                                path: "api/v1/live/screens/\(screen.uuidString.lowercased())/index.m3u8",
+                                query: [URLQueryItem(name: "key", value: key.uuidString.lowercased())])
+    }
+
     /// Only path components; callers cannot replace the capability authority
     /// or escape its prefix with an absolute URL, query or encoded separator.
     static func resolve(route: URL, path: String, query: [URLQueryItem]) throws -> URL {

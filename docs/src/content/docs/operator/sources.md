@@ -57,6 +57,8 @@ If a title is in your libraries under a wrong name, choose **It is another title
 
 Who sees a title depends on its [library](/operator/auth-security/), as with your own files. To keep a source to some accounts, open it and choose **Only these accounts** under **Who may watch**. Others still see its titles and read why they cannot play them.
 
+An Xtream account can also supply [Live TV](/operator/live-tv/). Enable the channels under **Libraries → Live TV**. Both uses share the login, the provider’s connection limit and **Who may watch**. You can restrict live access further and choose who can see local recordings in Live TV. Recording libraries cannot take on-demand titles. Recordings stay off shares, including after you add them to another library.
+
 ## Share with a friend's server
 
 Your friend looks after their own server, and you after yours. You decide what they may use, and they decide which of their people may watch it. Sharing goes one way. If your friend wants to share with you as well, they invite you in turn.

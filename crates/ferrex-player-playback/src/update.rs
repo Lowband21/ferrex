@@ -2500,7 +2500,11 @@ where
         PlayerMessage::SetStreamSource(source) => {
             state.is_resolving_stream_url = false;
             state.stream_url_resolution_failed = false;
-            let display_url = source.uri().as_str().to_string();
+            let display_url = if source.broadcast {
+                "Live TV".to_owned()
+            } else {
+                source.uri().as_str().to_string()
+            };
             state.set_playback_source(source);
 
             // If we're already in the Player view (e.g., next/prev episode while playing),

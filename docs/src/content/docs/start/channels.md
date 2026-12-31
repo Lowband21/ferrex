@@ -8,6 +8,12 @@ sidebar:
 
 A channel is a schedule you can pause. In **Channels**, open a card to see the current title and what's next. Choose **Play** or **Resume** to start. You can browse, preview and save without interrupting what's playing.
 
+## Watch a broadcast
+
+For a tuner or IPTV source, open **Channels → Live TV**. Choose a station to watch, or a programme to see its description and schedule a recording. Pause and rewind within the available buffer. **Jump to live** returns to the latest available video.
+
+Open **Recordings** to see what’s scheduled, start an active capture from the beginning or play a finished recording. **Protect** keeps an item safe from automatic cleanup. **Add to Library** files it permanently and preserves your watch history. The [Live TV guide](/operator/live-tv/) covers access, scheduling and storage.
+
 ## Choose what to make
 
 Open **New channel** or **Make a channel**.

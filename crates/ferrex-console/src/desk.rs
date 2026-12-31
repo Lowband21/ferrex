@@ -107,6 +107,8 @@ pub struct Desk {
     unasked: bool,
     /// The open part of the page, if it has several.
     pub tab: Tab,
+    /// Administrator-only setup. Discarded when the tab closes.
+    pub broadcast: crate::broadcast::Panel,
     /// An account that somebody adds or changes, beside the page instead of
     /// an explanation.
     pub account: Option<Draft>,
@@ -174,6 +176,8 @@ pub enum Message {
     Tick(Clock),
     /// The server answered.
     Answered(Ask, Answer),
+    /// A local edit or explicit save on the Live TV tab.
+    Broadcast(crate::broadcast::Action),
     /// Leaves the console. What was typed there waits.
     Leave,
     /// Leaves it for good, with everything that was typed there.
@@ -494,6 +498,14 @@ impl Desk {
         if !self.ends_form(message) {
             return None;
         }
+        if self.tab == Tab::Broadcast && self.broadcast.dirty() {
+            let what = "your Live TV settings".to_owned();
+            return Some(if self.broadcast.busy() {
+                Lost::Sent(what)
+            } else {
+                Lost::Typed(what)
+            });
+        }
         let form = self.unsaved();
         if form.is_some() || !matches!(message, Message::SignOut) {
             return form;
@@ -636,6 +648,19 @@ impl Desk {
     fn act(&mut self, message: Message) -> Vec<Effect> {
         let requests = match message {
             Message::Tick(clock) => self.console.tick(clock),
+            Message::Broadcast(action)
+                if self.tab == Tab::Broadcast
+                    && self.console.access.is_administrator() =>
+            {
+                self.broadcast.edit(action)
+            }
+            Message::Broadcast(_) => vec![],
+            Message::Answered(Ask::Broadcast(number), answer) => {
+                if self.console.access.is_administrator() {
+                    self.broadcast.answer(number, answer)
+                }
+                vec![]
+            }
             Message::Answered(Ask::Form(number), answer) => {
                 self.saved(number, answer)
             }
@@ -701,6 +726,9 @@ impl Desk {
                 requests
             }
             Message::Leave | Message::SignOut => {
+                if matches!(message, Message::SignOut) {
+                    self.broadcast.close();
+                }
                 self.console.review.markers.dismiss_edge();
                 return vec![Effect::Leave];
             }
@@ -1714,6 +1742,7 @@ impl Desk {
     /// a new address waits there until they come back, because it can be seen
     /// only once.
     fn drop_drafts(&mut self) {
+        self.broadcast.close();
         self.account = None;
         self.library = None;
         self.source = None;
@@ -2202,6 +2231,9 @@ impl Desk {
         let viewing = &mut self.console.viewing;
         let days = viewing.days();
         let mut requests = match self.tab {
+            Tab::Broadcast if self.console.access.is_administrator() => {
+                return self.broadcast.edit(crate::broadcast::Action::Reload);
+            }
             Tab::Now => return Vec::new(),
             Tab::History => {
                 let person = viewing.person().map(str::to_owned);

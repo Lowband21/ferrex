@@ -1,5 +1,7 @@
 //! Requests to one account.
 
+mod guide;
+
 use super::{login::Login, wire};
 use crate::{
     array::Entries,
@@ -190,9 +192,13 @@ impl Panel {
         let request = self
             .http
             .get(url)
-            .header(header::RANGE, part.range())
-            // Counting bytes only works on the file as it is.
             .header(header::ACCEPT_ENCODING, "identity");
+        // Some tuners reject even an open-ended byte range on live TV.
+        let request = if folder == "live" && part == Part::default() {
+            request
+        } else {
+            request.header(header::RANGE, part.range())
+        };
         let response = timeout(OPEN, send(request)).await;
         let response = response.map_err(|_| SourceError::Unreachable)??;
         opened(response, part)

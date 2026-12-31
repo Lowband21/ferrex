@@ -185,6 +185,10 @@ pub(super) struct Library {
     /// Whose private library it is, and who else may see it.
     pub private_owner_id: Option<Uuid>,
     pub members: Vec<Uuid>,
+    /// The recorder recreates the audience from its own settings. Without
+    /// this marker a recovered root would become an ordinary empty library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_origin: Option<Uuid>,
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]

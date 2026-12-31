@@ -184,6 +184,7 @@ pub struct PlaybackSource {
     uri: Url,
     title: Option<String>,
     audio_only: bool,
+    pub(crate) broadcast: bool,
     pub(crate) aac_clock: Option<super::AacClock>,
     pub(crate) video_interval: Option<(u64, u64)>,
     pub(crate) music_gain: MusicGain,
@@ -215,6 +216,7 @@ impl PlaybackSource {
             dialogue: None,
             title: None,
             audio_only: false,
+            broadcast: false,
             aac_clock: None,
             video_interval: None,
             music_gain: MusicGain::Off,
@@ -372,6 +374,12 @@ impl PlaybackSource {
 
     pub(crate) fn audio_only(&self) -> bool {
         self.audio_only
+    }
+
+    /// Read the server-selected first segment of an in-progress presentation.
+    pub fn with_broadcast(mut self) -> Self {
+        self.broadcast = true;
+        self
     }
 
     pub fn with_start_paused(mut self, paused: bool) -> Self {

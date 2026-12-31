@@ -321,6 +321,69 @@ async fn soon(file: &Path, wanted: impl Fn(&Value) -> bool) -> Result<()> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "requires a disposable PostgreSQL server"]
+async fn broadcast_roots_recover_closed_until_live_access_is_configured(
+    pool: PgPool,
+) -> Result<()> {
+    let folder = TempDir::new()?;
+    let owner = person(&pool, "viewer").await?;
+    let origin = Uuid::new_v4();
+    let library = Uuid::new_v5(&origin, b"recorded-films");
+    let settings = json!({"libraries":[{"library":library,"origin":origin,"name":"Recordings · North · Films",
+        "episodic":false,"everyone":true,"audience":[]} ]});
+    let configure = || {
+        sqlx::query_scalar::<_, bool>("SELECT ferrex.broadcast_configure($1)")
+            .bind(settings.clone())
+    };
+    let access = || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT ferrex.content_account_can_read_library($1,$2)",
+        )
+        .bind(owner)
+        .bind(library)
+    };
+    assert!(configure().fetch_one(&pool).await?);
+    assert!(access().fetch_one(&pool).await?);
+    // A mixed server folder must keep an existing library's explicit
+    // preference without applying it to the recorder's roots.
+    let music = TempDir::new()?;
+    let albums: Uuid = sqlx::query_scalar(
+        "INSERT INTO libraries (name, library_type, paths, music_lookup)
+         VALUES ('Albums', 'music', ARRAY[$1], true) RETURNING id",
+    )
+    .bind(music.path().to_string_lossy())
+    .fetch_one(&pool)
+    .await?;
+    let keeper = Keeper::start(&pool, folder.path()).await;
+    keeper.write().await?;
+    let saved = parsed(&folder.path().join(LIBRARIES))?;
+    assert!(saved["libraries"].as_array().unwrap().iter().any(|row| {
+        row["recording_origin"] == json!(origin)
+            && row.get("music_lookup").is_none()
+    }));
+    let restored = new_database(&pool).await?;
+    let recovered = Keeper::start(&restored, folder.path()).await;
+    assert!(
+        matches!(
+            recovered.started(),
+            Ok(Start::Restored { libraries: 2, .. })
+        ),
+        "{recovered:?}"
+    );
+    assert_eq!(count(&restored, "broadcast_roots").await?, 1);
+    assert!(!access().fetch_one(&restored).await?);
+    assert!(configure().fetch_one(&restored).await?);
+    assert!(access().fetch_one(&restored).await?);
+    assert_eq!(count(&restored, "libraries").await?, 2);
+    let enabled: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM libraries WHERE music_lookup")
+            .fetch_all(&restored)
+            .await?;
+    assert_eq!(enabled, vec![albums]);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_deleted_database_comes_back_as_the_same_server(
     pool: PgPool,
 ) -> Result<()> {
@@ -1339,7 +1402,7 @@ async fn newer_files_wait_until_they_can_be_used(pool: PgPool) -> Result<()> {
 /// The columns of every table that is kept, and those that are left out on
 /// purpose: what a scan or a sign-in leaves behind, what only means something
 /// inside one database, and revisions, which begin anew.
-const COLUMNS: [(&str, &str, &str); 13] = [
+const COLUMNS: [(&str, &str, &str); 14] = [
     (
         "content_access_server",
         "server_id",
@@ -1349,8 +1412,13 @@ const COLUMNS: [(&str, &str, &str); 13] = [
         "libraries",
         "id name library_type paths scan_interval_minutes enabled created_at \
          auto_scan watch_for_changes analyze_on_scan max_retry_attempts \
-         movie_ref_batch_size private_owner_id",
+         movie_ref_batch_size private_owner_id anime_profile anime_lookup music_lookup",
         "last_scan updated_at",
+    ),
+    (
+        "broadcast_roots",
+        "library_id origin episodic",
+        "everyone audience",
     ),
     (
         "private_library_members",
@@ -1456,7 +1524,10 @@ async fn every_column_is_kept_or_left_out_on_purpose(
              SELECT {columns} FROM ferrex.{table} WHERE false"
         )));
         // These change all the time.
-        if matches!(table, "content_access_server" | "libraries" | "users") {
+        if matches!(
+            table,
+            "content_access_server" | "libraries" | "broadcast_roots" | "users"
+        ) {
             let quiet = left_out.iter().map(|column| (update(column), false));
             statements.extend(quiet);
         }

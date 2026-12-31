@@ -2,6 +2,7 @@
 
 mod activity;
 mod backups;
+mod broadcast;
 mod changes;
 mod connections;
 mod found;
@@ -142,6 +143,9 @@ fn of<'a>(page: Page, desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         Page::Sources => sources::view(desk, kit),
         Page::People if desk.tab == Tab::Accounts => people::view(desk, kit),
         Page::People if desk.tab == Tab::Changes => changes::view(desk, kit),
+        Page::Libraries if desk.tab == Tab::Broadcast => {
+            broadcast::view(desk, kit)
+        }
         Page::Libraries if desk.tab == Tab::Libraries => {
             libraries::view(desk, kit)
         }

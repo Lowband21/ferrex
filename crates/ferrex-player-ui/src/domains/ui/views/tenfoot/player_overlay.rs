@@ -7,6 +7,7 @@
 
 use std::sync::{Mutex, MutexGuard};
 
+use crate::domains::ui::channels::broadcast;
 use crate::{
     common::{
         controller_input::{
@@ -644,9 +645,10 @@ impl TenFootPlayerInputSnapshot {
         Self {
             has_internal_video,
             can_play: transport.can_play(),
-            can_seek: transport.can_seek(player),
-            can_previous: transport.can_previous(player),
-            can_next: transport.can_next(player),
+            can_seek: broadcast::active(state) || transport.can_seek(player),
+            can_previous: broadcast::switching(state)
+                || transport.can_previous(player),
+            can_next: broadcast::switching(state) || transport.can_next(player),
             offer: player.offer().is_some(),
             has_qualities: player.film_choice().is_some(),
             has_details: player.has_film_details(),
@@ -1306,11 +1308,13 @@ fn overlay(
     let status = crate::remote::party::transport(state)
         .hint()
         .unwrap_or_else(|| player_status_label(player));
-    let duration = player.source_duration.unwrap_or(player.last_valid_duration);
-    let remaining = (duration - player.last_valid_position).max(0.0);
-    let ratio = progress_ratio(player.last_valid_position, duration);
-    let elapsed_time =
-        crate::domains::player::view::format_time(player.last_valid_position);
+    let (position, duration) = broadcast::window_time(state).unwrap_or((
+        player.last_valid_position,
+        player.source_duration.unwrap_or(player.last_valid_duration),
+    ));
+    let remaining = (duration - position).max(0.0);
+    let ratio = progress_ratio(position, duration);
+    let elapsed_time = crate::domains::player::view::format_time(position);
     let remaining_time = if duration > 0.0 {
         format!("-{}", crate::domains::player::view::format_time(remaining))
     } else {
@@ -1320,7 +1324,13 @@ fn overlay(
     let top_bar = container(
         row![
             column![
-                text(status).size(14.0 * scale).color(accent()),
+                text(if broadcast::active(state) {
+                    broadcast::label(state)
+                } else {
+                    status.into()
+                })
+                .size(14.0 * scale)
+                .color(accent()),
                 container(text(title).size(28.0 * scale).color(Color::WHITE))
                     .max_height(68.0 * scale)
                     .clip(true),
@@ -1336,7 +1346,16 @@ fn overlay(
 
     let progress_layout = PlayerOverlayLayout::progress_rect(width, height);
     let bar = progress_bar(ratio, scale);
-    let seek = container(if controls.can_seek {
+    let seek = container(if broadcast::active(state) {
+        iced::widget::slider(
+            0.0..=duration.max(1.0),
+            position,
+            PlayerMessage::Seek,
+        )
+        .step(1.)
+        .on_release(PlayerMessage::SeekRelease)
+        .into()
+    } else if controls.can_seek {
         mouse_area(bar)
             .on_press(PlayerMessage::SeekBarPressed)
             .into()
@@ -1476,7 +1495,11 @@ fn overlay(
         },
         command_button(
             OUTPUTS_ID,
-            "Devices",
+            if broadcast::active(state) {
+                "Jump to live"
+            } else {
+                "Devices"
+            },
             PlayerMessage::OpenOutputPicker,
             &focused_id,
             scale,
@@ -1952,6 +1975,14 @@ fn player_status_label(player: &PlayerDomainState) -> &'static str {
 }
 
 fn action_label(state: &State, focused_id: &str) -> String {
+    if broadcast::active(state) {
+        match focused_id {
+            PREVIOUS_ID => return "Previous channel".into(),
+            NEXT_ID => return "Next channel".into(),
+            OUTPUTS_ID => return "Jump to live".into(),
+            _ => {}
+        }
+    }
     if let Some(label) = crate::domains::player::cut::controls_label(state) {
         return label.into();
     }

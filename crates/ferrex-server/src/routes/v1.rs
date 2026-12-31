@@ -92,6 +92,11 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
     Router::new()
         .merge(auth::tv_authorization::public_routes())
         .merge(auth::oidc::routes())
+        // A presentation ticket, checked against its parent on every read.
+        .route(
+            "/api/v1/live/screens/{id}/{asset}",
+            get(crate::handlers::broadcast::delivery),
+        )
         // Public authentication endpoints
         .route(v1::auth::REGISTER, post(auth::handlers::register))
         .route(v1::auth::LOGIN, post(auth::handlers::login))
@@ -278,6 +283,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route(v1::sharing::COLLECTION, get(sharing::collection).put(sharing::set_collection))
         .route(v1::sharing::CHANNEL, get(sharing::channel).put(sharing::set_channel))
         .route(v1::sharing::PLAYLIST, get(sharing::playlist).put(sharing::set_playlist))
+        .merge(crate::handlers::broadcast::routes())
         // Optional channel endpoints, behind the same authentication layer.
         .route("/api/v1/channels", get(channels::list).post(channels::save))
         .route("/api/v1/channels/capabilities", get(channels::capabilities))
@@ -791,6 +797,22 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
 /// ones there too.
 pub(crate) fn admin_routes() -> Router<AppState> {
     let router = Router::new()
+        .route(
+            ferrex_console::broadcast::ACTIVATE,
+            post(crate::infra::broadcast::admin::activate)
+                .layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            ferrex_console::broadcast::LOOKUP,
+            post(crate::infra::broadcast::admin::lookup)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            ferrex_console::broadcast::SETUP,
+            get(crate::infra::broadcast::admin::read)
+                .put(crate::infra::broadcast::admin::save)
+                .layer(axum::extract::DefaultBodyLimit::max(96 * 1024)),
+        )
         .route(
             v1::discovery::BUDGET,
             get(semantic_discovery::budget)

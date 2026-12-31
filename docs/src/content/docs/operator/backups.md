@@ -12,6 +12,8 @@ The archive includes the database and Ferrex's top-level settings and state file
 
 **Back up your media separately.** Downloadable artwork can be rebuilt.
 
+For [Live TV](/operator/live-tv/), save local playlists and guide files separately. Copy the recording folder, including `.ferrex-dvr-v1`, with hidden files and hard links intact. Do this between recordings. Restore the disk at its original path with the matching database backup. Even programmes you added to a permanent library use this disk.
+
 ## Schedule and retention
 
 | Trigger | Default retention |
@@ -74,6 +76,8 @@ NixOS normally sets `AUTH_PASSWORD_PEPPER` in `/var/lib/ferrex/secrets.env` or y
 ## Start from nothing
 
 **Backups → Start from nothing** erases every account and library, watch history, collections, channels and device sessions. Playback and scans stop. The server keeps your media, settings, identity, connections and administrative record. [API keys](/operator/connections/#keys) created in the console stop working when their administrators are deleted. A [key configured by hand](/operator/connections/#a-key-of-your-own) can work again once you create a new administrator. Remove its table if access should end.
+
+A reset also removes recording rules, upcoming timers and the list of saved recordings. The video stays on disk. Ferrex cannot recreate those entries by scanning the folder. The machine retains `live-tv.toml`. Remove its sources before giving someone else control of the server.
 
 Ferrex makes a backup first and cancels the reset if that fails. After restart, create a new [first account](/operator/auth-security/#the-first-account). To reverse the reset, restore that backup. Existing archives still contain the old accounts and data.
 

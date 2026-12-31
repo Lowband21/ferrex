@@ -571,10 +571,15 @@ impl PlayerDomainState {
         let (panel, panel_height) =
             self.build_film_panel(available, scale).unzip();
         let panel_height = panel_height.map_or(0., |height| height + seek_gap);
-        let mut lower = column![]
-            .push(panel)
-            .push(self.build_seek_bar(scale, controls));
-        if !controls.can_seek(self) {
+        // The live shell owns a rolling seek range. A decoder can report
+        // zero duration or only the tail since the most recent seek.
+        let broadcast =
+            matches!(self.untitled, Some(crate::state::Untitled::Broadcast(_)));
+        let mut lower = column![].push(panel);
+        if !broadcast {
+            lower = lower.push(self.build_seek_bar(scale, controls));
+        }
+        if !broadcast && !controls.can_seek(self) {
             let hint = if let Some(hint) = controls.hint() {
                 hint
             } else if self.channel_suspended {
@@ -593,11 +598,11 @@ impl PlayerDomainState {
         // and its fade when the display scale puts the join between pixels.
         let (buttons, button_height) =
             self.build_control_buttons(available, scale, controls);
-        let mut transport_height = panel_height
-            + button_height
-            + inset
-            + seek_gap
-            + player_controls::SEEK_BAR_HIT_ZONE_HEIGHT * scale;
+        let mut transport_height = panel_height + button_height + inset;
+        if !broadcast {
+            transport_height +=
+                seek_gap + player_controls::SEEK_BAR_HIT_ZONE_HEIGHT * scale;
+        }
         let top = player_controls::TOP_BAR_PADDING * scale;
         let title_height = top
             + (if stacked { 88. } else { 44. } + note_height) * scale
@@ -904,18 +909,25 @@ impl PlayerDomainState {
         scale: f32,
         controls: Transport,
     ) -> (Element<'_, PlayerMessage, Theme>, f32) {
-        let time = text(if self.last_valid_duration > 0.0 {
-            format!(
-                "{} / {}",
-                super::view::format_time(self.last_valid_position),
-                super::view::format_time(self.last_valid_duration)
-            )
-        } else {
-            format!(
-                "{} / --:--",
-                super::view::format_time(self.last_valid_position)
-            )
-        })
+        let time = text(
+            if matches!(
+                self.untitled,
+                Some(crate::state::Untitled::Broadcast(_))
+            ) {
+                String::new()
+            } else if self.last_valid_duration > 0.0 {
+                format!(
+                    "{} / {}",
+                    super::view::format_time(self.last_valid_position),
+                    super::view::format_time(self.last_valid_duration)
+                )
+            } else {
+                format!(
+                    "{} / --:--",
+                    super::view::format_time(self.last_valid_position)
+                )
+            },
+        )
         .size(14.0 * scale)
         .color(iced::Color::WHITE);
         // Match the server-backed action. Older rotations advance a whole turn.
@@ -1168,11 +1180,18 @@ impl PlayerDomainState {
             _ => 0.,
         };
         let options = row![
-            icon_button(
-                Icon::Cast,
-                Some(PlayerMessage::OpenOutputPicker),
-                scale
-            ),
+            if matches!(
+                self.untitled,
+                Some(crate::state::Untitled::Broadcast(_))
+            ) {
+                None
+            } else {
+                Some(icon_button(
+                    Icon::Cast,
+                    Some(PlayerMessage::OpenOutputPicker),
+                    scale,
+                ))
+            },
             if let Some(queue) = &self.queue {
                 let hint = match queue.facts.source {
                     QueueSource::OneOff => "Now playing".to_owned(),

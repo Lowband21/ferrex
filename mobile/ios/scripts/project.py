@@ -125,7 +125,8 @@ def generate(stage, *, remote=False, suite=None):
         client_test_sources = [build_file(str(p.relative_to(stage)), "sourcecode.swift")
                                for p in sorted((stage / "AppTests").rglob("*.swift"))]
         client_test_resources = [build_file("AppTests/Fixtures/PresentationCorpus", "folder"),
-                                 build_file("AppTests/Fixtures/RemoteCorpus", "folder")]
+                                 build_file("AppTests/Fixtures/RemoteCorpus", "folder"),
+                                 build_file("AppTests/Fixtures/BroadcastCorpus", "folder")]
     client_settings = {
         # Background audio (UIBackgroundModes) lives in a partial plist: the
         # generated-plist build settings cannot express it.

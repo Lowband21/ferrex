@@ -62,6 +62,8 @@ pub enum Tab {
     Libraries,
     /// How folders are looked after.
     Scanning,
+    /// Broadcast sources and recording limits.
+    Broadcast,
     /// Every source.
     Sources,
     /// What one of them offers.
@@ -90,6 +92,7 @@ impl Tab {
             Self::Changes => "Changes",
             Self::Libraries => "Libraries",
             Self::Scanning => "Folders and scanning",
+            Self::Broadcast => "Live TV",
             Self::Sources => "Sources",
             Self::Catalogue => "Catalogue",
             Self::Taking => "Rules",
@@ -110,6 +113,7 @@ impl Tab {
             Self::Rules | Self::Scanning => SETTINGS,
             Self::Changes => CHANGES,
             Self::Libraries => libraries::LIBRARIES,
+            Self::Broadcast => crate::broadcast::SETUP,
             Self::Sources => origins::ORIGINS,
             Self::Catalogue => origins::OFFERS,
             Self::Taking => origins::RULES,
@@ -238,7 +242,9 @@ impl Page {
             }
             Self::Jobs => &[jobs::JOBS],
             Self::Log => &[log::LOG],
-            Self::Libraries => &[libraries::LIBRARIES, SETTINGS],
+            Self::Libraries => {
+                &[libraries::LIBRARIES, SETTINGS, crate::broadcast::SETUP]
+            }
             Self::Sources => &[
                 origins::ORIGINS,
                 origins::OFFERS,
@@ -260,7 +266,7 @@ impl Page {
     pub fn tabs(self) -> &'static [Tab] {
         match self {
             Self::Activity => &[Tab::Now, Tab::History, Tab::Statistics],
-            Self::Libraries => &[Tab::Libraries, Tab::Scanning],
+            Self::Libraries => &[Tab::Libraries, Tab::Scanning, Tab::Broadcast],
             Self::Sources => {
                 &[Tab::Sources, Tab::Catalogue, Tab::Taking, Tab::Shared]
             }

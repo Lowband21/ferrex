@@ -1,6 +1,17 @@
 package com.ferrex.android.tv.ui
 
 import com.ferrex.android.ui.library.LibraryCursor
+import com.ferrex.android.core.broadcast.BroadcastTransport
+import com.ferrex.android.core.channels.ChannelCredentials
+import com.ferrex.android.core.channels.channelBinding
+import com.ferrex.android.ui.channels.LocalChannelBackInShell
+import com.ferrex.android.ui.broadcast.BroadcastScreen
+import com.ferrex.android.ui.broadcast.BroadcastTab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 
 import android.app.Application
 import android.content.pm.PackageManager
@@ -60,6 +71,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import java.time.Duration
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.RecordedRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -241,6 +257,101 @@ class TvRowViewportTest {
         assertEquals(1, opened)
     }
 
+    @Test(timeout = 60_000)
+    fun broadcastGuideAndSeriesEditorReturnToTheSameStationWithoutTuning() {
+        val server = MockWebServer()
+        server.start()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val binding = channelBinding(server.url("/").toString())
+            val api = BroadcastTransport(scope, { ChannelCredentials("local-session") { true } }, { true })
+            server.enqueue(MockResponse().setBody("""
+                {"data":{"version":1,"now":1000,"start":0,"end":14400,"total":1,
+                    "sources":[{"id":"a","name":"Antenna","can_record":true,"streams":1,"in_use":0}],
+                    "channels":[{"id":"c","source":"a","name":"Public TV","number":"12",
+                        "favourite":false,"hidden":false,"programmes":[{"id":"programme",
+                        "title":"Harbour","start":800,"end":3200,"genre":"series","new":true}]}]}}
+            """.trimIndent()))
+            server.enqueue(MockResponse().setBody("""
+                {"data":{"now":1000,"storage":{"used":0,"quota":9999999,"available":9000000,"trash_hours":8},
+                    "rules":[],"recordings":[],"destinations":[]}}
+            """.trimIndent()))
+            withScreen(1280, 800, 1f) { screen ->
+                var left = false
+                screen.setContent {
+                    FerrexTheme {
+                        CompositionLocalProvider(LocalChannelBackInShell provides true) {
+                            BroadcastScreen(api, binding, BroadcastTab.Guide, true, { _, _ -> false }, { left = true })
+                        }
+                    }
+                }
+                screen.settle()
+                repeat(5) {
+                    if (screen.label("Harbour") == null) screen.settle()
+                }
+                screen.settle()
+                assertTrue("Select should open the first listing instead of leaving the guide",
+                    screen.label("Harbour")?.config?.getOrNull(SemanticsProperties.Focused) == true)
+                screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertNotNull(screen.label("Watch live"))
+                screen.choose("Back")
+                val selected = requireNotNull(screen.label("Harbour"))
+                assertTrue("Return to the same programme in the guide",
+                    selected.config.getOrNull(SemanticsProperties.Focused) == true)
+                screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+                screen.choose("Record series")
+                assertNotNull(screen.label("New episodes only"))
+                // The remote starts on Back in each editor. Returning must
+                // not accidentally tune a channel or submit a recording.
+                val back = requireNotNull(screen.label("Back"))
+                assertTrue("Back control should have initial remote focus in the editor",
+                    back.config.getOrNull(SemanticsProperties.Focused) == true)
+                screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertNotNull("Select on Back should return to the programme", screen.label("Record series"))
+                assertFalse(left)
+                assertEquals(2, server.requestCount)
+                // A station can be slow to answer. Leaving its detail view
+                // while the request is in flight must retire the new ticket.
+                val opened = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                val closed = CountDownLatch(1)
+                val id = UUID.randomUUID().toString()
+                val manifest = "/api/v1/live/screens/$id/index.m3u8?key=${UUID.randomUUID()}"
+                server.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        if (request.method == "DELETE" && request.path == "/api/v1/live/screens/$id") {
+                            closed.countDown()
+                            return MockResponse().setResponseCode(204)
+                        }
+                        if (request.method != "POST" || request.path != "/api/v1/live/screens") {
+                            return MockResponse().setResponseCode(404)
+                        }
+                        opened.countDown()
+                        release.await(10, TimeUnit.SECONDS)
+                        return MockResponse().setBody("""
+                            {"data":{"id":"$id","manifest":"$manifest",
+                                "start_at_beginning":false,"window_seconds":1800}}
+                        """.trimIndent())
+                    }
+                }
+                try {
+                    screen.choose("Watch live")
+                    assertTrue(opened.await(5, TimeUnit.SECONDS))
+                    screen.choose("Back")
+                } finally {
+                    release.countDown()
+                }
+                repeat(8) { if (closed.count > 0) screen.settle() }
+                assertTrue(closed.await(5, TimeUnit.SECONDS))
+                assertEquals(4, server.requestCount)
+                assertFalse(left)
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
     private fun withScreen(width: Int, height: Int, fontScale: Float, body: (Screen) -> Unit) {
         android.os.Trace::class.java.getDeclaredMethod("setAppTracingAllowed", Boolean::class.javaPrimitiveType)
             .apply { isAccessible = true }.invoke(null, false)
@@ -316,6 +427,19 @@ class TvRowViewportTest {
             recomposer.cancel()
             runner.cancel()
             dispatcher.scheduler.runCurrent()
+        }
+
+        fun label(text: String): SemanticsNode? = views(activity.window.decorView).mapNotNull { child ->
+            child.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
+                ?.invoke(child) as? SemanticsOwner
+        }.flatMap { descendants(it.rootSemanticsNode) }.firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
+        }
+
+        fun choose(text: String) {
+            val control = requireNotNull(label(text)) { "Missing label $text" }
+            assertTrue("No action for $text", control.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke() == true)
+            settle()
         }
 
         fun tag(tag: String): SemanticsNode = views(activity.window.decorView).mapNotNull { child ->

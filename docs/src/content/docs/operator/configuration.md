@@ -27,6 +27,10 @@ A normal [Compose installation](/install/compose/) needs no generated `.env`. Th
 
 For a single sign-on provider, follow [OpenID Connect](/operator/auth-security/#openid-connect). These service environment variables are read at startup.
 
+## Live TV
+
+The optional [Live TV recorder](/operator/live-tv/) keeps its sources, permissions and disk limits in `live-tv.toml` beside `ferrex.toml`. After saving in **Libraries → Live TV** or editing that file directly, use **Apply saved settings** in the console or restart Ferrex.
+
 ## Scanning
 
 The default **Automatic** mode listens for filesystem changes on local disks and checks network folders on a timer. On Linux this includes CIFS, SMB3, NFS, Ceph, GlusterFS and SSHFS. If a container or virtual machine hides changes on the host, try timer mode. The following `ferrex.toml` example checks every two minutes.

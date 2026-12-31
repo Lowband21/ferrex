@@ -1484,6 +1484,9 @@ where
     }
     let mut catalog_worker = ferrex_server::infra::catalog_projection::CatalogProjectionWorker::spawn_with_cancellation(
         context.postgres().pool().clone(), shutdown.child_token());
+    let broadcasts =
+        ferrex_server::infra::broadcast::start(&state, shutdown.child_token())
+            .await;
     let inspection = ferrex_server::infra::playback::inspector::spawn(
         Arc::clone(state.inspector()),
         shutdown.child_token(),
@@ -1620,6 +1623,11 @@ where
     tokio::join!(
         orchestrator.shutdown_filesystem_watchers(),
         catalog_worker.shutdown(),
+        async {
+            if let Some(broadcasts) = broadcasts {
+                drop(broadcasts.await)
+            }
+        },
         async { drop(inspection.await) },
         async { drop(markers.await) },
         async { drop(playbacks.await) },

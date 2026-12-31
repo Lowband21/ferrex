@@ -1,7 +1,7 @@
 //! Providers that titles can play from, for administrators.
 //!
-//! Nothing here changes what viewers see. A login goes in and never comes out
-//! again.
+//! A login goes in and never comes out again. Changes to an account’s
+//! audience also retire its withdrawn live screens.
 
 use super::review::Search;
 use crate::infra::{
@@ -376,6 +376,17 @@ async fn rename(
     .await
 }
 
+/// Release any withdrawn live screens too. Otherwise a paused player
+/// can occupy a tuner until it next asks for video.
+async fn end_streams(state: &AppState, id: Uuid, viewers: Option<&[Uuid]>) {
+    state.origins().forget(id);
+    if let Some(viewers) = viewers
+        && let Some(live) = state.broadcast.get().await
+    {
+        live.restrict_live(id, viewers);
+    }
+}
+
 /// Takes one out, with the titles that only it has. What people watched
 /// stays.
 pub async fn disconnect(
@@ -397,7 +408,7 @@ pub async fn disconnect(
     })
     .await?;
     state.origins().stop_refresh(id);
-    state.origins().forget(id);
+    end_streams(&state, id, Some(&[])).await;
     state.origins().changed();
     info!(origin = %id, name = origin.name, "disconnected a source");
     read(State(state)).await
@@ -425,7 +436,7 @@ pub async fn switch(
         .await?;
         if !enabled {
             state.origins().stop_refresh(id);
-            state.origins().forget(id);
+            end_streams(&state, id, Some(&[])).await;
         }
         state.origins().changed();
     }
@@ -459,7 +470,7 @@ pub async fn keep_to(
             viewers::keep_to(connection, id, wanted.as_deref()).await
         })
         .await?;
-        state.origins().forget(id);
+        end_streams(&state, id, wanted.as_deref()).await;
     }
     read(State(state)).await
 }

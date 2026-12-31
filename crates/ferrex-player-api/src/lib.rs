@@ -30,6 +30,8 @@ pub use api_types::*;
 /// Server setup status DTO.
 pub use auth::SetupStatus;
 
+/// Authenticated programme guide, recorder and short-lived broadcast screen.
+pub mod broadcast;
 /// Authenticated catalog requests shared with native clients.
 pub mod catalog;
 pub mod channels;

@@ -311,6 +311,21 @@ in
 
     # ── Cache ────────────────────────────────────────────────────────
 
+    recordingFolder = lib.mkOption {
+      type = lib.types.nullOr (lib.types.addCheck lib.types.path (folder:
+        let parts = lib.splitString "/" (toString folder); in
+        lib.any (part: part != "" && part != ".") parts
+          && !(lib.elem ".." parts)));
+      default = null;
+      example = "/mnt/recordings";
+      description = ''
+        Allow the server to write to this recording volume. Mount it and
+        give the service user access first. Enter the same directory in
+        Live TV settings. This option grants access only. The service
+        leaves missing directories alone and no tuner is enabled by default.
+      '';
+    };
+
     cacheDir = lib.mkOption {
       type = lib.types.path;
       default = "/var/cache/ferrex";
@@ -628,7 +643,7 @@ in
         ProtectHome = true;
         # The server starts without those that are missing, and tells it.
         ReadWritePaths = [ "/var/lib/ferrex" ] ++ map (folder: ''"-${folder}"'')
-          (named [ cfg.cacheDir cfg.mediaRoot ] ++ cacheFolders ++ backupFolder);
+          (named [ cfg.cacheDir cfg.mediaRoot cfg.recordingFolder ] ++ cacheFolders ++ backupFolder);
         PrivateTmp = true;
       };
     };

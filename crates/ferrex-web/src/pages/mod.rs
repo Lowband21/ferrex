@@ -3,6 +3,7 @@
 
 mod activity;
 mod backups;
+mod broadcast;
 mod changes;
 mod connections;
 mod found;
@@ -172,6 +173,9 @@ fn of(page: Page, bench: Bench) -> Parts {
         }
         Page::People if bench.desk.read().tab == Tab::Changes => {
             changes::view(bench)
+        }
+        Page::Libraries if bench.desk.read().tab == Tab::Broadcast => {
+            broadcast::view(bench)
         }
         Page::Libraries if bench.desk.read().tab == Tab::Libraries => {
             libraries::view(bench)

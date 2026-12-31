@@ -563,7 +563,7 @@ async fn an_id_in_use_is_not_given_away(pool: PgPool) -> Result<()> {
 }
 
 /// What a scan fills, with a row for each. Some come with the row of another.
-const FOUND: [(&str, &str); 23] = [
+const FOUND: [(&str, &str); 27] = [
     (
         "folder_inventory",
         "(library_id, folder_path, folder_type) VALUES ($1, '/f', 'root')",
@@ -646,6 +646,23 @@ const FOUND: [(&str, &str); 23] = [
         "season_references",
         "(library_id, series_id, season_number, tmdb_series_id) VALUES ($1, $1, 1, 1)",
     ),
+    // Import enqueues a marker job. The feature also needs a marker
+    // map, inserted below after the file has been created.
+    ("playback_marker_jobs", ""),
+    ("playback_marker_features", ""),
+    (
+        "playback_marker_themes",
+        "(library_id, series_id, season, original, start_ms, end_ms, signature)
+         VALUES ($1, $1, 1, $1, 0, 100, 'a')",
+    ),
+    (
+        "profile_video_transfers",
+        "(library_id, account_id, item_id, file_id, policy_revision, corpus_revision,
+          manifest_revision, asset_revision, root_path, relative_path, byte_len,
+          modified_ns, media_type, duration_ms, watch_key, last_watch, device_revision)
+         SELECT $1, id, $1, $1, 1, 1, 1, 1, '/f', 'a', 1, 1, 'video/mp4', 100, 'a', '{}', 0
+         FROM users",
+    ),
     (
         "series_bundle_versioning",
         "(library_id, series_id) VALUES ($1, $1)",
@@ -653,14 +670,28 @@ const FOUND: [(&str, &str); 23] = [
 ];
 /// What people made, what the server made for them, and what only libraries
 /// have that cannot be scanned from the start.
-const STAYS: [&str; 17] = [
+/// The profile catalogue has its own scanner. Marker settings, pending
+/// imports and the space counter belong to the library. Jobs, features,
+/// themes and transfers tied to a file or series are covered by FOUND.
+const STAYS: [&str; 33] = [
     "account_library_grants",
+    "broadcast_roots",
     "catalog_assets",
     "catalog_changes",
+    "catalog_deferred_matches",
     "catalog_items",
+    "catalog_listening_links",
+    "catalog_listening_transfers",
+    "catalog_pictures",
+    "catalog_play_queues",
+    "catalog_playlists",
     "catalog_position_receipts",
+    "catalog_provider_images",
     "catalog_publications",
+    "catalog_queue_moves",
     "catalog_scans",
+    "catalog_viewer_heads",
+    "catalog_walks",
     "collection_definitions",
     "collection_shelf_placements",
     "intelligence_artifact_sources",
@@ -669,8 +700,13 @@ const STAYS: [&str; 17] = [
     "lab_snapshots",
     "match_verdicts",
     "origin_rules",
+    "playback_marker_imports",
+    "playback_marker_settings",
+    "playback_marker_storage",
     "private_library_members",
+    "reviewed_watch_links",
     "share_libraries",
+    "watch_link_previews",
 ];
 
 /// The library itself stays, so nothing goes with it by itself.
@@ -707,6 +743,20 @@ async fn a_new_scan_starts_from_nothing(pool: PgPool) -> Result<()> {
         let row = format!("INSERT INTO {table} {row}");
         sqlx::query(&row).bind(library).execute(&pool).await?;
     }
+    sqlx::query(
+        "INSERT INTO playback_markers(file_id,media_id,source_stamp,duration_ms)
+         VALUES ($1,$1,'a',100)",
+    )
+    .bind(library)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO playback_marker_features(file_id,library_id,series_id,season,episode,source_stamp,opening)
+         VALUES ($1,$1,$1,1,1,'a','data')",
+    )
+    .bind(library)
+    .execute(&pool)
+    .await?;
     let rows = async |table: &str| -> Result<i64> {
         let count = format!("SELECT count(*) FROM {table}");
         Ok(sqlx::query_scalar(&count).fetch_one(&pool).await?)
@@ -726,6 +776,16 @@ async fn a_new_scan_starts_from_nothing(pool: PgPool) -> Result<()> {
     for (table, _) in FOUND {
         assert_eq!(rows(table).await?, 0, "{table}");
     }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT bytes FROM playback_marker_storage WHERE library_id=$1"
+        )
+        .bind(library)
+        .fetch_one(&pool)
+        .await?,
+        0,
+        "the counter survives, but the deleted feature releases its space",
+    );
     let after: i64 = sqlx::query_scalar(corpus).fetch_one(&pool).await?;
     assert!(after > before, "apps have to ask for everything again");
     Ok(())

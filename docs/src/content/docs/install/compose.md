@@ -14,6 +14,9 @@ Use an x86-64 host with Docker Compose. On Windows, [use a managed volume](#dock
    ```
 
 2. Replace `./media` with the host folder containing your films and series. For example, `/srv/video:/media:ro` mounts it read-only. Run `id` as a user who can read those files. Set `PUID` and `PGID` to the numeric user and group IDs. Keep `./config` on local storage.
+
+   For [Live TV and recordings](/operator/live-tv/), create a separate `./recordings` folder writable by that user and uncomment its mount. Keep `./media` read-only.
+
 3. Start Ferrex and look for the setup code. Press Ctrl+C to leave the log.
 
    ```bash

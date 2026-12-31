@@ -394,6 +394,7 @@ impl Console {
             | Ask::Folders(_)
             | Ask::MusicFolders(_)
             | Ask::Connection(_)
+            | Ask::Broadcast(_)
             | Ask::Trial(_) => None,
             Ask::Jobs => put(&mut self.jobs, answer),
             Ask::Devices => put(&mut self.devices, answer),

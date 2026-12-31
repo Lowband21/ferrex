@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM series s WHERE s.library_id = $1\n           AND NOT EXISTS (\n               SELECT FROM episode_references e JOIN ferrex.broadcast_assets a ON a.file_id=e.file_id\n               WHERE e.series_id=s.id\n           )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3a08774c8f844d7691f28f93d713998754e28cc4d27fbeac4f03dbc43085ed6f"
+}

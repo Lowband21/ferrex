@@ -287,8 +287,9 @@ impl Draft {
         all: Option<&'a Libraries>,
     ) -> impl Iterator<Item = (&'a Library, bool)> {
         let all = all.into_iter().flat_map(|known| &known.all);
-        let fit =
-            all.filter(|one| matches!(one.kind, Kind::Films | Kind::Series));
+        let fit = all.filter(|one| {
+            !one.recordings && matches!(one.kind, Kind::Films | Kind::Series)
+        });
         fit.map(|one| (one, self.now.libraries.contains(&one.id)))
     }
 
@@ -552,6 +553,17 @@ mod tests {
 
     fn sent(request: &Request) -> WantedShare {
         serde_json::from_str(request.body.as_deref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn recording_libraries_are_never_offered_for_sharing() {
+        let draft = Draft::new("attic");
+        let mut all = sample::libraries();
+        assert!(draft.libraries(Some(&all)).count() > 0);
+        for library in &mut all.all {
+            library.recordings = true;
+        }
+        assert_eq!(draft.libraries(Some(&all)).count(), 0);
     }
 
     #[test]

@@ -10,6 +10,8 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct Holding {
     pub library: Uuid,
+    /// Managed by Live TV, including when the recording disk is offline.
+    pub recordings: bool,
     /// Films or series.
     pub titles: i64,
     pub episodes: i64,
@@ -76,6 +78,8 @@ pub async fn holdings(pool: &PgPool, reader: Uuid) -> Result<Vec<Holding>> {
         Holding,
         r#"
         SELECT l.id AS library,
+               EXISTS (SELECT FROM ferrex.broadcast_roots b
+                       WHERE b.library_id = l.id) AS "recordings!",
                (SELECT count(*) FROM movie_references m
                 WHERE m.library_id = l.id)
                + (SELECT count(*) FROM series s

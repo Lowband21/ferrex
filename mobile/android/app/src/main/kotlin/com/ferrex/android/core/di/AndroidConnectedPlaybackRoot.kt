@@ -99,6 +99,17 @@ internal class AndroidConnectedPlaybackRoot(
         context.noBackupFilesDir.toPath().resolve("ferrex/ordinary-viewings/v1")
     })
     private val streams = CapturedPlaybackStreamPreparation()
+    val broadcast by lazy {
+        com.ferrex.android.core.broadcast.BroadcastTransport(
+            scope,
+            capture = { binding ->
+                channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.current) }
+            },
+            canTune = { !closed.get() && localPlayerFree() },
+        )
+    }
+
+    private fun localPlayerFree() = host.activeRoute == null
     private val channelTransport = OkHttpChannelTransport(capture = { binding ->
         channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.current) }
     })

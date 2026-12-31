@@ -26,6 +26,7 @@ If the database is missing, Ferrex first tries to [restore a backup](/operator/b
 | `matches.json` | Manually chosen or confirmed matches, local approvals, Music and Anime corrections, ignored files and files kept as trailers |
 | `ferrex.toml` and `secrets.toml` | Settings and secret values saved in the console |
 | `connections.toml` | [API key hashes, notification credentials and connected programs](/operator/connections/) |
+| `live-tv.toml` | [Broadcast sources](/operator/live-tv/), access, guide matches and recording storage. Playlist and guide URLs may contain credentials. |
 | `keys.toml` | Generated authentication secrets. Keep these with your accounts |
 | `origins.key` | Opens the logins of [sources](/operator/sources/), which lie sealed in the database. No backup has it |
 | `remote.json` | The key for [direct remote access](/operator/direct-remote-access/), once enabled. A restore puts it here even for a custom key path |
@@ -47,6 +48,7 @@ When Ferrex has no archive to restore, it reads the files above.
 | Settings and [connections](/operator/connections/), including keys | Available from their files in the server folder |
 | Sign-ins | Everybody signs in again, on every device |
 | Watch and listening history, personal playlists, queues, viewing orders, collections, channels and artwork that you added | Only from a backup of the database |
+| Recording schedules, Trash, saved episodes and links to permanent libraries | Restore the database and the matching recording disk. Keep any local playlist and guide files separately. |
 | [Music and Anime](/operator/music-and-anime/#back-up-the-library) | Scan the original folders to recover local tags, sidecars and file playlists. A local approval or correction needs a matching source. Look in **Review** for changes |
 
 Check the account and library counts in the startup log and verify that your old password still works.

@@ -109,6 +109,13 @@ impl Login {
         url
     }
 
+    /// Guide export with the same credentials and base path as the API.
+    pub(super) fn xmltv(&self) -> Url {
+        let mut url = self.question(None, &[]);
+        url.set_path(&format!("{}xmltv.php", self.base.path()));
+        url
+    }
+
     /// The address of something to play, unless `key` or `container` is no
     /// name for a file.
     pub(super) fn media(

@@ -4,6 +4,7 @@
 //! library that is started over or deleted stay here for a while, so that a
 //! title that a scan finds again is still the same one for everybody.
 
+pub use super::retitled::follow_filed_episode;
 use crate::{
     database::repository_ports::media_references::CatalogKey, error::Result,
     types::LibraryId,
@@ -167,10 +168,18 @@ pub async fn start_over(
                   DELETE FROM library_sorted_indices WHERE library_id = $1
               ),
               batches AS (
-                  DELETE FROM movie_reference_batches WHERE library_id = $1
+                  DELETE FROM movie_reference_batches b WHERE b.library_id = $1
+                    AND NOT EXISTS (
+                        SELECT FROM movie_references r JOIN ferrex.broadcast_assets a ON a.file_id=r.file_id
+                        WHERE r.library_id=b.library_id AND r.batch_id=b.batch_id
+                    )
               ),
               next_batch AS (
-                  DELETE FROM movie_reference_batch_cursor WHERE library_id = $1
+                  DELETE FROM movie_reference_batch_cursor b WHERE b.library_id = $1
+                    AND NOT EXISTS (
+                        SELECT FROM movie_references r JOIN ferrex.broadcast_assets a ON a.file_id=r.file_id
+                        WHERE r.library_id=b.library_id
+                    )
               ),
               contexts AS (
                   DELETE FROM intelligence_media_context WHERE library_id = $1
@@ -184,17 +193,24 @@ pub async fn start_over(
     )
     .execute(&mut *connection)
     .await?;
-    // Titles and files take everything that is known about them along.
+    // The recorder owns files outside the scanned roots. A rescan cannot
+    // reconstruct those editions, their progress or their batch addresses.
     sqlx::query!(
-        "DELETE FROM movie_references WHERE library_id = $1",
+        "DELETE FROM movie_references r WHERE r.library_id = $1
+           AND NOT EXISTS (SELECT FROM ferrex.broadcast_assets a WHERE a.file_id=r.file_id)",
         library
     )
     .execute(&mut *connection)
     .await?;
-    sqlx::query!("DELETE FROM series WHERE library_id = $1", library)
+    sqlx::query!("DELETE FROM series s WHERE s.library_id = $1
+           AND NOT EXISTS (
+               SELECT FROM episode_references e JOIN ferrex.broadcast_assets a ON a.file_id=e.file_id
+               WHERE e.series_id=s.id
+           )", library)
         .execute(&mut *connection)
         .await?;
-    sqlx::query!("DELETE FROM media_files WHERE library_id = $1", library)
+    sqlx::query!("DELETE FROM media_files f WHERE f.library_id = $1
+           AND NOT EXISTS (SELECT FROM ferrex.broadcast_assets a WHERE a.file_id=f.id)", library)
         .execute(connection)
         .await?;
     Ok(true)

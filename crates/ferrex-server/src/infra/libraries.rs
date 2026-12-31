@@ -113,6 +113,10 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
     let sizes = state.folders().sizes(pool).await?;
     let mut scans = state.scan_control().active_scans().await;
 
+    let recorded = match state.broadcast.get().await {
+        Some(live) => live.inventory().await,
+        None => Default::default(),
+    };
     let mut disks: Vec<(u64, Disk)> = Vec::new();
     let mut all = Vec::with_capacity(rows.len());
     for (library_id, kind, name, paths, on, watches, regular, every_minutes) in
@@ -147,6 +151,7 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
         let people = viewers.extract_if(.., |viewer| viewer.library == id);
         all.push(Library {
             id,
+            recordings: holding.recordings,
             kind,
             on,
             watches,
@@ -158,7 +163,8 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
                 .map(|entries| entries.contains(&id)),
             regular,
             every_minutes,
-            bytes: folders.iter().map(|folder| folder.bytes).sum(),
+            bytes: folders.iter().map(|folder| folder.bytes).sum::<u64>()
+                + recorded.get(&id).copied().unwrap_or(0),
             folders,
             titles: number(holding.titles),
             episodes: number(holding.episodes),

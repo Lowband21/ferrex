@@ -24,6 +24,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.broadcast.BroadcastTransport
+import com.ferrex.android.ui.broadcast.BroadcastScreen
+import com.ferrex.android.ui.broadcast.BroadcastTab
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import com.ferrex.android.core.collections.ChannelProgress
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.ui.artwork.ChannelCover
@@ -62,18 +67,30 @@ class PhoneChannelRenderTest {
             activity.get().setContent(parent = recomposer, content = content)
             activity.visible()
         }
+        // The broadcast guide swaps a lazy list for programme details and
+        // then an editor. Give those lists real measure and draw passes.
+        private val bitmap = android.graphics.Bitmap.createBitmap(
+            1080, height, android.graphics.Bitmap.Config.ARGB_8888
+        )
+        private val canvas = android.graphics.Canvas(bitmap)
         fun settle() {
             val root = activity.get().window.decorView
+            fun remeasure(view: View) {
+                if (view is ViewGroup) for (index in 0 until view.childCount) remeasure(view.getChildAt(index))
+                view.forceLayout()
+            }
             repeat(3) {
                 Snapshot.sendApplyNotifications()
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
                 frames.sendFrame(++frameTime * 32_000_000L)
+                remeasure(root)
                 root.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
                 root.layout(0, 0, 1080, height)
+                root.draw(canvas)
             }
         }
-        fun actions(label: String): List<SemanticsNode> {
+        private fun nodes(): List<SemanticsNode> {
             settle()
             fun views(root: View): List<View> = listOf(root) + if (root is ViewGroup)
                 (0 until root.childCount).flatMap { views(root.getChildAt(it)) } else emptyList()
@@ -82,23 +99,140 @@ class PhoneChannelRenderTest {
                 view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
                     ?.invoke(view) as? SemanticsOwner
             }
-            return tree(owner.rootSemanticsNode).filter { node ->
+            return tree(owner.rootSemanticsNode)
+        }
+        fun actions(label: String): List<SemanticsNode> =
+            nodes().filter { node ->
                 node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
                     node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
             }
+
+        fun awaitLabel(label: String) {
+            repeat(30) { if (actions(label).isNotEmpty()) return }
+            error("Timed out waiting for $label")
         }
+
         fun tap(label: String) {
-            val node = actions(label).single()
+            val node = actions(label).singleOrNull() ?: run {
+                val seen = nodes().flatMap {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                }
+                error("Expected one $label. Visible labels: ${seen.joinToString()}")
+            }
             assertNull(node.config.getOrNull(SemanticsProperties.Disabled))
             assertTrue(node.config[SemanticsActions.OnClick].action!!.invoke())
             settle()
         }
         override fun close() {
             activity.pause().stop().destroy()
+            bitmap.recycle()
             recomposer.cancel()
             scope.cancel()
         }
     }
+    @Test(timeout = 60_000)
+    fun broadcastSharedRecordingOpensThePublishedFileWithoutManagementActions() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val server = MockWebServer()
+        server.start()
+        try {
+            val fixture = requireNotNull(javaClass.getResourceAsStream("/broadcast/series.json"))
+                .bufferedReader().use { org.json.JSONObject(it.readText()) }
+            for (section in listOf("recordings_only", "household")) {
+                val envelope = org.json.JSONObject().put("data", fixture.getJSONObject(section))
+                server.enqueue(MockResponse().setBody(envelope.toString()))
+            }
+            val binding = channelBinding(server.url("/").toString())
+            val transport = BroadcastTransport(scope, { ChannelCredentials("viewer") { true } }, { true })
+            var played: String? = null
+            PhoneScreen(height = 2350) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(2.75f)
+                ) {
+                    FerrexTheme {
+                        BroadcastScreen(transport, binding, BroadcastTab.Library, false, { item, current ->
+                            if (current()) played = item.file
+                            true
+                        }, {})
+                    }
+                }
+            }.use { screen ->
+                val episode = "Northern Coast · S1 E1 · Sandbanks"
+                screen.awaitLabel(episode)
+                screen.tap(episode)
+                screen.awaitLabel("Play recording")
+                for (control in listOf("Protect", "Protected", "Move to trash", "Add to Library", "Recording options")) {
+                    assertTrue(control, screen.actions(control).isEmpty())
+                }
+                screen.tap("Play recording")
+                val publication = fixture.getJSONObject("household").getJSONArray("recordings")
+                    .getJSONObject(0).getJSONObject("media")
+                assertEquals(publication.getString("file"), played)
+                assertEquals(2, server.requestCount)
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun broadcastWeekdayTimerSavesOneRuleWithTheLatestThreeWithoutStartingPlayback() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val server = MockWebServer()
+        server.start()
+        try {
+            val binding = channelBinding(server.url("/").toString())
+            val transport = BroadcastTransport(scope, { ChannelCredentials("local-session") { true } }, { true })
+            server.enqueue(MockResponse().setBody("""
+                {"data":{"version":1,"now":1800000000,"start":1799998200,"end":1800012600,"total":1,
+                    "sources":[{"id":"a","name":"Antenna","can_record":true,"streams":2,"in_use":0}],
+                    "channels":[{"id":"news","source":"a","name":"City News","number":"7",
+                        "favourite":true,"hidden":false,"programmes":[{"id":"report","title":"Evening report",
+                        "start":1799999800,"end":1800001600,"genre":"news","new":true}]}]}}
+            """.trimIndent()))
+            val schedule = """
+                {"data":{"now":1800000000,"storage":{"used":0,"quota":99999999,"available":90000000,"trash_hours":48},
+                    "rules":[],"recordings":[],"destinations":[]}}
+            """.trimIndent()
+            repeat(2) { server.enqueue(MockResponse().setBody(schedule)) }
+            PhoneScreen(height = 2350) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(2.75f)
+                ) {
+                    FerrexTheme {
+                        BroadcastScreen(transport, binding, BroadcastTab.Guide, false, { _, _ -> error("No playback") }, {})
+                    }
+                }
+            }.use { screen ->
+                screen.awaitLabel("Evening report")
+                screen.tap("Evening report")
+                screen.tap("Set timer")
+                for (day in listOf("Mon", "Tue", "Wed", "Thu", "Fri")) screen.tap(day)
+                for (count in listOf("default", "1", "2")) screen.tap("Increase Keep latest · " + count)
+                assertTrue(screen.actions("Keep latest · 3").isNotEmpty())
+                assertEquals(2, server.requestCount)
+                screen.tap("Schedule recording")
+                val saved = "Schedule saved. Check the list for conflicts."
+                screen.awaitLabel(saved)
+                assertEquals(3, server.requestCount)
+                repeat(2) { assertEquals("GET", server.takeRequest().method) }
+                val update = server.takeRequest()
+                assertEquals("POST", update.method)
+                assertEquals("/api/v1/live/recordings", update.path)
+                val sent = org.json.JSONObject(update.body.readUtf8())
+                assertEquals("schedule", sent.getString("op"))
+                assertEquals("news", sent.getString("channel"))
+                assertEquals("timer", sent.getJSONObject("schedule").getString("kind"))
+                assertEquals("[1,2,3,4,5]", sent.getJSONObject("schedule").getJSONArray("weekdays").toString())
+                assertEquals(3, sent.getJSONObject("options").getInt("keep_latest"))
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
     @Test fun playAddsThisPhoneWithoutAskingToMoveTheOtherScreensPlayback() {
         for ((progress, label) in listOf(ChannelProgress.Shared to "Play together", ChannelProgress.Individual to "Play channel")) {
             val binding = channelBinding()

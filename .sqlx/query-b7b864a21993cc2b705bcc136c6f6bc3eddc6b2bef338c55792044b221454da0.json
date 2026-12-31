@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH runs AS (DELETE FROM library_scan_runs WHERE library_id = $1),\n              jobs AS (DELETE FROM orchestrator_jobs WHERE library_id = $1),\n              states AS (DELETE FROM scan_state WHERE library_id = $1),\n              shows AS (DELETE FROM series_scan_state WHERE library_id = $1),\n              cursors AS (DELETE FROM scan_cursors WHERE library_id = $1),\n              folders AS (DELETE FROM folder_inventory WHERE library_id = $1),\n              problems AS (DELETE FROM media_problems WHERE library_id = $1),\n              decisions AS (DELETE FROM match_decisions WHERE library_id = $1),\n              events AS (DELETE FROM file_watch_events WHERE library_id = $1),\n              readers AS (\n                  DELETE FROM file_watch_consumer_offsets WHERE library_id = $1\n              ),\n              orders AS (\n                  DELETE FROM library_sorted_indices WHERE library_id = $1\n              ),\n              batches AS (\n                  DELETE FROM movie_reference_batches b WHERE b.library_id = $1\n                    AND NOT EXISTS (\n                        SELECT FROM movie_references r JOIN ferrex.broadcast_assets a ON a.file_id=r.file_id\n                        WHERE r.library_id=b.library_id AND r.batch_id=b.batch_id\n                    )\n              ),\n              next_batch AS (\n                  DELETE FROM movie_reference_batch_cursor b WHERE b.library_id = $1\n                    AND NOT EXISTS (\n                        SELECT FROM movie_references r JOIN ferrex.broadcast_assets a ON a.file_id=r.file_id\n                        WHERE r.library_id=b.library_id\n                    )\n              ),\n              contexts AS (\n                  DELETE FROM intelligence_media_context WHERE library_id = $1\n              ),\n              documents AS (\n                  DELETE FROM intelligence_search_documents\n                  WHERE library_id = $1\n              )\n         UPDATE libraries SET last_scan = NULL WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b7b864a21993cc2b705bcc136c6f6bc3eddc6b2bef338c55792044b221454da0"
+}

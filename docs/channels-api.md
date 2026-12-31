@@ -2,6 +2,8 @@
 
 For viewing and editing, see [Channels](https://docs.ferrexmedia.org/start/channels/). For integration, start with [authoring](#authoring), [playback](#playback) or [client recovery](#client-recovery-and-device-local-handoff). See the [router](../crates/ferrex-server/src/routes/v1.rs) for the registered endpoints.
 
+For a broadcast tuner, guide, recording schedule or timeshifted screen, use the [broadcast TV API](broadcast-api.md). The rest of this page describes personal and finite channels.
+
 Reading, previewing and saving leave playback and watch progress unchanged. Channel playback starts after an acknowledged start or resume command.
 
 ## Visibility and playback

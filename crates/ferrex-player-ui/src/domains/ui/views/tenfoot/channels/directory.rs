@@ -91,6 +91,12 @@ fn contents<'a>(
     ]
     .spacing(c.scale(22.0))
     .align_y(Alignment::Center);
+    if state.presentation.route == personal::model::Route::Directory {
+        top = top.push(
+            crate::domains::ui::channels::broadcast::entry(c)
+                .map(DomainMessage::Ui),
+        );
+    }
     let finite = &c.root.domains.ui.state.channels;
     let resume = finite.has_lineup_changes();
     let has_draft = state.draft.is_some() || resume;

@@ -210,6 +210,73 @@ final class PlaybackAuthenticationAcceptanceTests: XCTestCase {
         XCTAssertEqual(fixture.snapshot().leakedAccountHeaders, 0)
     }
 
+    func testBroadcastRewindCanCrossAReceptionGap() {
+        func time(_ seconds: Int64) -> CMTime { CMTime(value: seconds, timescale: 1) }
+        let ranges = [CMTimeRange(start: time(12), end: time(35)), CMTimeRange(start: time(42), end: time(120))]
+        XCTAssertEqual(BroadcastPlayback.previousTime(in: ranges, at: time(24)), time(12))
+        XCTAssertEqual(BroadcastPlayback.previousTime(in: ranges, at: time(58)), time(28))
+        XCTAssertEqual(BroadcastPlayback.previousTime(in: ranges, at: time(70)), time(34))
+        XCTAssertEqual(BroadcastPlayback.previousTime(in: ranges, at: time(96)), time(66))
+        XCTAssertNil(BroadcastPlayback.previousTime(in: [], at: time(0)))
+    }
+
+    func testGrowingBroadcastDecodesFromTheBeginningThenRewindsAndJumpsToLive() async throws {
+        let fixture = try AuthenticatedPlaybackFixture(bytes: Data())
+        defer { fixture.stop() }
+        let host = try await fixture.start()
+        let pictures = try await AuthenticatedPlaybackFixture.pieces(durationSeconds: 48)
+        let relative = fixture.publishRecording(pictures, through: 8)
+        let manifest = try XCTUnwrap(URL(string: relative, relativeTo: host)?.absoluteURL)
+        let player = BroadcastPlayback.player(at: manifest)
+        defer { player.pause(); player.replaceCurrentItem(with: nil) }
+        let item = try XCTUnwrap(player.currentItem)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        item.add(output)
+        XCTAssertFalse(player.allowsExternalPlayback)
+        func waitFor(_ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while !ready() {
+                guard item.status != .failed, ContinuousClock.now < deadline else {
+                    throw PlaybackTransportError.renewalFailed
+                }
+                try await Task.sleep(for: .milliseconds(80))
+            }
+        }
+        try await waitFor { item.status == .readyToPlay && BroadcastPlayback.secondsBehindLive(player) != nil }
+        let sought = await BroadcastPlayback.beginning(player)
+        XCTAssertTrue(sought)
+        player.play()
+        try await observe(player, output: output, after: 1)
+        player.pause()
+        let paused = player.currentTime().seconds
+        XCTAssertLessThan(paused, 8)
+        let progress = try XCTUnwrap(BroadcastPlayback.recordingPosition(player))
+        XCTAssertGreaterThan(progress, 0)
+        let original = try XCTUnwrap(item.seekableTimeRanges.last?.timeRangeValue.end.seconds)
+        _ = fixture.publishRecording(pictures, through: 12)
+        try await waitFor { (item.seekableTimeRanges.last?.timeRangeValue.end.seconds ?? 0) > original + 8 }
+        XCTAssertEqual(player.currentTime().seconds, paused, accuracy: 0.5)
+        let still = try XCTUnwrap(BroadcastPlayback.recordingPosition(player))
+        XCTAssertEqual(Double(still), Double(progress), accuracy: 500)
+        let edge = try XCTUnwrap(item.seekableTimeRanges.last?.timeRangeValue.end.seconds)
+        BroadcastPlayback.jumpToLive(player)
+        try await observe(player, output: output, after: edge - 6)
+        player.pause()
+        let atLive = player.currentTime().seconds
+        XCTAssertLessThan(try XCTUnwrap(BroadcastPlayback.secondsBehindLive(player)), 7)
+        let played = try XCTUnwrap(BroadcastPlayback.recordingPosition(player))
+        XCTAssertGreaterThan(played, still + 24_000)
+        BroadcastPlayback.rewind(player)
+        try await waitFor { player.currentTime().seconds < atLive - 24 }
+        XCTAssertEqual(player.rate, 0)
+        XCTAssertGreaterThan(try XCTUnwrap(BroadcastPlayback.secondsBehindLive(player)), 24)
+        XCTAssertLessThan(try XCTUnwrap(BroadcastPlayback.recordingPosition(player)), played - 24_000)
+        let evidence = fixture.snapshot()
+        XCTAssertGreaterThan(evidence.mediaRequests, 4)
+        XCTAssertEqual(evidence.leakedAccountHeaders, 0)
+        XCTAssertEqual(evidence.requestsOutsideMediaPath, 0)
+    }
+
     private func observe(_ player: AVPlayer, output: AVPlayerItemVideoOutput, after seconds: Double) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(45))

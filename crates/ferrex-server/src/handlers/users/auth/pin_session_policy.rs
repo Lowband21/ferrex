@@ -7,7 +7,9 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
     if *method == Method::GET {
         matches!(
             route,
-            "/api/v1/remote"
+            "/api/v1/live/guide"
+                | "/api/v1/live/recordings"
+                | "/api/v1/remote"
                 | v1::users::CURRENT
                 | v1::users::CURRENT_PREFERENCES
                 | v1::users::LOOK
@@ -56,7 +58,9 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
     } else if *method == Method::POST {
         matches!(
             route,
-            "/api/v1/users/me/content-access/verify"
+            "/api/v1/live/screens"
+                | "/api/v1/live/screens/{id}"
+                | "/api/v1/users/me/content-access/verify"
                 | v1::catalog::PAGE
                 | v1::catalog::GRID
                 | v1::catalog::DISCOVERY
@@ -105,7 +109,8 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
     } else if *method == Method::DELETE {
         matches!(
             route,
-            v1::watch::CLEAR_PROGRESS
+            "/api/v1/live/screens/{id}"
+                | v1::watch::CLEAR_PROGRESS
                 | v1::stream::PLAYBACK_ITEM
                 | v1::watch::MOVIE_WATCHED
                 | v1::watch::EPISODE_WATCHED

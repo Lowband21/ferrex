@@ -70,7 +70,7 @@ async fn delete_everything(
     let deleted = async {
         state.playbacks().stop_all().await?;
         let empty = empty(&pool, author, &made);
-        with_libraries_at_rest(state, empty).await
+        with_libraries_at_rest(state, state.broadcast.during_reset(empty)).await
     };
     deleted.await.map_err(Refused::Database)?;
     warn!(backup = made.name, "every account and library was deleted");

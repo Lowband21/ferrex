@@ -50,7 +50,8 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
     onNewPersonal: () -> Unit, onNewFinite: () -> Unit, onNewCollection: () -> Unit,
     onContinue: () -> Unit, onDiscard: () -> Unit, onOpen: (String) -> Unit,
     filters: GuideFilters, onArchive: (ChannelDirectoryItem) -> Unit, recovery: @Composable () -> Unit,
-    onNewReruns: (() -> Unit)? = null, following: (() -> Unit)? = null) {
+    onNewReruns: (() -> Unit)? = null, following: (() -> Unit)? = null,
+    broadcast: ((com.ferrex.android.ui.broadcast.BroadcastTab) -> Unit)? = null) {
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val scope = rememberCoroutineScope()
     var actionsOpen by remember { mutableStateOf(false) }
@@ -73,6 +74,7 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
             horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item("heading", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (broadcast != null) com.ferrex.android.ui.broadcast.BroadcastEntry(broadcast)
                     ChannelHeading(if (empty) "Make your first channel" else "Your channels")
                     recovery()
                     if (empty) Text("Choose what plays together. Your place is saved when you leave.", color = ChannelPhoneColors.Muted)

@@ -708,6 +708,9 @@ pub fn current_scene(state: &State) -> Option<String> {
         return Some(scene);
     }
     let channels = &state.domains.ui.state.channels;
+    if channels.broadcast.open {
+        return Some(channels.broadcast.scene());
+    }
     Some(if channels.personal_finite {
         finite_channel_scene(channels)
     } else {
@@ -1980,6 +1983,21 @@ pub fn channels<'a>(
         return Element::new(native);
     }
     let channels = &state.domains.ui.state.channels;
+    if channels.broadcast.open {
+        use crate::domains::ui::channels::broadcast;
+        let mut native = scope_widget(
+            state,
+            content,
+            channels.broadcast.scene(),
+            Some(channels.broadcast.preferred()),
+            false,
+        );
+        native.back =
+            DomainMessage::Ui(broadcast::ui(broadcast::Message::Back));
+        native.reveal_on_layout = true;
+        native.reveal_on_reflow = true;
+        return Element::new(native);
+    }
     if channels.personal_finite {
         if let Some((scene, preferred)) = channels.editor_scene() {
             let mut native =

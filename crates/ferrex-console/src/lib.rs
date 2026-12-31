@@ -7,6 +7,7 @@ pub mod access;
 pub mod activity;
 pub mod ask;
 pub mod backup;
+pub mod broadcast;
 pub mod browser;
 pub mod changes;
 pub mod clock;

@@ -10,11 +10,19 @@ struct ChannelsRoot: View {
 
     var body: some View {
         if let features = store?.features, let session = features.session, let shell {
-            if session.fullAccess {
+            if let tab = features.channelGuide.broadcast {
+                BroadcastBrowser(service: BroadcastService(features: features, session: session),
+                                 navigator: PhoneShellBrowseNavigator(shell: shell), initial: tab)
+                    .id(session.generation)
+            } else if session.fullAccess {
                 ChannelList(features: features, session: session, navigator: PhoneShellBrowseNavigator(shell: shell), guideState: features.channelGuide)
                     .id(session.generation)
             } else {
-                ContentUnavailableView("Password sign-in required", systemImage: "person.badge.key")
+                VStack {
+                    BroadcastLinks(guide: features.channelGuide).padding()
+                    ContentUnavailableView("Sign in with a password for personal channels",
+                                           systemImage: "person.badge.key")
+                }
             }
         } else {
             UnavailableSurface(.channels)
@@ -42,6 +50,7 @@ enum GuideFilter: String, CaseIterable {
 /// Keep only local UI choices here. The next appearance re-reads the session.
 @MainActor @Observable
 final class ChannelGuideMemory {
+    var broadcast: BroadcastTab?
     var selectedID: String?
     var revision = 0
     var uncertainPlayback = false
@@ -149,6 +158,7 @@ private struct ChannelList: View {
         ScrollViewReader { proxy in
             PageScrollView(proxy) {
                 LazyVStack(alignment: .leading, spacing: 16) {
+                    BroadcastLinks(guide: guideState)
                     if let directory {
                         heading(directory)
                         if let draft {

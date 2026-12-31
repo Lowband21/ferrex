@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ferrex.broadcast_publish($1) AS \"published?\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "published?",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "364f430860ccc9060473114f33bfb384c0dbfa3ccf71af1525acf39a5210df37"
+}

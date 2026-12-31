@@ -258,6 +258,27 @@ pub async fn enable(
     Ok(changed.execute(connection).await?.rows_affected() > 0)
 }
 
+/// Reconcile only the TV capability when a reviewed lineup activates.
+/// Switching off live channels leaves the on-demand login and active
+/// connections in place. The recorder retires its own previous tunes.
+pub async fn set_live(
+    connection: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<()> {
+    sqlx::query!(
+        "UPDATE ferrex.origins
+         SET uses = CASE WHEN id = ANY($1::uuid[])
+             THEN array_append(uses, 'live')
+             ELSE array_remove(uses, 'live') END
+         WHERE kind = 'xtream' AND removed_at IS NULL
+           AND ('live' = ANY(uses)) IS DISTINCT FROM (id = ANY($1::uuid[]))",
+        ids,
+    )
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 /// Remembers that an origin has answered, and what its login may do.
 pub async fn answered(
     pool: &PgPool,

@@ -57,6 +57,9 @@ tracing-subscriber.workspace = true
 
 # Time handling
 chrono.workspace = true
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
+roxmltree = "0.20"
+encoding_rs = "0.8"
 
 # HTTP/Web
 axum.workspace = true

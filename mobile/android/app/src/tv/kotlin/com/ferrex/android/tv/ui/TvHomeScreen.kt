@@ -1626,6 +1626,20 @@ internal fun TvHomeScreen(
                 if (channelFeature?.feature?.currentFence() == p.model.fence) handleBack(BackSource.EXPLICIT)
             },contentPadding=rootPadding,showHeader=false,directoryList=channelDirectoryList,
             forecastList=channelForecastList,directoryAutoFocus=true,currentScroll=channelCurrentScroll,
+            broadcast = connectedPlayback?.broadcast,
+            playRecording = play@{ media, valid ->
+                val authority = collectionAuthority ?: return@play false
+                val caller = nav.caller
+                fun current() = valid() && nav.isCurrent(caller) && childScreen == TvHomeChild.Channels &&
+                    connections?.visible != true && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
+                val detail = com.ferrex.android.core.browse.resolveCatalogViewing(
+                    collectionOccurrenceResolver, authority, media.reference, media.library, media.file, ::current
+                ) ?: return@play false
+                refreshVisibleWatchState(detail, ::current)
+                if (!current()) return@play false
+                playResolved(detail)
+                true
+            },
             repository = repositoryState, editorDemand = { channelEditorKeys = it }, syncLibrary = { id ->
                 val binding = p.model.fence?.binding
                 if (p.management?.active() == true && binding != null && id in binding.route.permittedLibraries) {

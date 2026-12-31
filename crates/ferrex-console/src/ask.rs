@@ -5,7 +5,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 /// Something to send to the server. Whoever draws the console sends it, with
 /// the sign-in of its account, and hands the answer back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     /// What it is about. The answer has to come back with it.
     pub ask: Ask,
@@ -15,6 +15,17 @@ pub struct Request {
     pub path: String,
     /// JSON to send along.
     pub body: Option<String>,
+}
+
+// A write may contain a provider link, password or other private input.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("ask", &self.ask)
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How to ask.
@@ -78,6 +89,8 @@ pub enum Ask {
     Form(u64),
     /// Every library.
     Libraries,
+    /// An administrator reading or replacing one section of live-tv.toml.
+    Broadcast(u64),
     /// What the server did in the last 24 hours.
     Day,
     /// Every source.

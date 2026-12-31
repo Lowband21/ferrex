@@ -97,7 +97,8 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
                ARRAY(
                    SELECT m.account_id FROM ferrex.private_library_members m
                    WHERE m.library_id = l.id ORDER BY m.account_id
-               ) AS "members!"
+               ) AS "members!",
+               (SELECT origin FROM ferrex.broadcast_roots b WHERE b.library_id=l.id) AS "recording_origin?"
         FROM ferrex.libraries l
         ORDER BY id
         "#
@@ -252,7 +253,8 @@ pub(super) async fn make_room(
         kept.people.accounts.iter().map(|one| one.id).collect();
     // An account cannot go before its private libraries.
     sqlx::query!(
-        "DELETE FROM ferrex.libraries WHERE id <> ALL($1)",
+        "DELETE FROM ferrex.libraries l WHERE id <> ALL($1)
+         AND NOT EXISTS (SELECT FROM ferrex.broadcast_roots b WHERE b.library_id=l.id)",
         &libraries,
     )
     .execute(&mut *connection)
@@ -538,6 +540,41 @@ async fn put_library_back(
     connection: &mut PgConnection,
     library: &Library,
 ) -> Result<(), sqlx::Error> {
+    if let Some(origin) = library.recording_origin {
+        // A database from a backup may still have recordings in this
+        // library. Never repurpose a different root or take its audience
+        // from the recovery files. Only the live configuration opens it.
+        let episodic = library.library_type == "tvshows";
+        if (!episodic && library.library_type != "movies")
+            || !library.paths.is_empty()
+            || library.private_owner_id.is_some()
+            || library.id
+                != crate::infra::broadcast::recording_library(origin, episodic)
+        {
+            return Err(sqlx::Error::Protocol(
+                "Invalid recording library in the server folder".into(),
+            ));
+        }
+        let restored=sqlx::query_scalar!(
+            r#"WITH added AS (
+                   INSERT INTO ferrex.libraries(id,name,library_type,paths,auto_scan,watch_for_changes,created_at)
+                   VALUES($1,$2,$3,ARRAY[]::text[],false,false,$4)
+                   ON CONFLICT(id) DO NOTHING RETURNING id
+               ), placed AS (
+                   INSERT INTO ferrex.broadcast_roots(library_id,origin,episodic,everyone,audience)
+                   SELECT id,$5,$6,false,ARRAY[]::uuid[] FROM added RETURNING library_id
+               )
+               SELECT (EXISTS (SELECT FROM placed) OR
+                   EXISTS (SELECT FROM ferrex.broadcast_roots WHERE library_id=$1 AND origin=$5 AND episodic=$6)) AS "restored!""#,
+            library.id,library.name,library.library_type,library.created_at,origin,episodic
+        ).fetch_one(connection).await?;
+        if !restored {
+            return Err(sqlx::Error::Protocol(
+                "Recording library identity is in use".into(),
+            ));
+        }
+        return Ok(());
+    }
     // The kind and the owner of a library never change. Titles that are there
     // are numbered with the size of a batch, so that stays with them.
     sqlx::query!(

@@ -3433,7 +3433,36 @@ fn build_load_command_with_preferences(
             protocol.push_str(",http_proxy=");
         }
         options.push(("stream-lavf-o".into(), MpvNode::String(protocol)));
-        let reserve = MpvNode::String(RESERVE.into());
+        let reserve = MpvNode::String(
+            if source.broadcast { "1" } else { RESERVE }.into(),
+        );
+        if source.broadcast {
+            // A broadcast is a continuous HLS presentation. If mpv opens
+            // the index as an ordinary M3U, each segment becomes a separate
+            // file, resetting the playback clock and per-file pause state.
+            options.push(("demuxer".into(), MpvNode::String("lavf".into())));
+            options.push((
+                "demuxer-lavf-format".into(),
+                MpvNode::String("hls".into()),
+            ));
+            // Read from the cursor selected on the server, including the
+            // beginning of an event. Never give a playlist a local protocol.
+            const PROTOCOLS: &str = "http,https,tcp,tls";
+            // The value contains commas. Use mpv's byte-count syntax so
+            // the whole list reaches the demuxer as one AVOption.
+            let mut hls = format!(
+                "live_start_index=0,protocol_whitelist=%{}%{PROTOCOLS}",
+                PROTOCOLS.len()
+            );
+            if source.is_direct_bridge() {
+                hls.push_str(",http_proxy=");
+            }
+            options.push(("demuxer-lavf-o".into(), MpvNode::String(hls)));
+            options.push((
+                "demuxer-readahead-secs".into(),
+                MpvNode::String("12".into()),
+            ));
+        }
         options.push(("cache-pause-wait".into(), reserve));
     }
     let form = source.film().map(|film| film.start());
@@ -5785,6 +5814,263 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(20));
             }
+        }
+    }
+
+    #[cfg(all(feature = "mpv", feature = "test-support"))]
+    #[test]
+    #[ignore = "requires FFmpeg, linked libmpv and FERREX_TEST_NULL_OUTPUT=1"]
+    fn broadcast_hls_opens_at_the_server_cursor_and_pauses() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::atomic::{AtomicBool, Ordering},
+            time::Instant,
+        };
+        assert_eq!(
+            std::env::var("FERREX_TEST_NULL_OUTPUT").as_deref(),
+            Ok("1")
+        );
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let fixture = std::process::Command::new("ffmpeg")
+            .current_dir(&root)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=192x108:rate=20",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=channel_layout=mono:sample_rate=48000",
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-map",
+                "1:a:0",
+                "-c:a",
+                "aac",
+                "-metadata:s:a:0",
+                "language=eng",
+                "-metadata:s:a:1",
+                "language=spa",
+                "-t",
+                "16",
+                "-c:v",
+                "mpeg2video",
+                "-threads",
+                "1",
+                "-g",
+                "20",
+                "-sc_threshold",
+                "1000000000",
+                "-f",
+                "segment",
+                "-segment_time",
+                "2",
+                "-segment_format",
+                "mpegts",
+                "%d.ts",
+            ])
+            .status()
+            .unwrap();
+        assert!(fixture.success());
+        let parts = (0..8)
+            .map(|i| std::fs::read(root.join(format!("{i}.ts"))).unwrap())
+            .collect::<Vec<_>>();
+        std::fs::remove_dir_all(root).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = stopped.clone();
+        let thread = std::thread::spawn(move || {
+            let mut requested = vec![];
+            let mut starts = Vec::new();
+            let mut pending = None;
+            let until = Instant::now() + Duration::from_secs(65);
+            while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut request = String::new();
+                let mut input = BufReader::new(&socket);
+                if !matches!(input.read_line(&mut request),Ok(n) if n>0) {
+                    continue;
+                }
+                for line in input.lines() {
+                    let line = line.unwrap();
+                    if line.is_empty() {
+                        break;
+                    }
+                    assert!(
+                        !line
+                            .to_ascii_lowercase()
+                            .starts_with("authorization:")
+                    );
+                }
+                let path = request.split_whitespace().nth(1).unwrap();
+                let asset = path
+                    .strip_prefix(
+                        "/__ferrex_connect/fixture/api/v1/live/screens/1/",
+                    )
+                    .unwrap();
+                let cursor = asset
+                    .strip_prefix("index.m3u8?key=fixture&cursor=")
+                    .and_then(|s| s.parse::<usize>().ok());
+                let first = cursor.map_or(0, |n| (n / 2000).min(7));
+                let mut playlist = format!(
+                    "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
+                );
+                for i in first..8 {
+                    playlist.push_str(&format!(
+                        "#EXTINF:2.000,\n{i}.ts?key=fixture\n"
+                    ));
+                }
+                let (mime, data) = if let Some(cursor) = cursor {
+                    pending = Some(cursor);
+                    ("application/vnd.apple.mpegurl", playlist.as_bytes())
+                } else {
+                    let index = asset
+                        .strip_suffix(".ts?key=fixture")
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    if let Some(cursor) = pending.take() {
+                        starts.push((cursor, index));
+                    }
+                    requested.push(index);
+                    ("video/mp2t", parts[index].as_slice())
+                };
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data.len()
+                );
+                let _ = socket.write_all(data);
+            }
+            (requested, starts)
+        });
+        // Match the desktop transport. Pause at the current presentation,
+        // reopen the same screen further back, and finally jump to its edge.
+        for cursor in [8000, 2000, 15999] {
+            let url=url::Url::parse(&format!("http://{addr}/__ferrex_connect/fixture/api/v1/live/screens/1/index.m3u8?key=fixture&cursor={cursor}")).unwrap();
+            let rewind = cursor == 2000;
+            let source = PlaybackSource::new(url)
+                .with_broadcast()
+                .with_start_paused(rewind);
+            let mut player = MpvPlaybackAdapter::open(
+                &source,
+                Duration::ZERO,
+                SessionGeneration::INITIAL,
+            )
+            .unwrap();
+            let until = Instant::now() + Duration::from_secs(18);
+            if rewind {
+                while Instant::now() < until {
+                    player.poll_events();
+                    if player.snapshot().last_position_sequence.is_some()
+                        && player.snapshot().is_paused()
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert!(
+                    player.snapshot().is_paused()
+                        && player.snapshot().last_position_sequence.is_some(),
+                    "paused rewind: {:?}",
+                    player.snapshot()
+                );
+                let position = player.snapshot().position;
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_millis(20));
+                    player.poll_events();
+                }
+                assert!(
+                    player.snapshot().is_paused()
+                        && position.abs_diff(player.snapshot().position)
+                            < Duration::from_millis(150)
+                );
+                player
+                    .apply_command(PlaybackCommand::SetPaused(false))
+                    .unwrap();
+            }
+            // The rewind must resume across a segment boundary without
+            // resetting the playback clock or opening a different file.
+            let threshold = if rewind { 2300 } else { 200 };
+            let mut paused = false;
+            while Instant::now() < until {
+                player.poll_events();
+                if !paused
+                    && player.snapshot().position
+                        > Duration::from_millis(threshold)
+                {
+                    player
+                        .apply_command(PlaybackCommand::SetPaused(true))
+                        .unwrap();
+                    paused = true;
+                } else if paused && player.snapshot().is_paused() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                paused && player.snapshot().is_paused(),
+                "cursor {cursor}, decoder: {:?}",
+                player.snapshot()
+            );
+            if cursor == 8000 {
+                // Switching languages goes through the same player controls
+                // as a movie. Keep the presentation and its pause intact.
+                let tracks = &player.snapshot().tracks;
+                assert_eq!(tracks.audio.len(), 2);
+                let selected =
+                    tracks.selected_audio.as_ref().expect("active audio track");
+                let other = tracks
+                    .audio
+                    .iter()
+                    .find(|track| &track.id != selected)
+                    .unwrap()
+                    .id
+                    .clone();
+                player
+                    .apply_command(PlaybackCommand::SelectAudio(other.clone()))
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while player.snapshot().tracks.selected_audio.as_ref()
+                    != Some(&other)
+                    && Instant::now() < deadline
+                {
+                    player.poll_events();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(
+                    player.snapshot().tracks.selected_audio.as_ref(),
+                    Some(&other)
+                );
+                assert!(player.snapshot().is_paused());
+            }
+            player.apply_command(PlaybackCommand::Stop).unwrap();
+        }
+        stopped.store(true, Ordering::Relaxed);
+        let (requested, starts) = thread.join().unwrap();
+        for (cursor, expected) in [(8000, 4), (2000, 1), (15999, 7)] {
+            assert_eq!(
+                starts.iter().find(|(at, _)| *at == cursor),
+                Some(&(cursor, expected)),
+                "cursor {cursor}, starts {starts:?}, segments {requested:?}"
+            );
         }
     }
 

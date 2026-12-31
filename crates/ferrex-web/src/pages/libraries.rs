@@ -202,11 +202,13 @@ fn explained(bench: Bench, all: &Libraries, one: &Library) -> Element {
                 {orders(bench, one, false)}
             }
             {facts(one.facts())}
-            section { class: "why devices",
-                h3 { "Folders" }
-                {folders}
-                if let Some(words) = one.without_folders() {
-                    p { "{words}" }
+            if !one.recordings {
+                section { class: "why devices",
+                    h3 { "Folders" }
+                    {folders}
+                    if let Some(words) = one.without_folders() {
+                        p { "{words}" }
+                    }
                 }
             }
             if !one.ended.is_empty() {
@@ -214,7 +216,7 @@ fn explained(bench: Bench, all: &Libraries, one: &Library) -> Element {
                 {scans}
             }
         }
-        {footer(bench, actions)}
+        if !one.recordings { {footer(bench, actions)} }
     }
 }
 

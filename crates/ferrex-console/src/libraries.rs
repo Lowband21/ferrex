@@ -51,6 +51,9 @@ pub struct Libraries {
 pub struct Library {
     /// Its id.
     pub id: Uuid,
+    /// Live TV publishes each recording here without scanning a folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recordings: bool,
     /// Its name.
     pub name: String,
     /// What is in it.
@@ -528,7 +531,7 @@ impl Library {
     /// What to say where its folders would be, if it has none.
     pub fn without_folders(&self) -> Option<&'static str> {
         let words = "It has none. All of its titles come from sources.";
-        self.folders.is_empty().then_some(words)
+        (!self.recordings && self.folders.is_empty()).then_some(words)
     }
 
     /// What is wrong with its folders: `/mnt/a is missing`.
@@ -542,6 +545,9 @@ impl Library {
 
     /// How it is, in a line.
     pub fn status(&self, clock: &Clock) -> (String, Mood) {
+        if self.recordings {
+            return ("Managed under Live TV. Finished recordings appear automatically.".into(),Mood::Quiet);
+        }
         if let Some(scan) = &self.scan {
             return scan.status();
         }
@@ -564,6 +570,9 @@ impl Library {
 
     /// How it is in two words, where there is room for no more.
     pub fn brief(&self, clock: &Clock) -> (String, Mood) {
+        if self.recordings {
+            return ("Live TV".into(), Mood::Quiet);
+        }
         match (&self.scan, self.ended.first()) {
             (Some(scan), _) if scan.state == State::Paused => {
                 (format!("Paused at {}%", scan.percent()), Mood::Quiet)
@@ -609,6 +618,9 @@ impl Library {
 
     /// What can be done about its scan, the first thing first.
     pub fn orders(&self) -> &'static [Order] {
+        if self.recordings {
+            return &[];
+        }
         match self.scan.as_ref().map(|scan| scan.state) {
             // Without a folder there is nothing to look into.
             None if self.on && !self.folders.is_empty() => &[Order::Start],
@@ -622,6 +634,9 @@ impl Library {
     pub fn facts(&self) -> Facts {
         let holds = ("Holds", capital(&self.holds()));
         let seen_by = ("Seen by", self.seen_by());
+        if self.recordings {
+            return vec![holds, seen_by];
+        }
         if self.folders.is_empty() {
             let never = "Never, it has no folder".to_owned();
             return vec![holds, ("Is scanned", never), seen_by];
@@ -1282,6 +1297,7 @@ mod tests {
             id: Uuid::from_u128(1),
             name: "Films".into(),
             kind: Kind::Films,
+            recordings: false,
             on: true,
             watches: true,
             anime: None,
@@ -1358,6 +1374,20 @@ mod tests {
         one.on = false;
         assert_eq!(one.trouble(), None, "nobody looks there");
         assert_eq!(one.orders(), []);
+    }
+
+    #[test]
+    fn live_tv_owns_recording_libraries_even_without_folders() {
+        let clock = Clock::new(1_798_225_080_000, 60);
+        let mut one = library();
+        one.folders.clear();
+        one.recordings = true;
+        assert_eq!(one.brief(&clock).0, "Live TV");
+        assert!(one.status(&clock).0.contains("Live TV"));
+        assert!(one.without_folders().is_none());
+        assert!(one.orders().is_empty());
+        let facts: Vec<_> = one.facts().into_iter().map(|one| one.0).collect();
+        assert_eq!(facts, ["Holds", "Seen by"]);
     }
 
     #[test]

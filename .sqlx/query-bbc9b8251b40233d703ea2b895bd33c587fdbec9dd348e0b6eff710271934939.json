@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.libraries l WHERE id <> ALL($1)\n         AND NOT EXISTS (SELECT FROM ferrex.broadcast_roots b WHERE b.library_id=l.id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bbc9b8251b40233d703ea2b895bd33c587fdbec9dd348e0b6eff710271934939"
+}

@@ -223,6 +223,8 @@ def stage_client(out, stage):
     shutil.copytree(IOS / "AppTests", stage / "AppTests")
     shutil.copytree(ROOT / "fixtures/presentation", stage / "AppTests/Fixtures/PresentationCorpus")
     shutil.copytree(ROOT / "fixtures/remote", stage / "AppTests/Fixtures/RemoteCorpus")
+    shutil.copytree(ROOT / "crates/ferrex-api-types/fixtures/broadcast",
+                    stage / "AppTests/Fixtures/BroadcastCorpus")
     # The same test-only typed fixture readers the engineering tests use, so
     # client tests replay the canonical corpus through the real generated types.
     readers = stage / "AppTests/Generated"

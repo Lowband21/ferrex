@@ -1406,6 +1406,10 @@ impl ApiService for ApiClientAdapter {
             .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
     }
 
+    fn broadcast_api(&self) -> Option<crate::broadcast::BroadcastApi> {
+        crate::broadcast::BroadcastApi::capture(&self.client)
+    }
+
     fn personal_channel_api(
         &self,
     ) -> crate::channels::PersonalResult<crate::channels::PersonalChannelApi>

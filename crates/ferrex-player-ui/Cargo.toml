@@ -135,6 +135,7 @@ directories = "6"
 
 # Time handling
 chrono.workspace = true
+iana-time-zone = "0.1"
 
 # Lazy statics for profiling
 lazy_static = "1.5.0"

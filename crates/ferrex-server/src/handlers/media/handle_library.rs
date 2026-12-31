@@ -1148,6 +1148,7 @@ pub async fn get_library_handler(
 /// The overlap guard compares canonical paths, including for a film root
 /// introduced after a private library. Resolve before registering a watcher.
 async fn configured_roots(
+    state: &AppState,
     paths: Vec<String>,
 ) -> Result<Vec<PathBuf>, StatusCode> {
     let mut resolved = Vec::with_capacity(paths.len());
@@ -1158,6 +1159,14 @@ async fn configured_roots(
             )
             .await
             .map_err(|_| StatusCode::BAD_REQUEST)?;
+        if state
+            .broadcast
+            .get()
+            .await
+            .is_some_and(|live| live.overlaps(&root))
+        {
+            return Err(StatusCode::CONFLICT);
+        }
         resolved.push(root);
     }
     Ok(resolved)
@@ -1216,7 +1225,7 @@ pub async fn create_library_handler(
         id: LibraryId::new(),
         name: request.name,
         library_type: request.library_type,
-        paths: configured_roots(request.paths).await?,
+        paths: configured_roots(&state, request.paths).await?,
         scan_interval_minutes: request.scan_interval_minutes,
         enabled: request.enabled,
         last_scan: None,
@@ -1314,6 +1323,14 @@ pub async fn update_library_handler(
 
     // Get the existing library
     let uuid = Uuid::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if state
+        .broadcast
+        .get()
+        .await
+        .is_some_and(|live| live.manages(uuid))
+    {
+        return Err(StatusCode::CONFLICT);
+    }
 
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(uuid))
@@ -1347,7 +1364,7 @@ pub async fn update_library_handler(
             .map(std::path::Path::new)
             .eq(was.paths.iter().map(PathBuf::as_path))
         {
-            library.paths = configured_roots(paths).await?;
+            library.paths = configured_roots(&state, paths).await?;
             if let Some(message) = belongs_to_another(&state, &library).await {
                 return Ok(Json(ApiResponse::error(message)));
             }
@@ -1455,6 +1472,14 @@ pub async fn delete_library_handler(
         return Ok(Json(ApiResponse::error("Library not found".to_string())));
     }
 
+    if state
+        .broadcast
+        .get()
+        .await
+        .is_some_and(|live| live.manages(library_uuid))
+    {
+        return Err(StatusCode::CONFLICT);
+    }
     match delete_library_with_runtime_cleanup(
         &state,
         &author,

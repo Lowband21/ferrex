@@ -227,6 +227,13 @@ const TABLE: &[Row] = &[
     (Post, &[backup::UPLOAD, backup::RESTORE, backup::GO_ON], &[]),
     // Every connection has a key or a password, and with a new key one can do
     // everything.
+    (Get, &[crate::broadcast::SETUP], &[]),
+    (Put, &[crate::broadcast::SETUP], &[]),
+    (
+        Post,
+        &[crate::broadcast::LOOKUP, crate::broadcast::ACTIVATE],
+        &[],
+    ),
     (Get, &[connections::CONNECTIONS], &[]),
     (
         Post,
@@ -465,6 +472,7 @@ impl Desk {
             | Message::Issues(_)
             | Message::Dismiss(_) => return true,
             Message::Open(page) => return access.opens(*page),
+            Message::Broadcast(_) => (Put, crate::broadcast::SETUP),
             Message::Tab(tab) => (Get, tab.reads()),
             Message::Look(subject) => (Get, subject.route()),
             Message::Section(_) => (Get, settings::SETTINGS),

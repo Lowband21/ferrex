@@ -1,0 +1,257 @@
+{
+  "recordings_only": {
+    "version": 1,
+    "now": 1800000000,
+    "start": 1799998200,
+    "end": 1800012600,
+    "total": 0,
+    "initializing": false,
+    "recordings_available": true,
+    "channels": [],
+    "sources": []
+  },
+  "guide": {
+    "version": 1,
+    "now": 1800000000,
+    "start": 1799998200,
+    "end": 1800012600,
+    "total": 1,
+    "initializing": false,
+    "recordings_available": true,
+    "channels": [
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "source": "10000000-0000-4000-8000-000000000001",
+        "name": "Field Notes",
+        "number": "7",
+        "group": null,
+        "favourite": true,
+        "hidden": false,
+        "order": null,
+        "programmes": [
+          {
+            "id": "10000000-0000-4000-8000-000000000102",
+            "start": 1799999700,
+            "end": 1800001500,
+            "title": "Northern Coast",
+            "subtitle": "Night tide",
+            "description": null,
+            "genre": "series",
+            "season": 1,
+            "episode": 2,
+            "new": true,
+            "categories": [
+              "Nature"
+            ],
+            "date": null
+          },
+          {
+            "id": "10000000-0000-4000-8000-000000000103",
+            "start": 1800001500,
+            "end": 1800003300,
+            "title": "Northern Coast",
+            "subtitle": "Headlands",
+            "description": null,
+            "genre": "series",
+            "season": 1,
+            "episode": 3,
+            "new": null,
+            "categories": [
+              "Nature"
+            ],
+            "date": null
+          }
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "name": "Receiver",
+        "refreshed_at": 1799999880,
+        "problem": null,
+        "streams": null,
+        "in_use": 1,
+        "can_record": true
+      }
+    ]
+  },
+  "recorder": {
+    "now": 1800000000,
+    "storage": {
+      "used": 4456300580,
+      "quota": 107374182400,
+      "available": 102917881820,
+      "reserve": 1073741824,
+      "trash_hours": 48,
+      "problem": null
+    },
+    "rules": [
+      {
+        "id": "10000000-0000-4000-8000-000000000003",
+        "source": "10000000-0000-4000-8000-000000000001",
+        "channel": "10000000-0000-4000-8000-000000000002",
+        "title": "Northern Coast",
+        "schedule": {
+          "kind": "series",
+          "programme": "10000000-0000-4000-8000-000000000101",
+          "new_only": true
+        },
+        "options": {
+          "before": 60,
+          "after": 120,
+          "priority": 3,
+          "keep_latest": 3,
+          "keep_days": null,
+          "destination": null,
+          "allow_repeats": false
+        },
+        "problem": null
+      }
+    ],
+    "recordings": [
+      {
+        "id": "10000000-0000-4000-8000-000000000202",
+        "source": "10000000-0000-4000-8000-000000000001",
+        "rule": "10000000-0000-4000-8000-000000000003",
+        "channel": "10000000-0000-4000-8000-000000000002",
+        "station": "Field Notes",
+        "programme": {
+          "id": "10000000-0000-4000-8000-000000000102",
+          "start": 1799999700,
+          "end": 1800001500,
+          "title": "Northern Coast",
+          "subtitle": "Night tide",
+          "description": null,
+          "genre": "series",
+          "season": 1,
+          "episode": 2,
+          "new": true,
+          "categories": [
+            "Nature"
+          ],
+          "date": null
+        },
+        "start": 1799999640,
+        "end": 1800001620,
+        "status": "recording",
+        "problem": null,
+        "protected": false,
+        "permanent": false,
+        "recover_until": null,
+        "bytes": 62300580,
+        "duration_ms": 357000,
+        "media": null
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000201",
+        "source": "10000000-0000-4000-8000-000000000001",
+        "rule": "10000000-0000-4000-8000-000000000003",
+        "channel": "10000000-0000-4000-8000-000000000002",
+        "station": "Field Notes",
+        "programme": {
+          "id": "10000000-0000-4000-8000-000000000101",
+          "start": 1799913300,
+          "end": 1799915100,
+          "title": "Northern Coast",
+          "subtitle": "Sandbanks",
+          "description": null,
+          "genre": "series",
+          "season": 1,
+          "episode": 1,
+          "new": true,
+          "categories": [
+            "Nature"
+          ],
+          "date": null
+        },
+        "start": 1799913240,
+        "end": 1799915220,
+        "status": "completed",
+        "problem": null,
+        "protected": true,
+        "permanent": false,
+        "recover_until": null,
+        "bytes": 4394000000,
+        "duration_ms": 1980000,
+        "media": {
+          "file": "10000000-0000-4000-8000-000000000301",
+          "library": "10000000-0000-4000-8000-000000000302",
+          "item": "10000000-0000-4000-8000-000000000201",
+          "series": "10000000-0000-4000-8000-000000000303",
+          "season": "10000000-0000-4000-8000-000000000304"
+        }
+      }
+    ],
+    "destinations": [
+      {
+        "id": "10000000-0000-4000-8000-000000000004",
+        "name": "Series",
+        "series": true,
+        "sources": [
+          "10000000-0000-4000-8000-000000000001"
+        ]
+      }
+    ]
+  },
+  "household": {
+    "now": 1800000000,
+    "storage": {
+      "used": 4456300580,
+      "quota": 107374182400,
+      "available": 102917881820,
+      "reserve": 1073741824,
+      "trash_hours": 48,
+      "problem": null
+    },
+    "rules": [],
+    "recordings": [
+      {
+        "id": "10000000-0000-4000-8000-000000000201",
+        "source": "10000000-0000-4000-8000-000000000001",
+        "rule": "00000000-0000-0000-0000-000000000000",
+        "channel": "10000000-0000-4000-8000-000000000002",
+        "station": "Field Notes",
+        "programme": {
+          "id": "10000000-0000-4000-8000-000000000101",
+          "start": 1799913300,
+          "end": 1799915100,
+          "title": "Northern Coast",
+          "subtitle": "Sandbanks",
+          "description": null,
+          "genre": "series",
+          "season": 1,
+          "episode": 1,
+          "new": true,
+          "categories": [
+            "Nature"
+          ],
+          "date": null
+        },
+        "start": 1799913300,
+        "end": 1799915100,
+        "status": "completed",
+        "problem": null,
+        "protected": false,
+        "permanent": false,
+        "recover_until": null,
+        "bytes": 4394000000,
+        "duration_ms": 1980000,
+        "media": {
+          "file": "10000000-0000-4000-8000-000000000301",
+          "library": "10000000-0000-4000-8000-000000000302",
+          "item": "10000000-0000-4000-8000-000000000201",
+          "series": "10000000-0000-4000-8000-000000000303",
+          "season": "10000000-0000-4000-8000-000000000304"
+        },
+        "shared": true
+      }
+    ],
+    "destinations": []
+  },
+  "retain": {
+    "op": "retain",
+    "recording": "10000000-0000-4000-8000-000000000201",
+    "library": "10000000-0000-4000-8000-000000000004"
+  }
+}

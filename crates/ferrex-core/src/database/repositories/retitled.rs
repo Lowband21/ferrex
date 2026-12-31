@@ -118,23 +118,7 @@ impl Change {
     ) -> Result<(Vec<Uuid>, Vec<Value>)> {
         let mut pairs = self.pairs();
         if self.stays {
-            let old: Vec<_> = pairs.keys().copied().collect();
-            let there = sqlx::query_scalar!(
-                r#"
-                SELECT id AS "id!" FROM ferrex.movie_references
-                WHERE id = ANY($1)
-                UNION ALL
-                SELECT id FROM ferrex.series WHERE id = ANY($1)
-                UNION ALL
-                SELECT id FROM ferrex.season_references WHERE id = ANY($1)
-                UNION ALL
-                SELECT id FROM ferrex.episode_references WHERE id = ANY($1)
-                "#,
-                &old,
-            )
-            .fetch_all(&mut **tx)
-            .await?;
-            pairs.retain(|old, _| !there.contains(old));
+            only_gone(tx, &mut pairs).await?;
         }
         let (mut renamed, mut removed) = (Vec::new(), Vec::new());
         for (id, gone) in change_entries(tx, &pairs, None).await? {
@@ -194,6 +178,45 @@ impl Change {
         .await?;
         Ok(())
     }
+}
+
+/// Filing a recorded episode leaves its item id alone. A collection of
+/// whole seasons or shows follows only once the last sibling moved too.
+pub async fn follow_filed_episode(
+    tx: &mut Transaction<'_, Postgres>,
+    series: (Uuid, Uuid),
+    season: (Uuid, Uuid),
+) -> Result<()> {
+    let mut pairs = BTreeMap::from([series, season]);
+    only_gone(tx, &mut pairs).await?;
+    if !pairs.is_empty() {
+        change_entries(tx, &pairs, None).await?;
+    }
+    Ok(())
+}
+
+async fn only_gone(
+    tx: &mut Tx<'_>,
+    pairs: &mut BTreeMap<Uuid, Uuid>,
+) -> Result<()> {
+    let old: Vec<_> = pairs.keys().copied().collect();
+    let there = sqlx::query_scalar!(
+        r#"
+                SELECT id AS "id!" FROM ferrex.movie_references
+                WHERE id = ANY($1)
+                UNION ALL
+                SELECT id FROM ferrex.series WHERE id = ANY($1)
+                UNION ALL
+                SELECT id FROM ferrex.season_references WHERE id = ANY($1)
+                UNION ALL
+                SELECT id FROM ferrex.episode_references WHERE id = ANY($1)
+                "#,
+        &old,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    pairs.retain(|old, _| !there.contains(old));
+    Ok(())
 }
 
 /// Lets entries of collections, or only some of them, be about what has taken

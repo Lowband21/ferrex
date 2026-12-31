@@ -3,6 +3,12 @@ package com.ferrex.android.tv.ui.channels
 import com.ferrex.android.ui.components.FerrexFeedback
 import com.ferrex.android.ui.components.FeedbackKind
 import com.ferrex.android.ui.components.FerrexStatusAction
+import com.ferrex.android.core.broadcast.BroadcastTransport
+import com.ferrex.android.ui.broadcast.BroadcastEntry
+import com.ferrex.android.ui.broadcast.BroadcastScreen
+import com.ferrex.android.ui.broadcast.BroadcastTab
+import com.ferrex.android.ui.broadcast.PlayRecorded
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -70,10 +76,13 @@ internal fun TvChannelsScreen(
     repository: LibraryRepositoryState? = null,
     editorDemand: (Set<ImageRequestKey>) -> Unit = {},
     syncLibrary: (String) -> Unit = {},
+    broadcast: BroadcastTransport? = null,
+    playRecording: PlayRecorded = { _, _ -> false },
 ) {
     val p = presentation
     val manager = p.management
     val binding = p.model.fence?.binding
+    var live by rememberSaveable(binding) { mutableStateOf<BroadcastTab?>(null) }
     val filters = remember(binding) { GuideFilters() }
     val panels = remember(p.model.fence) { TvChannelPanels() }
     val library = manager?.let { ChannelLibrary(it.feature, binding, repository) }
@@ -124,6 +133,14 @@ internal fun TvChannelsScreen(
                 return@Column
             }
             panels.message?.let { FerrexFeedback("Channels", it, kind = FeedbackKind.WarningToast) }
+            if (broadcast != null && binding != null && p.board == null && p.state.scene.surface == ChannelSurface.Directory) {
+                val tab = live
+                if (tab != null) {
+                    BroadcastScreen(broadcast, binding, tab, television = true, play = playRecording, leave = { live = null })
+                    return@Column
+                }
+                BroadcastEntry { live = it }
+            }
             val directory = p.model.directory
             if (readyGuide && library != null &&
                 directory.items.isEmpty() && directory.archived.isEmpty() && !directory.loading && filters.search.isEmpty() &&

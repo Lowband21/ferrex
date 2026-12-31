@@ -73,6 +73,12 @@ Ferrex remembers the rotation, resumes mid-episode and picks up new episodes as 
 
 A channel can also follow a [collection](https://docs.ferrexmedia.org/start/collections/). Pick titles yourself, save a search or ask discovery for *three seaside mysteries under 100 minutes*. For movie night, save a fixed lineup so tomorrow’s additions won’t change tonight’s plan.
 
+### Watch a broadcast
+
+Open **Channels → Live TV** to see what’s on, rewind a goal or set a series recording. Close every player and the server keeps recording. Missed the start? Open **Recordings** and watch from the beginning while the programme is still on. Once it finishes, pick up on another screen or watch together.
+
+[Connect your tuner or IPTV source](https://docs.ferrexmedia.org/operator/live-tv/) and choose a writable folder for recordings. Your existing media folders can stay read-only.
+
 ## Pick up the story
 
 **Resume** takes you back to where you stopped. **Catch me up** shows you how you got there.

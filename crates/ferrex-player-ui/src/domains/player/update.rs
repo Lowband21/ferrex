@@ -301,6 +301,11 @@ pub fn update_player(
     state: &mut State,
     mut message: PlayerMessage,
 ) -> DomainUpdateResult {
+    if let Some(result) =
+        crate::domains::ui::channels::broadcast::intercept(state, &message)
+    {
+        return result;
+    }
     if let Some(task) =
         crate::domains::ui::playback_ui::ordinary::cues::intercept(
             state, &message,
@@ -383,16 +388,20 @@ pub fn update_player(
     {
         return DomainUpdateResult::task(iced::Task::none());
     }
-    if matches!(
+    let closing = matches!(
         &message,
         PlayerMessage::Stop
             | PlayerMessage::NavigateBack
             | PlayerMessage::NavigateHome
             | PlayerMessage::StopForNavigation
             | PlayerMessage::ResetAfterStop
-    ) {
+    );
+    let growing_position = if closing {
         state.domains.media.state.pending_resume_position = None;
-    }
+        crate::domains::ui::channels::broadcast::growing_position(state)
+    } else {
+        None
+    };
     let starts = match &message {
         PlayerMessage::PlayMediaWithId(_, _)
         | PlayerMessage::PlayTrailer { .. }
@@ -488,7 +497,7 @@ pub fn update_player(
             message,
         )
     });
-    let events = result
+    let events: Vec<_> = result
         .events
         .into_iter()
         .map(|event| match event {
@@ -511,6 +520,21 @@ pub fn update_player(
         let overlay =
             crate::domains::ui::windows::controller::open_player_overlay(state);
         iced::Task::batch([task, overlay.task])
+    } else {
+        task
+    };
+    let task = if closing
+        || events
+            .iter()
+            .any(|event| matches!(event, CrossDomainEvent::PlaybackExited))
+    {
+        iced::Task::batch([
+            task,
+            crate::domains::ui::channels::broadcast::release_screen(
+                state,
+                growing_position,
+            ),
+        ])
     } else {
         task
     };

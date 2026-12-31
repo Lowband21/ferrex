@@ -1397,6 +1397,9 @@ pub(crate) fn back(
     state: &mut State,
     source: BackSource,
 ) -> Task<DomainMessage> {
+    if let Some(action) = crate::domains::ui::channels::broadcast::back(state) {
+        return action.task;
+    }
     let anchor = leave_top(state);
     state.domains.ui.state.navigation.backing = true;
     let task = step(

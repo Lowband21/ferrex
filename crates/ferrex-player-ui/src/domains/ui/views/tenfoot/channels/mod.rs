@@ -38,6 +38,10 @@ pub fn view_with_editor<'a>(
         return editor;
     }
     let channels = &root.domains.ui.state.channels;
+    if channels.broadcast.open {
+        return crate::domains::ui::channels::broadcast::view(root)
+            .map(DomainMessage::Ui);
+    }
     if channels.personal_finite {
         if channels.lineup_form_open() && channels.upcoming.is_none() {
             use crate::domains::ui::channels::{ChannelsMessage, lineup::tv};

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, name, library_type, anime_profile, anime_lookup, music_lookup, paths, enabled, auto_scan,\n               scan_interval_minutes, watch_for_changes, analyze_on_scan,\n               max_retry_attempts, movie_ref_batch_size, created_at,\n               private_owner_id,\n               ARRAY(\n                   SELECT m.account_id FROM ferrex.private_library_members m\n                   WHERE m.library_id = l.id ORDER BY m.account_id\n               ) AS \"members!\"\n        FROM ferrex.libraries l\n        ORDER BY id\n        ",
+  "query": "\n        SELECT id, name, library_type, anime_profile, anime_lookup, music_lookup, paths, enabled, auto_scan,\n               scan_interval_minutes, watch_for_changes, analyze_on_scan,\n               max_retry_attempts, movie_ref_batch_size, created_at,\n               private_owner_id,\n               ARRAY(\n                   SELECT m.account_id FROM ferrex.private_library_members m\n                   WHERE m.library_id = l.id ORDER BY m.account_id\n               ) AS \"members!\",\n               (SELECT origin FROM ferrex.broadcast_roots b WHERE b.library_id=l.id) AS \"recording_origin?\"\n        FROM ferrex.libraries l\n        ORDER BY id\n        ",
   "describe": {
     "columns": [
       {
@@ -87,6 +87,11 @@
         "ordinal": 16,
         "name": "members!",
         "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 17,
+        "name": "recording_origin?",
+        "type_info": "Uuid"
       }
     ],
     "parameters": {
@@ -109,8 +114,9 @@
       false,
       false,
       true,
+      null,
       null
     ]
   },
-  "hash": "c58d37a32cd17c3f15e7f071d9b2f0280a8c1318fb8d8cb010adeff4048108b4"
+  "hash": "04995cbbc9e8be8226e76a91d5a7ad2ac2d9faed4fcf093dbf3b06345b823b6e"
 }

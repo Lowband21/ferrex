@@ -355,42 +355,86 @@ impl PostgresWatchStatusRepository {
     ) -> Result<()> {
         Self::lock_watch_account(tx, corpus.account_id()).await?;
         let prepared = prepare_on(tx, corpus, input).await?;
+        Self::apply_ordinary_on(tx, corpus.account_id(), prepared).await?;
+        Ok(())
+    }
+
+    /// Accept a position from a screen opened before the file was published.
+    /// The first report can seed an untouched edition. Later reports must
+    /// follow our previous write. An ordinary play, clear or manual edit on
+    /// any device permanently takes precedence over that older screen.
+    pub async fn continue_recording(
+        &self,
+        corpus: &AuthorizedCorpus,
+        file: Uuid,
+        position_ms: u64,
+        duration_ms: u64,
+        expected: u64,
+    ) -> Result<Option<u64>> {
+        let owner = corpus.account_id();
+        let mut tx = self.pool.begin().await?;
+        Self::lock_watch_account(&mut tx, owner).await?;
+        crate::database::repositories::indices::catalog::lock_authority_on(
+            &mut tx, corpus,
+        )
+        .await?;
+        let prepared = prepare_on(
+            &mut tx,
+            corpus,
+            &WatchProgressInput {
+                media_id: file,
+                media_type: None,
+                last_media_uuid: None,
+                position: position_ms as f32 / 1000.,
+                duration: duration_ms as f32 / 1000.,
+                validation: WatchProgressValidation::JsonBounds,
+            },
+        )
+        .await?;
+        let Some(key) = prepared.canonical_key else {
+            return Ok(None);
+        };
+        let current = sqlx::query!("SELECT revision,last_action_id FROM watch_ordinary_mutations WHERE owner_id=$1 AND canonical_media_key=$2",owner,key.storage_key())
+            .fetch_optional(&mut *tx).await?;
+        if current.map_or(0, |entry| entry.revision as u64) != expected {
+            return Ok(None);
+        }
+        let written = Self::apply_ordinary_on(&mut tx, owner, prepared).await?;
+        tx.commit().await?;
+        Ok(written)
+    }
+
+    async fn apply_ordinary_on(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        prepared: PreparedProgress,
+    ) -> Result<Option<u64>> {
+        let input = &prepared.progress;
         if let Some(key) = prepared.canonical_key
             && Self::protect_bound_progress_on(
                 tx,
-                corpus.account_id(),
+                owner,
                 key,
                 input.position,
                 input.duration,
             )
             .await?
         {
-            return Ok(());
+            return Ok(None);
         }
-        Self::apply_prepared_on(tx, corpus.account_id(), &prepared, None)
-            .await?;
+        Self::apply_prepared_on(tx, owner, &prepared, None).await?;
         if let Some(key) = prepared.canonical_key {
             let media = super::ledger::prepared_media(&prepared)?;
-            super::ledger::bump_ordinary_on(
-                tx,
-                corpus.account_id(),
-                key,
-                None,
-                None,
-            )
-            .await?;
+            let revision =
+                super::ledger::bump_ordinary_on(tx, owner, key, None, None)
+                    .await?;
             if Self::is_completed_progress(input.position, input.duration) {
-                super::ledger::legacy_status_on(
-                    tx,
-                    corpus.account_id(),
-                    media,
-                    key,
-                    true,
-                )
-                .await?;
+                super::ledger::legacy_status_on(tx, owner, media, key, true)
+                    .await?;
             }
+            return Ok(Some(revision));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// A duplicate, unkeyed progress path cannot retire a current delivery

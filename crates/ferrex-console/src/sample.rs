@@ -620,6 +620,7 @@ pub fn libraries() -> Libraries {
         times: 1,
     };
     let library = |id: u128, name: &str, kind| libraries::Library {
+        recordings: false,
         id: Uuid::from_u128(id),
         name: name.into(),
         kind,

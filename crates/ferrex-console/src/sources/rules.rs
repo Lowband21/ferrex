@@ -350,7 +350,7 @@ fn fitting(
         false => libraries::Kind::Films,
     };
     let all = all.into_iter().flat_map(|known| &known.all);
-    all.filter(move |one| one.kind == kind)
+    all.filter(move |one| !one.recordings && one.kind == kind)
 }
 
 fn json(what: &impl Serialize) -> Option<String> {
@@ -608,6 +608,20 @@ mod tests {
 
     fn sent(request: &Request) -> Vec<Rule> {
         serde_json::from_str(request.body.as_deref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn recording_libraries_cannot_take_titles() {
+        let mut all = sample::libraries();
+        for series in [true, false] {
+            assert!(fitting(series, Some(&all)).next().is_some());
+        }
+        for library in &mut all.all {
+            library.recordings = true;
+        }
+        for series in [true, false] {
+            assert!(fitting(series, Some(&all)).next().is_none());
+        }
     }
 
     #[test]
