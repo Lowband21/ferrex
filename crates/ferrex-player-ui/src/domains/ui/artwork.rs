@@ -1,7 +1,7 @@
 //! Stable collection/channel presentation. Authoring never touches programming.
 mod candidates;
 mod desktop;
-mod files;
+pub(in crate::domains::ui) mod files;
 mod journal;
 pub(crate) mod remote;
 #[cfg(test)]

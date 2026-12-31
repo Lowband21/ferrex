@@ -556,3 +556,5 @@ mod tests;
 #[cfg(test)]
 #[path = "all_libraries/cold_browse_tests.rs"]
 mod cold_browse_tests;
+#[cfg(test)]
+pub(crate) use cold_browse_tests::movie_grid_sample;

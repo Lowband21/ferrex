@@ -37,6 +37,7 @@ async fn keyboard_reaches_a_repeated_track_below_the_fold() {
     assert!(s.sequence.lineup.insert(vec![summary.clone(); 245], false));
     s.sequence.expanded = true;
     s.detail = Some(CatalogDetail {
+        overview: None,
         summary,
         media: Some(CatalogNotes::default()),
         themes: vec![],

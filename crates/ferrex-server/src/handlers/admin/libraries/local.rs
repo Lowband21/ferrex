@@ -79,6 +79,7 @@ pub(super) async fn add(
             &request,
             schedule(wanted),
             wanted.lookup,
+            wanted.music_lookup.unwrap_or(false),
         )
         .await?;
     let current = state
@@ -114,7 +115,9 @@ pub(super) async fn change(
         was.anime_lookup,
     );
     if let Some(seen) = &wanted.seen {
-        if seen.lookup.is_some_and(|seen| seen != effective) {
+        if seen.lookup.is_some_and(|seen| seen != effective)
+            || seen.music_lookup.is_some_and(|on| on != was.music_lookup)
+        {
             return Err(AppError::conflict(
                 "The metadata settings changed. Refresh the library before saving.",
             ));
@@ -132,6 +135,7 @@ pub(super) async fn change(
     let (base, roots) =
         source.relative(&wanted.folders).map_err(unavailable)?;
     let mut now = LibrarySetup {
+        music_lookup: wanted.music_lookup.unwrap_or(was.music_lookup),
         anime_lookup: wanted
             .lookup
             .filter(|v| *v != effective)

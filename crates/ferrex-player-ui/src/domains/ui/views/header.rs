@@ -77,6 +77,15 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
 fn view_header_content(state: &State) -> Element<'_, UiMessage> {
     use ViewState::*;
+    if crate::domains::ui::catalog::desktop::contextual(state) {
+        let height = actual_height(state);
+        return row_baseline(
+            iced::widget::responsive(move |bounds| {
+                context_header(state, bounds.width, height)
+            })
+            .height(height),
+        );
+    }
     match &state.domains.ui.state.view {
         Library | Channels | Search(_) | CollectionDetail { .. } => {
             desktop_primary_header(state)
@@ -181,7 +190,10 @@ fn context_header(
     )]
     .align_y(iced::Alignment::Center);
     let remaining = if back_width >= 140. * scale {
-        let label = crate::domains::ui::shell_ui::navigation::back_label(state);
+        let label = crate::domains::ui::catalog::desktop::back_label(state)
+            .unwrap_or_else(|| {
+                crate::domains::ui::shell_ui::navigation::back_label(state)
+            });
         let font = sizes.font.body.min(16. * scale);
         let label = picker_elide(&label, back_width - 48. * scale, font);
         let used =

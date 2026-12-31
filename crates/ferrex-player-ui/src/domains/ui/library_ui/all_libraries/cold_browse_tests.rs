@@ -2480,3 +2480,20 @@ async fn first_display_profile_indexed_controls() {
         assert!(!catalogue_bootstrap::rich_ready(&state));
     }
 }
+
+/// Render comparison for the ordinary library picker and measured grid.
+/// Keep the same signed-in index and card responses as the cold-load tests.
+pub(crate) async fn movie_grid_sample(mode: ViewMode) -> Box<State> {
+    let (mut state, server, libraries) = fixture().await;
+    let id = libraries[0].id;
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    *server.first_cards.lock().unwrap() = Prefix::Inline;
+    library_surface::retained_mut(&mut state).preferences.browse = mode;
+    state.domains.ui.state.scope = Scope::Library(id);
+    state.tab_manager.set_active_tab(TabId::Library(id));
+    let task = scoped_indices::reconcile(&mut state);
+    drop(apply(&mut state, output(task).await));
+    assert!(!scoped_indices::keys(&state, id).unwrap().is_empty());
+    Box::new(state)
+}

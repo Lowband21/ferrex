@@ -1,5 +1,6 @@
 //! Files whose match is missing or doubtful, and what to do about them.
 
+pub mod albums;
 pub mod local;
 pub mod markers;
 pub mod music;
@@ -74,9 +75,23 @@ pub struct ReleaseCount {
 }
 
 impl ReleaseCount {
-    /// Summarize only the outstanding kinds of work.
+    /// Decisions are still available for comparison and undo.
+    pub fn has_albums(&self) -> bool {
+        self.music != 0 || self.music_decided != 0
+    }
+
+    /// Summarize outstanding work, including a link to past album decisions.
     pub fn label(&self) -> String {
         let mut counts = Vec::new();
+        if self.music != 0 {
+            counts.push(many(self.music, "album to match", "albums to match"));
+        } else if self.music_decided != 0 {
+            counts.push(many(
+                self.music_decided,
+                "album decision",
+                "album decisions",
+            ));
+        }
         if self.moves != 0 {
             counts.push(many(
                 self.moves,
@@ -436,7 +451,7 @@ impl Review {
             .chain(
                 self.releases
                     .iter()
-                    .flat_map(|r| [r.pending, r.repairs, r.moves]),
+                    .flat_map(|r| [r.pending, r.repairs, r.moves, r.music]),
             )
             .sum()
     }
@@ -445,6 +460,9 @@ impl Review {
     pub fn summary(&self) -> String {
         match self.open() {
             0 => "Nothing waits for you".into(),
+            open if self.releases.iter().any(|r| r.music != 0) => {
+                format!("{} to review", many(open, "item", "items"))
+            }
             open if !self.releases.is_empty() => {
                 format!("{} to review", many(open, "file", "files"))
             }
@@ -723,6 +741,8 @@ impl Verdict {
 pub struct ReviewDesk {
     /// Local matches selected from this same library picker.
     pub local: local::Editor,
+    /// Local and MusicBrainz release evidence for a Music library.
+    pub albums: albums::Editor,
     /// A single progress preview for the current selection.
     pub progress: progress::Dialog,
     /// Playback timing for a single regular film or series library.
@@ -763,6 +783,8 @@ struct Waits {
 pub enum About {
     /// Accounts and progress affected by one optional watch merge.
     Progress,
+    /// A page or an individual MusicBrainz decision.
+    Albums,
     /// An operator preview, commit or list of local metadata.
     Local,
     /// Marker coverage, maintenance or a page of files.
@@ -1029,6 +1051,7 @@ impl ReviewDesk {
     ) -> Vec<Request> {
         self.progress.close();
         self.local.close();
+        self.albums.close();
         self.markers.close();
         let releases = library.and_then(|id| {
             self.known
@@ -1041,7 +1064,7 @@ impl ReviewDesk {
         let moving = releases.is_some_and(|r| r.moves > 0);
         let kind = kind.or_else(|| {
             focus.map(|_| {
-                if moving {
+                if moving || releases.is_some_and(ReleaseCount::has_albums) {
                     crate::libraries::Kind::Music
                 } else {
                     crate::libraries::Kind::Anime
@@ -1074,12 +1097,51 @@ impl ReviewDesk {
         self.open_library(library)
     }
 
+    pub(crate) fn open_albums(
+        &mut self,
+        id: Uuid,
+        decided: bool,
+    ) -> Vec<Request> {
+        self.progress.close();
+        self.local.close();
+        self.markers.close();
+        self.library = Some(id);
+        self.pick_nothing();
+        self.lists += 1;
+        self.waits.list = false;
+        self.albums.open(id, decided)
+    }
+
+    pub(crate) fn album_answer(
+        &mut self,
+        serial: u64,
+        reply: Result<music::Page, Trouble>,
+    ) {
+        let Some((library, undo)) = self.albums.hear(serial, reply) else {
+            return;
+        };
+        if let Some(counts) = self
+            .known
+            .as_mut()
+            .and_then(|k| k.releases.iter_mut().find(|r| r.library == library))
+        {
+            let (from, to) = if undo {
+                (&mut counts.music_decided, &mut counts.music)
+            } else {
+                (&mut counts.music, &mut counts.music_decided)
+            };
+            *from = from.saturating_sub(1);
+            *to = to.saturating_add(1);
+        }
+    }
+
     pub(crate) fn open_markers(
         &mut self,
         id: Uuid,
         series: bool,
     ) -> Vec<Request> {
         self.local.close();
+        self.albums.close();
         self.library = Some(id);
         self.pick_nothing();
         self.lists += 1;
@@ -1360,7 +1422,8 @@ impl ReviewDesk {
         match about {
             About::List { .. } => self.lists,
             About::Case | About::Search(_) | About::Effect(_) => self.cases,
-            About::Local
+            About::Albums
+            | About::Local
             | About::Progress
             | About::Decision
             | About::MarkerLibrary
@@ -1506,7 +1569,8 @@ impl ReviewDesk {
             About::Search(_) => self.waits.search = None,
             About::Decision => self.waits.decision = None,
             // The choice can still be made.
-            About::Local
+            About::Albums
+            | About::Local
             | About::Progress
             | About::MarkerLibrary
             | About::MarkerFile
@@ -1554,7 +1618,10 @@ impl ReviewDesk {
         };
         // A decision can finish after the operator has switched editors.
         // Returning to titles will fetch the current list for that library.
-        if self.local.visible() || self.markers.library().is_some() {
+        if self.local.visible()
+            || self.albums.library().is_some()
+            || self.markers.library().is_some()
+        {
             return (Vec::new(), Some(told));
         }
         let is_done = |id: &String| decided.done.contains(id);

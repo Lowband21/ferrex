@@ -123,6 +123,7 @@ pub struct ImageFor {
     height: Length,
     placeholder_icon: Icon,
     placeholder_text: Option<String>,
+    scoped_loading: bool,
     priority: Priority,
     animation: AnimationBehavior,
     theme_color: Option<Color>,
@@ -163,12 +164,15 @@ pub(crate) fn initials(title: &str) -> String {
 impl ImageFor {
     /// Keep the poster as the base layer so its bounds, progress, gestures
     /// and menu hit targets survive when the catalogue has no image ID.
-    /// A pending request has an ID and is deliberately left unmarked.
+    /// Let both indexed and account-scoped requests use the ordinary
+    /// loading shader. Only draw initials or a glyph for missing artwork.
     pub(crate) fn artwork(self, desktop: bool) -> Element<'static, UiMessage> {
         use iced::widget::{Stack, container};
 
         if (!desktop && self.placeholder_text.is_none())
             || self.iid.is_some()
+            || self.scoped_loading
+            || self.cached_data.is_some()
             || self.layout_bounds != PosterLayoutBounds::Tight
         {
             return self.into();
@@ -246,6 +250,7 @@ impl ImageFor {
             // Might want to use a different default icon
             placeholder_icon: Icon::FileArchive,
             placeholder_text: None,
+            scoped_loading: false,
             priority: Priority::Preload,
             // Default: flip on first display, fade on subsequent displays
             animation: AnimationBehavior::fade_slow_then_quick(),
@@ -268,6 +273,25 @@ impl ImageFor {
             layout_bounds: PosterLayoutBounds::ReserveEffects,
             shader_text_zone_height: None,
         }
+    }
+
+    /// Supply a display-ready image bound to the caller's current permission.
+    /// Use the same shader, hit regions and captions, without inventing a
+    /// movie image ID or publishing the pixels to the global image cache.
+    pub(crate) fn scoped_image(
+        mut self,
+        handle: Option<&Handle>,
+        pending: bool,
+    ) -> Self {
+        self.scoped_loading = handle.is_none() && pending;
+        self.iid = None;
+        self.request_mode = RequestMode::Skip;
+        self.cached_data = handle.map(|handle| CachedImageData {
+            handle: handle.clone(),
+            loaded_at: None,
+            instance_hash: instance_hash_for(&self),
+        });
+        self
     }
 
     /// Set the TMDB image variant id to load.
@@ -543,6 +567,12 @@ impl ImageFor {
 
     fn menu_target(&self) -> Option<PosterInstanceKey> {
         self.menu_face.map(|_| self.instance.clone())
+    }
+
+    pub(crate) fn unavailable_actions(
+        &self,
+    ) -> crate::domains::ui::menu::Unavailable {
+        self.menu.unavailable
     }
 
     pub(crate) fn unavailable(

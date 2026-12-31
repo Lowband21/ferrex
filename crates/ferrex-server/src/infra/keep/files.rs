@@ -171,6 +171,8 @@ pub(super) struct Library {
     pub anime_profile: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anime_lookup: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub music_lookup: bool,
     pub paths: Vec<String>,
     pub enabled: bool,
     pub auto_scan: bool,

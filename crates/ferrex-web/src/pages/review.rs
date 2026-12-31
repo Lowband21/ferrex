@@ -1,5 +1,6 @@
 //! Files whose match is missing or doubtful, beside the titles they could be.
 
+mod albums;
 mod markers;
 
 use super::Parts;
@@ -38,6 +39,9 @@ pub fn view(bench: Bench) -> Parts {
     if review.markers.library().is_some() {
         return markers::view(bench);
     }
+    if review.albums.library().is_some() {
+        return albums::view(bench);
+    }
     if review.local.visible() {
         return local_review(bench);
     }
@@ -68,7 +72,8 @@ pub fn view(bench: Bench) -> Parts {
     let releases=known.releases.iter().map(|r|{
         let id=r.library;
         let name=r.label();
-        rsx!{button{key:"{id}",r#type:"button",onclick:move |_|bench.act(Message::ReviewLibrary(Some(id))),
+        let open=desk.review_row(r);
+        rsx!{button{key:"{id}",r#type:"button",onclick:move |_|bench.act(open.clone()),
             span{"{name}"}
         }}
     });
@@ -603,6 +608,9 @@ fn local_review(bench: Bench) -> Parts {
         {libraries(bench)}
         div { class:"filters", {find} }
         {filters}
+        if let Some(open)=desk.console.review.library().and_then(|id|desk.album_matches(id)){
+            {action("Album matches").id("review-album-open").on_press(open).view(bench)}
+        }
         if form.show_moves(){
             {action(if form.moving {"All files"}else{"Possible moves"}).busy(form.busy()).on_press(edit(Action::Moves)).view(bench)}
         }

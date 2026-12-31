@@ -47,9 +47,13 @@ Keep a matching backup of the database and server folder before upgrading. The s
 
 After a restore, check **Libraries → Scanning** before running a scan. A mixed Anime library can recover its TMDB lookup and artwork choices along with its folders. Check the server’s metadata credentials separately. Compare one previously approved title and one pending file with **Review**. If you merged any watch histories, open **Preview separation** to check the affected releases and counts, then cancel. The link and its viewing events need the database backup.
 
+An existing Music library can recover the per-library MusicBrainz setting from the server folder. A backup from before the setting was added restores it as off. Keep the database backup for album decisions, listening history, artwork pins and playlist entries.
+
 ## Browse by a tag
 
-On desktop and TV layout, select **Browse by…** in the library. On phones and Android TV, scroll through the library filters. Choose a category, then one of the suggested names or search within that category. Suggestions show up to 36 frequent matches. An exact name takes precedence over partial matches. The results link to the ordinary tracks, shows and films in that library.
+On desktop, open a library in **Browse**. Use the menu beside the library name to choose **Albums**, **Songs**, **Series**, **Episodes** or another section. Open **Filters** and pick a category. Choose a suggested tag or search for one, optionally add a listening or watch filter, then apply the selection. Use **Wide** to see more detail. Opening a title and going back returns to the same section and scroll position.
+
+In TV layout, choose **Browse by…**. On phones and Android TV, scroll through the library filters. Choose a category, then a suggestion, or search for a tag. The results link to tracks, shows and films in that library.
 
 For Music, try a composer, work, performer, conductor, label, year or codec. In Anime, explore studios, genres, formats, cast, writing and directing credits, premiere seasons, years and languages. A show includes languages found in its files. Check the individual release for available audio and subtitles. Premiere seasons use the earliest known local date and calendar quarters.
 
@@ -74,7 +78,7 @@ Records/
 ```
 
 - Use album, album artist, track, disc and compilation tags. Ferrex reads ID3v2.3/2.4, Vorbis comments in FLAC, Ogg Vorbis and Opus, iTunes MP4 metadata and APEv2 text fields alongside the stream probe. Keep separate artist values when tagging a collaboration. Slashes and ampersands can be part of a name. Give separate editions distinct MusicBrainz release IDs when possible. For untagged release IDs, grouping uses the album folder and release tags. A CD or Disc folder can sit below the album. A recording can occur on several releases. Give two issues of the same album distinct release IDs and the same MusicBrainz release group ID. Open an album to compare editions while keeping each track list and cover separate.
-- Use a picture embedded in a track or local cover art, such as `cover.jpg` beside the media. For a multi-disc release, put a shared cover in the album folder or give each disc its own art. Use **Review** to choose a preferred cover from the files.
+- Use a picture embedded in a track or local cover art, such as `cover.jpg` beside the media. For a multi-disc release, put a shared cover in the album folder or give each disc its own art. Open the album on desktop to [choose a cover](#fill-missing-album-covers).
 - Supply lyrics in a same-stem UTF-8 `.lrc` or `.txt` file. Local lyrics take priority over embedded lyrics, including ID3 synchronized lyrics timed in milliseconds. Timed lines can be selected to seek. Check offsets after seeking or switching recordings.
 - Use local paths in M3U or M3U8. Paths must resolve to imported files in the same root. Repeated entries keep their order. Edit the original file to change an imported playlist. Saved and smart playlists belong to the viewer. To follow a tag, select a category and name, open Playlists and save a smart playlist. Matching songs and regular story episodes update after a rescan. A language filter checks each episode before including it.
 - In the album and song lists on desktop or phone, select a track name for details or use its play control. The first numbers give disc and track, then running time, when available. Start playback from the album details for the whole release, including tracks beyond the current page.
@@ -88,7 +92,7 @@ The recording value is a library-local identifier of your choice. Use the same v
 
 During live playback, **Versions** lists the available alternatives. **Watch here** and **Listen here** carry the clock between verified presentations. On a compatible server, they keep one listening session, credit the first item you played and update just this occurrence in the running queue. Playing the video separately starts its own session. A linked video with no lyrics can show sheets from a single verified recording. Multiple possible sources leave the choice unresolved. For independent edits, choosing the original again returns to its paused position while the same queue entry is current. Exit a party before changing versions.
 
-**Listen** starts the selected track from the beginning. Use **Resume track** for a paused song. Switching to a separate video edit preserves the paused track and its place in the album. Choose the linked recording again to return. With a verified shared timeline the switch follows the current time in either direction.
+**Listen** starts the selected track from the beginning. Use **Resume** for a paused song. Switching to a separate video edit preserves the paused track and its place in the album. Choose the linked recording again to return. With a verified shared timeline the switch follows the current time in either direction.
 
 Open the queue while listening to move or remove an entry. In a long queue use **Earlier** or **Later** to browse, then **Now playing** to return. **Play next** on a queued entry moves that exact occurrence. On iPhone swipe the entry to the right to see this option. On Android use **Edit**. **Undo queue edit** reverses your last addition, removal or move. It also works for a whole album added at once. If one of the additions is playing, choose another entry first. Shuffling or restoring the order clears Undo. These edits leave saved playlists alone.
 
@@ -114,15 +118,39 @@ To choose between translations, put language files such as `Recording.fr.lrc` an
 
 The primary sheet and up to six additional languages share a size limit with the other local tags. Ferrex reads UTF-8 files up to 64 KiB apiece. Use a short language tag and leave the default untagged. A recording without an untagged sheet or embedded lyrics uses the first available language. The [OpenSubsonic lyrics response](https://opensubsonic.github.io/docs/responses/structuredlyrics/) also carries the available sheets.
 
+### Match albums with MusicBrainz
+
+Open a Music library in **Libraries → Scanning**, or choose Music when adding one. **Match albums with MusicBrainz during scans** starts off. Turn it on only for the library you want to look up. You don’t need a MusicBrainz account or an API key. Save and scan. Local playback can start before the comparisons finish. The server resumes pending work after a restart.
+
+With this setting on, Ferrex can send a release ID or the album and artist names to [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API/Search) over HTTPS. The service also sees the server IP address and application identifier. Ferrex compares track names, artist credits, disc positions and lengths locally. It sends no files, paths, audio fingerprints, account information or playback history. Turn the switch off to stop new matching requests.
+
+Ferrex can automatically use one unambiguous official edition when the full track list, positions and credits agree, each duration is within two seconds and there is no conflicting edition information. An incomplete search, several plausible editions or missing evidence requires a decision. Scans keep local tags and human edits. A match adds release and track IDs and fills missing edition details in Ferrex. It does not rewrite files, move tracks between albums or replace listening history.
+
+1. In **Review**, choose **Album matches** for the Music library. If the library also has possible moves or file repairs, look beside the local file controls.
+2. To narrow the list, enter part of the album or artist name and choose **Find**. This searches all stored comparisons in the library, including later pages. The text stays on your Ferrex server.
+3. Compare the edition information and the track lists side by side. Check the date, medium and catalog number if two editions share the same songs. Incomplete or conflicting pairings can be inspected, with **Use this edition** unavailable.
+4. Choose **Use this edition** or **Keep local tags**, then confirm. In **Decided**, use **Undo decision** to reopen the album. Ferrex leaves the same evidence for manual review after an undo.
+5. For a service failure, allow time for retry. If the tags are wrong, correct them and scan again. A missing release on MusicBrainz never prevents local playback.
+
+The search compares up to five editions and 300 tracks. The public [rate limit](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting) applies across the server. A large collection can take time. The [Cover Art Archive](#fill-missing-album-covers) has its own switch. You can use either lookup independently.
+
 ### Fill missing album covers
+
+Run a normal library scan after the upgrade. This also checks existing albums for local pictures. It can reuse the earlier audio verification when the media is unchanged.
+
+To see what still needs a picture on desktop, open **Albums** and choose **Filters → Artwork → Missing artwork → Apply**. The total counts albums across the library. Use **Has artwork** to check the ones that already have a cover. The filter also works for Music artists, Anime series and films.
+
+Sign in with permission to update libraries. Open an album or artist and choose **More → Edit cover…**. Select one of the alternative images from the library, or use **Choose image…** for a JPEG, PNG or WebP up to 8 MiB. Compare it with the current picture before choosing **Save cover**. This changes the cover for everyone with access. Ferrex stores the image on the server and leaves the source files alone.
+
+To remove a manual choice, select **Restore automatic…** and **Confirm restore**. Ferrex checks the available sources again. The album can be blank if none has an image.
 
 **Cover Art Archive for Music** starts off. To allow release lookups across Music libraries, enable it under **All settings → Experimental** alongside **Music libraries**, then restart Ferrex. The corresponding file setting is `music_cover_art_archive = true` under `[experimental]`, or set `FERREX__EXPERIMENTAL__MUSIC_COVER_ART_ARCHIVE=true`. Run a library scan to include existing albums. The first scan can recheck older file tags without repeating audio identification.
 
-A pinned cover wins. Otherwise, Ferrex uses local sidecars and embedded pictures first. For a published album still missing a cover, the file tags and the catalog must agree on one MusicBrainz **release** ID. Use `MUSICBRAINZ_ALBUMID` or **MusicBrainz Album Id** for the specific edition. A release group, recording ID or Review match alone cannot start a lookup.
+A pinned cover wins. Otherwise, Ferrex uses local sidecars and embedded pictures first. A published album still missing a cover needs one MusicBrainz **release** ID. The tags and catalog can agree on the ID, or a library with [MusicBrainz matching](#match-albums-with-musicbrainz) enabled can supply a verified edition. Use `MUSICBRAINZ_ALBUMID` or **MusicBrainz Album Id** for the specific edition. A release group, recording ID or unverified suggestion is insufficient.
 
 Ferrex requests the [500-pixel front thumbnail](https://musicbrainz.org/doc/Cover_Art_Archive/API) over HTTPS. The Cover Art Archive and Internet Archive can see the release ID, server IP address and Ferrex version. Ferrex sends no names, paths, audio, fingerprints, account details or listening history. A redirect must identify the same release. The server checks and normalizes the JPEG and delivers it through the usual library permissions. Tracks without their own pictures and the artist can inherit it.
 
-Each scan considers up to 24 missing covers and allows 30 seconds for requests, spaced at least one second apart across libraries. Scans still publish local changes offline. A missing or invalid image waits a day. Service failures pause requests for at least 15 minutes. Later scans retry eligible albums. A new local picture takes priority on rescan. Restoring automatic selection can reuse a cached front while the switch is enabled. Turning the switch off and restarting stops retrieval and leaves published covers in place.
+The server looks for missing covers in the background after a completed inventory. New verified releases join this work automatically. Requests are spaced at least one second apart across libraries. Scanning and local playback continue if the provider is offline. A missing or invalid image waits at least a day before another scan can retry it. Service errors pause requests across libraries. Cached images survive restarts and manual overrides.
 
 Artwork comes from the [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive), curated by the MusicBrainz community and hosted by the Internet Archive. [MusicBrainz data licenses](https://musicbrainz.org/doc/About/Data_License) exclude cover art. Respect the rights of artists and labels and check permissions before sharing images. See [copyright and removal information](https://musicbrainz.org/doc/Copyright_and_DMCA_Compliance).
 
@@ -216,7 +244,7 @@ Use **End Android Auto sharing** or stop the listening session to end browsing. 
 
 ## Check matches with a metadata source
 
-Local tags, sidecars and file names work without a metadata service. For TMDB, set the key under **Settings → Metadata** and choose **Use TMDB in Review** on the Anime library. No JSON is required. To add Shoko or MusicBrainz, set **Metadata sources for Review** in Experimental to a JSON object and restart. Include only the sources you use. An Anime library may use TMDB and Shoko together. Keep MusicBrainz on Music libraries. For example, the first library below maps a Ferrex scan root to managed folder 3 on a Shoko server. Use the exact root as Ferrex sees it and the corresponding folder ID from Shoko. Their relative paths must agree.
+Local tags, sidecars and file names work without a metadata service. For TMDB, set the key under **Settings → Metadata** and choose **Use TMDB in Review** on the Anime library. No JSON is required. For [automatic album matching](#match-albums-with-musicbrainz), use the Music library setting. It needs neither a provider key nor a JSON profile. For Shoko or manual MusicBrainz checks of individual files, set **Metadata sources for Review** in Experimental to a JSON object and restart. Include only the sources you use. An Anime library may use TMDB and Shoko together. Keep MusicBrainz on Music libraries. For example, the first library below maps a Ferrex scan root to managed folder 3 on a Shoko server. Use the exact root as Ferrex sees it and the corresponding folder ID from Shoko. Their relative paths must agree.
 
 ```json
 {
@@ -240,7 +268,7 @@ In **Review**, select files and choose **Check TMDB**, **Check Shoko** or **Chec
 - **Shoko for Films and Series.** Map the library and root as above for each library using the Anime profile. Open a pending local film or episode, choose **Check Shoko** and compare the title, type, number and AniDB references with the proposal. A series folder by itself cannot identify a release. This comparison leaves the proposed title and order unchanged. Correct a disagreement in the sidecar or choose an appropriate catalog match before approving. Only library editors can request the comparison.
 - **Shoko for both layouts.** Ferrex sends selected relative file names to the configured [Shoko v3 server](https://docs.shokoanime.com/api/use-the-api-with-swagger) using a [dedicated API key](https://docs.shokoanime.com/shoko-server/settings/api-keys). Use HTTPS or numeric loopback HTTP. File length, folder, relative path, local series and episode identifiers, and AniDB references must agree. Check Shoko requires [one complete episode](https://github.com/ShokoAnime/ShokoServer/blob/v6.0.1/Shoko.Server/API/v3/Models/Shoko/FileCrossReference.cs) per file. Multi-episode files, incomplete parts, missing coverage data and conflicting identifiers remain for manual review. Neither playback history nor files are sent.
   Shoko itself can contact AniDB. For local viewing history, check [Shoko’s AniDB settings](https://docs.shokoanime.com/shoko-server/settings/anidb) before scanning. The MyList options **Add Files**, **Read Watched / Read Unwatched** and **Set Watched / Set Unwatched** default to on in Shoko. Turn all three off to keep the list and watch history local. Leave rename and move actions off for a read-only share.
-- **Music.** Ferrex requests only release identifiers from the public [MusicBrainz metadata service](https://musicbrainz.org/doc/MusicBrainz_API). Supply a real operator contact in the profile. A tagged release also needs a matching release track ID or unambiguous recording ID. Ferrex limits a preview to five releases and spaces outgoing lookups [at least a second apart](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting). For larger selections, preview one album at a time.
+- **Manual Music comparison.** This profile checks existing release IDs. For albums without IDs, see [automatic matching](#match-albums-with-musicbrainz). The manual comparison requests only release identifiers from the public [MusicBrainz metadata service](https://musicbrainz.org/doc/MusicBrainz_API). Supply a real operator contact in the profile. A tagged release also needs a matching release track ID or unambiguous recording ID. Ferrex limits a preview to five releases and spaces outgoing lookups [at least a second apart](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting). For larger selections, preview one album at a time.
 
 ### Verify new releases during a scan
 
@@ -361,7 +389,7 @@ If a scan cannot prepare a proposal, open **Needs repair** in the same Review pa
 
 Until first publication, the files have no public catalog entries and cannot appear in Home, Search, episode orders, channels or downloads. Existing titles remain available. A matching server-folder backup can restore an approval for an unchanged release.
 
-To distinguish two shows with the same name, include the show’s provider ID in `tvshow.nfo` or give all the files in one show the same `series_key`. An episode ID is never used as a series ID. Ferrex reads studio, genre, cast, director and writer names for local search. Put a series poster in the show folder and use `season01-poster.jpg` for a season. A file-specific poster takes precedence.
+To distinguish two shows with the same name, include the show’s provider ID in `tvshow.nfo` or give all the files in one show the same `series_key`. An episode ID is never used as a series ID. Ferrex reads studio, genre, cast, director and writer names for local search. Put a series poster in the show folder and use `season01-poster.jpg` for a season. A file-specific poster takes precedence. For a landscape episode still, use the video name with a `-thumb` suffix, such as `Arrival-thumb.jpg` alongside `Arrival.mkv`. The desktop uses the still in episode rows, in Wide view and on the episode page. It falls back to the poster when a still is unavailable. The same spoiler preference applies to both images.
 
 For film and episode descriptions, put a short **plot** or **outline** in the matching item NFO, or set **synopsis** in the JSON below. The JSON value takes priority. An approved TMDB preview can fill in a missing description without replacing local text. Ferrex displays up to 2 KiB of plain text. Hiding unwatched titles hides their descriptions too. On Android TV choose **Read synopsis** for longer text. Use **Back** to return to the title.
 
@@ -388,9 +416,17 @@ For `Arrival.mkv`, use `Arrival.ferrex.json`. This example sets the episode labe
 
 To include a film in the same story, give it the same series name and key if set, `"format":"Film"` and an `order`. Supply positions on every file you want in a custom sequence. Use `optional` for extras outside the main story. On the series page choose an available order for Play and Up Next. Individual viewers can also choose audio and subtitle languages. A specific episode can override the series. Labels such as “Signs & Songs” help distinguish a partial track from full subtitles. On a device with limited subtitle support check the available tracks before watching.
 
+### Find the next episode on desktop
+
+Open a series in an Anime library. The main play button follows the suggested episode or film. A resume time belongs to the actual cut you were watching. Use the season selector to choose an episode, or switch to another available order. Check the gap indicator before skipping ahead. **Play from the beginning** starts the order again.
+
+To update your watched status without playing the file, open a film or episode and use **Mark watched** or **Mark unwatched**. Look in **More** if the button is tucked away. For a single season, select it under **Seasons** and open **Season details**. For the entire series, stay on the series page. Choose **Mark episodes…**, select the new status and check the number of available episodes that would change. Confirm to include specials in that selection. Linked films remain separate. A manual mark preserves the saved playback position. Marking something unwatched also keeps its earlier plays.
+
 ### Save and share a video
 
-Use **Save to collection** on a film or series to add it to a manual collection. Open the collection from another device to return to the same title. Each viewer still needs access to the original library. Removing a grant or disabling Anime hides those members without changing the collection on disk. The regular video index and dynamic rules still use the matching options of the original Films and Series libraries.
+To save an ordered episode list, use **More → Add season to playlist…** on a season or **More → Add series to playlist…** on the series. Check the order, episode count and any included films before adding the selection.
+
+Use **Save** on a film or series to add it to a manual collection. Open the collection from another device to return to the same title. Each viewer still needs access to the original library. Removing a grant or disabling Anime hides those members without changing the collection on disk. The regular video index and dynamic rules still use the matching options of the original Films and Series libraries.
 
 For a finite channel, use a saved collection as the source. A series contributes its unwatched items in the selected order, including interleaved films. Preview the lineup before accepting it. The scheduler keeps the channel position. The player opens the original library video to update its own bookmark. Losing access stops further delivery and hides affected entries. Personal channel rules based on provider IDs still require a matched film or series.
 

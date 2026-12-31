@@ -74,6 +74,11 @@ pub async fn add(
     if demo_mode::is_demo_mode(&state) {
         return Err(AppError::conflict("The demo has its own libraries"));
     }
+    if wanted.music_lookup.is_some() && wanted.kind != Kind::Music {
+        return Err(AppError::bad_request(
+            "MusicBrainz scan settings require a Music library.",
+        ));
+    }
     if wanted.lookup.is_some() && wanted.kind != Kind::Anime {
         return Err(AppError::bad_request(
             "TMDB scan settings require an Anime library.",
@@ -133,6 +138,11 @@ pub async fn change(
     Path(id): Path<Uuid>,
     Json(wanted): Json<Wanted>,
 ) -> Answer {
+    if wanted.music_lookup.is_some() && wanted.kind != Kind::Music {
+        return Err(AppError::bad_request(
+            "MusicBrainz scan settings require a Music library.",
+        ));
+    }
     if wanted.lookup.is_some() && wanted.kind != Kind::Anime {
         return Err(AppError::bad_request(
             "TMDB scan settings require an Anime library.",

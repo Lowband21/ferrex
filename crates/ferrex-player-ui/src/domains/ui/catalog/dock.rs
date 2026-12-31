@@ -92,13 +92,70 @@ pub(super) fn minimize(state: &mut State) -> DomainUpdateResult {
         state.catalog.listening = Some(output);
     }
     state.catalog.docked = true;
-    let art = state
-        .catalog
-        .listening
-        .as_mut()
-        .map(Surface::art)
-        .unwrap_or_else(Task::none);
+    let art = artwork::output(state);
     done(Task::batch([navigation::hide_listening(state), art]))
+}
+
+/// Keep unsubmitted forms and unrelated libraries intact behind the player.
+pub(super) fn can_explore(state: &State, library: &str) -> bool {
+    !state.catalog.docked
+        && !state.interface_mode.is_tenfoot()
+        && matches!(state.domains.ui.state.view, ViewState::Player)
+        && active(state).is_some_and(|s| {
+            s.browser.enabled
+                && !s.occupied()
+                && !s.editor.visible
+                && !s.lists.visible
+                && !s.room_controls
+                && !s.transfer.visible
+                && s.selected()
+                    .is_some_and(|l| l.id == library && l.family == "music")
+        })
+}
+
+/// Expand a credit on the browser's stack while the detached queue keeps
+/// its own item, device, attempt and history writer.
+pub(super) fn explore(
+    state: &mut State,
+    target: CatalogTarget,
+) -> DomainUpdateResult {
+    if !can_explore(state, &target.library) || !recording(state) {
+        return none();
+    }
+    let Some(d) = state.catalog.output().and_then(|s| s.detail.as_ref()) else {
+        return none();
+    };
+    let confirmed = d.summary.target.library == target.library
+        && d.summary.kind == "music.recording"
+        && d.overview.as_ref().is_some_and(|guide| {
+            guide.parents.iter().any(|t| {
+                CatalogTarget::from(t.target) == target
+                    && t.available
+                    && matches!(
+                        t.kind.as_str(),
+                        "music.release" | "music.artist"
+                    )
+            })
+        });
+    if !confirmed {
+        return none();
+    }
+    let mut result = minimize(state);
+    if visible(state)
+        && let Some(s) = state.catalog.surface.as_mut()
+        && s.selected().is_some_and(|l| l.id == target.library)
+        && !s
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.summary.target == target)
+        && let Some(task) = s.visit(CatalogRoute::Detail {
+            library: target.library,
+            item: target.item,
+        })
+    {
+        result.task = Task::batch([result.task, task]);
+    }
+    result
 }
 
 pub(super) fn expand(state: &mut State) -> DomainUpdateResult {
@@ -303,7 +360,6 @@ pub(super) fn continue_with(
         finish(state, true);
         return none();
     }
-    s.covers.clear();
     s.detail = Some(next.detail.clone());
     s.replay = !next.prepared.playback.video;
     let result = playback::start(state, Some(next.prepared.clone()));
@@ -313,17 +369,23 @@ pub(super) fn continue_with(
     result
 }
 
-pub(super) fn accepts(state: &State, s: &Surface) -> bool {
-    minimized(state)
+/// Check the audience and the library on every activation. A personal
+/// queue may have been replaced by a joint session since the last frame.
+pub(super) fn destination(state: &State, s: &Surface) -> Option<Visit> {
+    let output = state.catalog.listening.as_ref()?;
+    (minimized(state)
         && recording(state)
+        && !output.playlist_output
         && !crate::remote::party::active(state)
         && !s.busy
+        && s.selected()?.id == output.selected()?.id)
+        .then(|| output.token())
+}
+
+pub(super) fn accepts(state: &State, s: &Surface) -> bool {
+    destination(state, s).is_some()
         && s.detail.as_ref().is_some_and(|detail| {
-            state
-                .catalog
-                .listening
-                .as_ref()
-                .and_then(Surface::selected)
+            s.selected()
                 .is_some_and(|f| f.id == detail.summary.target.library)
                 && ((detail.summary.kind == "music.recording"
                     && detail.summary.available)
@@ -342,8 +404,12 @@ pub(super) fn request_insert(
     }
     let source = state.catalog.surface.as_mut()?;
     let detail = source.detail.as_ref()?;
-    if let Some((scheme, _)) = sequence::preferred(detail) {
-        return sequence::load_order(source, scheme, Some((current, next)));
+    if let Some((scheme, _)) = sequence::displayed(source, detail) {
+        return sequence::load_order(
+            source,
+            scheme,
+            sequence::Order::Insert(current, next),
+        );
     }
     let mut row = CatalogLineup::default();
     if row.insert(vec![detail.summary.clone()], false) {
@@ -506,5 +572,78 @@ pub(super) fn preloaded(
             .is_some_and(|upcoming| upcoming.number == slot)
     {
         s.sequence.prepared = next.map(|n| (slot, n));
+    }
+}
+
+/// Track controls are shared by Songs and the list under an album or artist.
+pub(super) fn row_actions(
+    state: &State,
+    s: &Surface,
+    title: &CatalogTitle,
+    slot: usize,
+) -> Option<Element<'static, UiMessage>> {
+    use ferrex_player_kit::{Icon, action};
+    let output = destination(state, s)?;
+    if title.kind != "music.recording" {
+        return None;
+    }
+    let k = &state.domains.ui.state.size_provider.kit();
+    let control = |name, icon, next| {
+        let action = action(k, name).quiet().only_icon(icon);
+        let label = if next { "next" } else { "append" };
+        action.id(format!("catalog-{label}-{slot}")).on_press_maybe(
+            title.available.then(|| {
+                UiMessage::Catalog(Message::QueueTrack(
+                    s.token(),
+                    output,
+                    slot,
+                    title.target.item.clone(),
+                    next,
+                ))
+            }),
+        )
+    };
+    Some(
+        row![
+            control("Play next", Icon::ListStart, true),
+            control("Add to queue", Icon::ListEnd, false),
+        ]
+        .align_y(iced::Alignment::Center)
+        .into(),
+    )
+}
+
+pub(super) fn queue_track(
+    state: &mut State,
+    output: Visit,
+    slot: usize,
+    item: &str,
+    next: bool,
+) {
+    let Some(s) = active(state).filter(|s| {
+        visible(state)
+            && !s.lists.visible
+            && !s.room_controls
+            && !s.transfer.visible
+            && destination(state, s) == Some(output)
+    }) else {
+        return;
+    };
+    let title = if view::detail::shows(state, s) {
+        s.inline.track(slot)
+    } else {
+        s.at(slot).map(|(t, _)| t)
+    };
+    let Some(title) = title.filter(|t| {
+        t.available
+            && t.kind == "music.recording"
+            && t.target.item == item
+            && s.selected().is_some_and(|f| f.id == t.target.library)
+    }) else {
+        return;
+    };
+    let mut rows = CatalogLineup::default();
+    if rows.insert(vec![title.clone()], false) {
+        insert(state, output, next, Some(Arc::new(rows)));
     }
 }

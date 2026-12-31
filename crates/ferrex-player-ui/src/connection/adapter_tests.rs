@@ -81,6 +81,7 @@ fn library(id: LibraryId) -> Library {
         watches: true,
         anime: None,
         lookup: None,
+        music_lookup: None,
         regular: true,
         every_minutes: 60,
         folders: Vec::new(),
@@ -206,6 +207,7 @@ fn answer(script: &Mutex<Script>, request: &Request) -> Reply {
                 presets: Vec::new(),
                 anime_lookup: false,
                 from_sources: false,
+                music_lookup: false,
             });
             reply.body_gate = script.hold_libraries.take();
             reply

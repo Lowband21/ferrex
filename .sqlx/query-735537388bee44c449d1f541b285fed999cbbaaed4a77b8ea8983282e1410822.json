@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_artwork AS a\n                       (library_id,item_id,slot,revision,provenance,pinned,fingerprint,picture,width,height)\n                     VALUES ($1,$2,'cover',$3,'manual:music',true,$4,$4,$5,$6)\n                     ON CONFLICT(library_id,item_id,slot) DO UPDATE\n                      SET revision=greatest(a.revision+1,excluded.revision),\n                          provenance=excluded.provenance,pinned=true,fingerprint=excluded.fingerprint,\n                          jpeg=NULL,picture=excluded.picture,width=excluded.width,height=excluded.height\n                      WHERE NOT a.pinned OR a.provenance='manual:music'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "735537388bee44c449d1f541b285fed999cbbaaed4a77b8ea8983282e1410822"
+}

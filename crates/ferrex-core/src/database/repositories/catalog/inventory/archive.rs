@@ -12,6 +12,65 @@ pub(crate) struct CoverCandidate {
 }
 
 impl PostgresCatalogRepository {
+    /// Active libraries with a fully published, successful inventory.
+    pub(crate) async fn cover_heads(
+        &self,
+    ) -> Result<Vec<(LibraryId, i64, i64)>> {
+        self.require_family(LibraryFamily::Music)?;
+        let rows=sqlx::query!(
+            "SELECT s.library_id,s.generation,p.revision
+               FROM ferrex.catalog_scans s
+               JOIN ferrex.libraries l ON l.id=s.library_id AND l.enabled AND l.library_type='music'
+               JOIN ferrex.catalog_publications p ON p.library_id=s.library_id
+              WHERE s.completed_at IS NOT NULL ORDER BY s.library_id"
+        ).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (LibraryId(r.library_id), r.generation, r.revision))
+            .collect())
+    }
+
+    /// Advance over at most one chunk of publications, including a chunk
+    /// containing no eligible albums. Never skip a ninth eligible result.
+    pub(crate) async fn cover_batch(
+        &self,
+        library: LibraryId,
+        generation: i64,
+        after: i64,
+        head: i64,
+    ) -> Result<(i64, Vec<CoverCandidate>)> {
+        self.require_family(LibraryFamily::Music)?;
+        let rows = sqlx::query_file!(
+            "src/database/repositories/catalog/inventory/fronts.sql",
+            library.0,
+            generation,
+            after,
+            head
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let end = rows.last().map_or(head, |last| {
+            if rows.len() == 8 {
+                last.revision.unwrap_or(last.through)
+            } else {
+                last.through
+            }
+        });
+        let covers = rows
+            .into_iter()
+            .filter_map(|r| {
+                Some(CoverCandidate {
+                    library,
+                    generation,
+                    album: r.album?,
+                    release: r.release?,
+                    cached: r.cached?,
+                })
+            })
+            .collect();
+        Ok((end, covers))
+    }
+
     pub(crate) async fn missing_fronts(
         &self,
         library: LibraryId,

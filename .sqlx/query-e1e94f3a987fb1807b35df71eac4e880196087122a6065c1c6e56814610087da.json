@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Resolve progress from this listener and this edition only. No activity\n-- means no suggestion. Prefer the last track's own bookmark, then the next\n-- available unfinished track in album order (including a later disc).\nWITH songs AS MATERIALIZED (\n    SELECT p.position AS ordinal,p.child_id AS item,\n           coalesce(n.notes#>>'{music,disc}','1') AS disc,\n           CASE WHEN n.notes#>>'{music,duration_ms}' ~ '^[0-9]{1,12}$'\n                THEN (n.notes#>>'{music,duration_ms}')::bigint END AS ms,\n           v.last_play,coalesce(v.finished,false) AS finished,\n           CASE WHEN NOT v.finished AND v.position_ms>0 THEN v.position_ms END AS bookmark\n      FROM ferrex.catalog_placements p\n      LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=p.library_id AND n.item_id=p.child_id\n      LEFT JOIN ferrex.catalog_viewers v ON v.library_id=p.library_id AND v.item_id=p.child_id AND v.account_id=$3\n     WHERE p.library_id=$1 AND p.parent_id=$2 AND p.scheme='album'\n), recent AS (\n    SELECT ordinal FROM songs\n     WHERE last_play IS NOT NULL AND (finished OR bookmark IS NOT NULL)\n     ORDER BY last_play DESC,ordinal DESC LIMIT 1\n), focus AS (\n    SELECT s.ordinal,s.item,e.title,s.bookmark\n      FROM recent r CROSS JOIN songs s\n      CROSS JOIN LATERAL (\n          SELECT title FROM ferrex.catalog_entries\n           WHERE library_id=$1 AND id=s.item AND kind='music.recording' AND available\n           LIMIT 1\n      ) e\n     WHERE NOT s.finished AND NOT EXISTS (SELECT FROM ferrex.catalog_inactive_ranges i\n             WHERE i.library_id=$1 AND i.item_id=s.item)\n     ORDER BY CASE WHEN s.ordinal=r.ordinal AND s.bookmark IS NOT NULL THEN 0\n                   WHEN s.ordinal>r.ordinal THEN 1 ELSE 2 END,s.ordinal\n     LIMIT 1\n), totals AS (\n    SELECT count(*) AS tracks,count(DISTINCT disc) AS discs,\n           CASE WHEN count(ms)=count(*) THEN sum(ms)::bigint END AS length\n      FROM songs\n)\nSELECT t.tracks AS \"tracks!\",t.discs AS \"discs!\",t.length AS \"length?\",\n       f.item AS \"item?\",f.ordinal AS \"ordinal?\",f.title AS \"title?\",f.bookmark AS \"bookmark?\"\n  FROM totals t LEFT JOIN focus f ON true\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tracks!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "discs!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "length?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "item?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "ordinal?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "title?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "bookmark?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "e1e94f3a987fb1807b35df71eac4e880196087122a6065c1c6e56814610087da"
+}

@@ -150,7 +150,14 @@ impl Player<'_> {
             let id = slot.number;
             let index = start + i as u32 + 1;
             let current = Some(id) == window.current;
-            let t = slot.title;
+            let t = self
+                .s
+                .detail
+                .as_ref()
+                .map(|d| &d.summary)
+                .filter(|t| t.target == slot.title.target)
+                .cloned()
+                .unwrap_or(slot.title);
             let art = self.art(&t, k.px(38.));
             let mut track = entry(k, t.title)
                 .lead(art)

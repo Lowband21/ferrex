@@ -60,7 +60,8 @@ pub enum Message {
 pub struct RowSpec {
     pub key: RowKey,
     pub title: String,
-    pub kind: HomeRowKind,
+    pub kind: Option<HomeRowKind>,
+    pub geometry: super::super::views::library_surface::SurfaceGeometry,
     pub state: HomeRowState,
     pub total: usize,
 }
@@ -100,30 +101,84 @@ pub fn invalidate(state: &mut State) {
 pub fn row_key(key: &str) -> CarouselKey {
     CarouselKey::HomeRow(key.to_owned())
 }
-pub fn specs(state: &State) -> Vec<RowSpec> {
-    let Some(snapshot) = layout::snapshot(state) else {
-        return vec![];
-    };
+/// Keep measurement and rendering on the same row order. An account
+/// with no film or TV library cannot fill the default Continue watching
+/// prompt, which is pinned even on a fresh server. Keep channel slots,
+/// user-selected collections and unavailable rows with their retry controls.
+pub(super) fn service_rows<'a>(
+    state: &State,
+    snapshot: &'a layout::Snapshot,
+) -> Vec<&'a HomeRow> {
+    let only_catalog = super::super::catalog::catalog_only_home(state);
     let mut rows = snapshot
         .wire()
         .rows
         .iter()
-        .filter(|row| !row.hidden)
+        .filter(|r| {
+            !r.hidden
+                && !(only_catalog
+                    && r.kind == HomeRowKind::ContinueWatching
+                    && r.state == HomeRowState::Empty
+                    && row_total(state, r) == 0)
+        })
         .collect::<Vec<_>>();
     rows.sort_by_key(|row| row.position);
-    rows.into_iter()
+    rows
+}
+
+pub fn specs(state: &State) -> Vec<RowSpec> {
+    let Some(snapshot) = layout::snapshot(state) else {
+        return vec![];
+    };
+    let mut specs: Vec<_> = service_rows(state, snapshot)
+        .into_iter()
         .map(|row| RowSpec {
             key: RowKey {
                 carousel: row_key(&row.row_key),
                 query: row.row_key.clone(),
             },
             title: row.title.clone(),
-            kind: row.kind,
+            kind: Some(row.kind),
+            geometry: super::view::row_geometry(state, row.kind),
             state: display_state(state, row),
             total: row_total(state, row),
         })
-        .collect()
+        .collect();
+    // Keep all service row positions and scroll anchors. Qualified catalog
+    // rows use the same carousel registry, focus order and geometry pass.
+    for shelf in super::super::catalog::home_rows(state) {
+        if shelf.titles.is_empty() {
+            continue;
+        }
+        let query = catalog_key(&shelf.key);
+        let mode = super::super::catalog::home_mode(shelf);
+        let mut geometry = super::view::layout_card_geometry(state, mode);
+        if mode == super::super::views::library_surface::ViewMode::Posters
+            && shelf.titles[0].kind.starts_with("music.")
+        {
+            let layout = &state.domains.ui.state.scaled_layout;
+            let delta = layout.poster_height - layout.poster_width;
+            geometry.card_height -= delta;
+            geometry.row_height -= delta;
+        }
+        specs.push(RowSpec {
+            key: RowKey {
+                carousel: row_key(&query),
+                query,
+            },
+            title: shelf.label.clone(),
+            kind: None,
+            geometry,
+            state: HomeRowState::Ready,
+            total: shelf.titles.len(),
+        });
+    }
+    specs
 }
+pub(super) fn catalog_key(shelf: &str) -> String {
+    format!("catalog/{shelf}")
+}
+
 pub(super) fn row_total(state: &State, row: &HomeRow) -> usize {
     channels::slot_count(state, &row.row_key)
         + if row.kind == HomeRowKind::Channels {
@@ -281,13 +336,11 @@ pub fn initialize(state: &mut State) {
             .get(&spec.key.carousel)
             .map_or_else(|| rail_viewport(state), |vc| vc.viewport_width);
         let total = spec.total;
-        let metrics = super::view::row_geometry(state, spec.kind);
+        let metrics = spec.geometry;
         let channel_scrollable = (channels::slot_count(state, &spec.key.query)
             > 0
-            || spec.kind == HomeRowKind::Channels)
-            .then(|| {
-                super::presentation::channel_scrollable_id(&spec.key.query)
-            });
+            || spec.kind == Some(HomeRowKind::Channels))
+        .then(|| super::presentation::channel_scrollable_id(&spec.key.query));
         let carousel = state.domains.ui.state.carousel_registry.ensure_default(
             spec.key.carousel,
             total,

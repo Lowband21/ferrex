@@ -770,6 +770,16 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .tick .sign { width: 13px; height: 13px; stroke-width: 2.5; }
 .thumb.tall { width: 32px; }
 
+.album-evidence { display: grid; min-width: 0; gap: 10px; padding: var(--edge) var(--rest) var(--edge) var(--edge); overflow-wrap: anywhere; }
+.album-evidence + .album-evidence { border-top: 1px solid var(--seam-strong); }
+.album-evidence .dim { font-size: 13px; }
+.album-edition { display: grid; width: 100%; min-width: 0; padding: 10px 14px; gap: 4px; text-align: left; border-bottom: 1px solid var(--seam); }
+.album-edition:hover { background: var(--well); }
+.album-edition[aria-pressed="true"] { background: var(--selected); box-shadow: inset 3px 0 var(--mark); }
+.album-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.album-tracks table { min-width: 460px; overflow-wrap: anywhere; }
+.album-tracks td { padding-block: 8px; }
+
 .compared { border-top: 1px solid var(--seam-strong); }
 /* The names stay in place. What gets the keyboard must not stop below them. */
 .across { overflow-x: auto; scroll-padding-left: 122px; }

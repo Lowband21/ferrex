@@ -347,7 +347,13 @@ fn start_output(
         return none();
     }
     surface.sequence.lyrics = Default::default();
-    surface.sequence.show_lyrics = false;
+    // Audio starts with its words unless the visualizer is selected. A
+    // saved choice follows a switch between this recording and its video.
+    surface.sequence.show_lyrics = !surface.sequence.spectrum
+        && surface.detail.as_ref().is_some_and(|d| {
+            d.summary.kind == "music.recording"
+                && d.media.as_ref().is_some_and(|n| !n.video)
+        });
     surface.sequence.themes = Default::default();
     surface.sequence.adjustment = surface
         .detail
@@ -468,12 +474,7 @@ fn start_output(
     }
     let mut result =
         update_player(state, PlayerMessage::SetStreamSource(source));
-    let art = state
-        .catalog
-        .output_mut()
-        .filter(|s| s.is_collection())
-        .map(Surface::art)
-        .unwrap_or_else(Task::none);
+    let art = artwork::output(state);
     result.task = Task::batch([disconnect, result.task, art, words]);
     result
 }
@@ -586,10 +587,14 @@ pub(super) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         let write = pending.write(true);
         if pending.settled() {
             state.catalog.pending = None;
+            feed::invalidate(&mut state.catalog);
         }
         let watching = crate::remote::party::active(state);
         if let Some(surface) = state.catalog.output_mut() {
             surface.nav.back(surface.nav.visit().serial);
+            surface.browser.refresh_after_player = surface.browser.enabled
+                && !surface.browser.play_from_parent
+                && (surface.is_collection() || surface.video_profile());
             surface.sequence.probing = None;
             if completed && !watching {
                 surface.sequence.completed();
@@ -837,10 +842,12 @@ pub(super) fn saved(
                 if owner.active.is_none() && owner.settled() {
                     state.catalog.pending = None;
                 }
+                feed::invalidate(&mut state.catalog);
                 return Task::none();
             }
             if p.active.is_none() && p.settled() {
                 state.catalog.pending = None;
+                feed::invalidate(&mut state.catalog);
                 state
                     .domains
                     .ui
@@ -848,7 +855,11 @@ pub(super) fn saved(
                     .toast_manager
                     .success("Progress saved.");
             } else if p.active.is_none() || p.paused {
-                return p.write(true);
+                let writing = p.write(true);
+                if p.settled() {
+                    feed::invalidate(&mut state.catalog);
+                }
+                return writing;
             }
         }
         Err(err)

@@ -323,6 +323,7 @@ pub(crate) fn wide_card_with_art<'a>(
         pictures.poster,
         Some(priority),
         actions,
+        None,
     )
 }
 
@@ -370,6 +371,45 @@ pub(crate) fn wide_discovery_card<'a>(
         item.poster_iid,
         priority.into(),
         actions,
+        None,
+    )
+}
+
+/// Local catalog art is bound to the current account and revision. Keep
+/// the original aspect ratio of an album in the inset cover.
+pub(crate) struct ScopedArt<'a> {
+    pub cover: Element<'a, UiMessage>,
+    pub scene: Option<iced::widget::image::Handle>,
+    pub square: bool,
+}
+
+pub(crate) fn wide_scoped<'a>(
+    state: &'a State,
+    card: LibraryCard,
+    geometry: SurfaceGeometry,
+    art: ScopedArt<'a>,
+    actions: Element<'a, UiMessage>,
+) -> Element<'a, UiMessage> {
+    wide_card_content(
+        state,
+        WideCardContent {
+            sweep: None,
+            natural_height: false,
+            reflection_key: card.key.0.clone(),
+            poster_identity: card.key.0,
+            media_id: None,
+            title: card.title,
+            metadata: card.metadata,
+            technical: card.technical,
+            synopsis: card.synopsis,
+            backdrop: None,
+            still: None,
+        },
+        geometry,
+        None,
+        None,
+        actions,
+        Some(art),
     )
 }
 
@@ -430,6 +470,7 @@ fn wide_card_content<'a>(
     poster_iid: Option<uuid::Uuid>,
     priority: Option<Priority>,
     actions: Element<'a, UiMessage>,
+    scoped: Option<ScopedArt<'a>>,
 ) -> Element<'a, UiMessage> {
     let request_art = priority.is_some();
     let priority = priority.unwrap_or(Priority::Visible);
@@ -471,7 +512,8 @@ fn wide_card_content<'a>(
     } else {
         (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale)
     };
-    let poster_width = 76.0 * scale;
+    let square = scoped.as_ref().is_some_and(|a| a.square);
+    let poster_width = if square { 114.0 } else { 76.0 } * scale;
     let poster_height = 114.0 * scale;
     // The poster begins above the lower edge of the artwork and hangs down
     // beside the title.
@@ -519,6 +561,7 @@ fn wide_card_content<'a>(
                 None
             }
         })
+        .or_else(|| scoped.as_ref()?.scene.clone())
         .map_or_else(
             || {
                 container(Space::new())
@@ -642,7 +685,9 @@ fn wide_card_content<'a>(
     } else {
         Length::Fixed(geometry.card_height)
     });
-    let poster: Element<'a, UiMessage> = if let Some(media_id) =
+    let poster: Element<'a, UiMessage> = if let Some(scoped) = scoped {
+        scoped.cover
+    } else if let Some(media_id) =
         card.media_id.filter(|_| poster_iid.is_some())
     {
         crate::domains::ui::widgets::image_for(media_id.to_uuid())

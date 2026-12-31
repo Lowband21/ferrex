@@ -37,7 +37,9 @@ fn read(path: &Path) -> Result<LocalImage, String> {
     }
     decode(bytes)
 }
-pub(super) fn decode(bytes: Vec<u8>) -> Result<LocalImage, String> {
+pub(in crate::domains::ui) fn decode(
+    bytes: Vec<u8>,
+) -> Result<LocalImage, String> {
     let bad = || "Choose a valid JPEG, PNG or WebP image.".to_string();
     let format = image::guess_format(&bytes).map_err(|_| bad())?;
     if !matches!(

@@ -134,12 +134,16 @@ fn scanner(
         Arc::new(Archive {
             transport: Box::new(transport),
             pace: Mutex::default(),
+            background: Default::default(),
         })
     });
     scan
 }
 
 fn silent_track(root: &Path) {
+    silent_release(root, "Test", RELEASE)
+}
+fn silent_release(root: &Path, album: &str, release: &str) {
     let result = Command::new("ffmpeg")
         .current_dir(root)
         .args([
@@ -152,13 +156,13 @@ fn silent_track(root: &Path) {
             "-i",
             "anullsrc=d=0.3",
             "-metadata",
-            "album=Test",
+            &format!("album={album}"),
             "-metadata",
             "artist=Example",
             "-metadata",
             "album_artist=Example",
             "-metadata",
-            &format!("MUSICBRAINZ_ALBUMID={RELEASE}"),
+            &format!("MUSICBRAINZ_ALBUMID={release}"),
             "Track.flac",
         ])
         .status()
@@ -438,4 +442,97 @@ async fn archive_stop_conflicting_evidence_and_concurrent_pin(pool: PgPool) {
     .await
     .unwrap();
     assert!(pin);
+}
+
+/// One inventory can produce more misses than a foreground lookup would
+/// consider. The consumer resumes from publications without another walk.
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn background_continues_after_one_inventory_and_reuses_the_cache(
+    pool: PgPool,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    for n in 1..=26 {
+        let album = format!("Album {n}");
+        let dir = root.join(&album);
+        std::fs::create_dir(&dir).unwrap();
+        silent_release(&dir, &album, &Uuid::new_v4().to_string());
+    }
+    let source = CatalogSource {
+        id: LibraryId::new(),
+        family: LibraryFamily::Music,
+        roots: vec![root.clone()],
+        watch: false,
+    };
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Collection','music',ARRAY[$2])")
+        .bind(source.id.0).bind(root.to_str().unwrap()).execute(&pool).await.unwrap();
+    let repo = PostgresCatalogRepository::new(pool.clone());
+    let disabled = scanner(&repo, None);
+    assert!(disabled.background_covers().is_none());
+    let fixture = Arc::new(Fixture::default());
+    let scan = scanner(&repo, Some(fixture.clone()));
+    let mut worker = scan.background_covers().unwrap();
+    assert!(scan.clone().background_covers().is_none());
+    scan.full(&source).await.unwrap();
+    assert!(fixture.urls.lock().await.is_empty());
+    let (library, generation, head) = repo.cover_heads().await.unwrap()[0];
+    let mut seen = std::collections::HashSet::new();
+    let mut after = 0;
+    while after < head {
+        let (through, jobs) = repo
+            .cover_batch(library, generation, after, head)
+            .await
+            .unwrap();
+        assert!(through > after && through <= head && jobs.len() <= 8);
+        for job in jobs {
+            assert!(seen.insert(job.album));
+        }
+        after = through;
+    }
+    assert_eq!(seen.len(), 26);
+    // Keep most of the collection in the existing miss cooldown to avoid
+    // slowing these tests with a long series of real rate-limit waits.
+    sqlx::query("INSERT INTO catalog_music_fronts(library_id,item_id,release_id,retry_at)
+        SELECT library_id,album_id,release_id,now()+interval '1 day'
+          FROM catalog_music_cover_candidates ORDER BY album_id OFFSET 1").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE libraries SET enabled=false WHERE id=$1")
+        .bind(library.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    worker.step().await.unwrap();
+    assert!(fixture.urls.lock().await.is_empty());
+    sqlx::query("UPDATE libraries SET enabled=true WHERE id=$1")
+        .bind(library.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for _ in 0..6 {
+        if worker.step().await.unwrap() >= Duration::from_secs(20) {
+            break;
+        }
+    }
+    assert_eq!(fixture.urls.lock().await.len(), 1);
+    let _ = published(&pool).await;
+    drop(worker);
+    let mut worker = scan.background_covers().unwrap();
+    for _ in 0..6 {
+        if worker.step().await.unwrap() >= Duration::from_secs(20) {
+            break;
+        }
+    }
+    assert_eq!(fixture.urls.lock().await.len(), 1);
+    // A later edition choice publishes a fresh album revision. No new
+    // filesystem event is needed for the new evidence to be seen.
+    let id:Uuid=sqlx::query_scalar("DELETE FROM catalog_music_fronts WHERE item_id=
+        (SELECT item_id FROM catalog_music_fronts WHERE retry_at IS NOT NULL LIMIT 1) RETURNING item_id")
+        .fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE catalog_items SET title=title WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    worker.step().await.unwrap();
+    assert_eq!(fixture.urls.lock().await.len(), 2);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM catalog_music_fronts WHERE picture IS NOT NULL").fetch_one(&pool).await.unwrap(),2);
 }

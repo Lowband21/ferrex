@@ -179,6 +179,13 @@ impl PostgresCatalogRepository {
                     WHEN 'favorites' THEN v.favorite
                     WHEN 'recent' THEN v.last_play IS NOT NULL
                     WHEN 'resume' THEN v.last_play IS NOT NULL AND NOT v.finished AND v.position_ms>0
+                          AND (e.kind NOT IN ('tv.episode','film.movie') OR NOT EXISTS (
+                              SELECT FROM ferrex.catalog_watch_peers p
+                                JOIN ferrex.catalog_video_decisions d ON d.library_id=p.library_id AND d.item_id=p.peer_id
+                                JOIN ferrex.shared_catalog_completions g ON g.library_id=p.library_id AND g.item_id=p.item_id
+                                   AND g.account_id=d.account_id AND g.is_watched
+                               WHERE p.library_id=$1 AND p.item_id=e.id AND d.account_id=$6
+                                 AND d.watched AND d.created_at>=v.last_play))
                     WHEN 'top' THEN v.plays>0
                     WHEN 'rated' THEN v.rating>0
                     WHEN 'unplayed' THEN e.kind IN ('tv.episode','film.movie','music.recording') AND NOT coalesce(
@@ -317,9 +324,29 @@ impl PostgresCatalogRepository {
             }
         }
         let through = entries.last().map_or(head, |c| c.revision);
+        // The inexpensive idle poll also invalidates a grid when this
+        // account changed a favorite or finished an episode on another device.
+        let viewer_revision = if head == request.after
+            && matches!(
+                family,
+                LibraryFamily::Music | LibraryFamily::MixedVideo
+            ) {
+            Some(
+                Self::grid_viewer_revision_on(
+                    &mut tx,
+                    corpus.account_id(),
+                    library,
+                    family == LibraryFamily::MixedVideo,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         tx.commit().await?;
         Ok(Changes {
             library,
+            viewer_revision,
             head,
             through,
             reset,
@@ -405,15 +432,33 @@ impl PostgresCatalogRepository {
             revision,
             after: p.position,
         });
-        if family == LibraryFamily::MixedVideo {
-            Self::hide_titles_on(&mut tx, corpus.account_id(), &mut titles)
-                .await?;
-        } else if family == LibraryFamily::Music {
-            Self::describe_music_on(&mut tx, &mut titles).await?;
-        }
+        let hidden = if family == LibraryFamily::MixedVideo {
+            Self::redact_titles_on(&mut tx, corpus.account_id(), &mut titles)
+                .await?
+        } else {
+            if family == LibraryFamily::Music {
+                Self::describe_music_on(&mut tx, &mut titles).await?;
+            }
+            Default::default()
+        };
+        let cards = if matches!(
+            family,
+            LibraryFamily::MixedVideo | LibraryFamily::Music
+        ) {
+            Self::cards_on(
+                &mut tx,
+                corpus.account_id(),
+                &hidden,
+                titles.iter().zip(&entries).map(|(t, e)| (t, e.edition)),
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
         tx.commit().await?;
         let mut children = Children {
             parent,
+            cards,
             revision,
             entries,
             titles,
@@ -422,6 +467,7 @@ impl PostgresCatalogRepository {
         while serde_json::to_vec(&children)?.len() > MAX_PAGE_BYTES - 1024 {
             children.entries.pop();
             children.titles.pop();
+            children.cards.pop();
             let last = children.entries.last().ok_or_else(invalid)?;
             children.next = Some(OrderCursor {
                 parent,

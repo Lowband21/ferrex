@@ -1,5 +1,7 @@
 //! Optional post-publication work. A single scanner owns the rate limit,
 //! including redirects and requests from concurrent libraries.
+mod background;
+pub use background::BackgroundCovers;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -20,6 +22,7 @@ struct Pace {
 pub(super) struct Archive {
     transport: Box<dyn Transport>,
     pace: Mutex<Pace>,
+    background: std::sync::atomic::AtomicBool,
 }
 
 impl Archive {
@@ -27,6 +30,7 @@ impl Archive {
         Some(Self {
             transport: Box::new(protocol::client()?),
             pace: Mutex::default(),
+            background: Default::default(),
         })
     }
 
@@ -91,18 +95,29 @@ impl Archive {
         generation: i64,
         control: &WalkControl,
     ) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        if self.background.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
         let Ok(candidates) = repo.missing_fronts(library, generation).await
         else {
             tracing::warn!("Could not check for missing Music covers");
             return;
         };
+        self.batch(repo, control, candidates).await;
+    }
+
+    async fn batch(
+        &self,
+        repo: &PostgresCatalogRepository,
+        control: &WalkControl,
+        candidates: Vec<CoverCandidate>,
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(30);
         for cover in candidates {
-            if control.checkpoint().await.is_err() {
-                return;
-            }
-            if !cover.cached && Instant::now() >= deadline {
-                continue;
+            if control.checkpoint().await.is_err()
+                || !cover.cached && Instant::now() >= deadline
+            {
+                return false;
             }
             let (picture, retry) = if cover.cached {
                 (None, None)
@@ -117,16 +132,26 @@ impl Archive {
                     Ok(Err(Failure::Invalid | Failure::Missing)) => {
                         (None, Some(86400))
                     }
-                    Ok(Err(Failure::Superseded)) | Err(_) => continue,
+                    Ok(Err(Failure::Superseded)) | Err(_) => return false,
                 }
             };
             if control.checkpoint().await.is_err() {
-                return;
+                return false;
             }
             if repo.publish_front(&cover, picture, retry).await.is_err() {
                 tracing::warn!("Could not save a Music cover result");
-                return;
+                return false;
+            }
+            if self
+                .pace
+                .lock()
+                .await
+                .unavailable
+                .is_some_and(|until| until > Instant::now())
+            {
+                return false;
             }
         }
+        true
     }
 }

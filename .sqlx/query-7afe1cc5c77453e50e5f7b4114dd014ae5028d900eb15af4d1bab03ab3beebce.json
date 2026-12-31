@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.music_lookup,\n                     EXISTS(SELECT FROM ferrex.catalog_scans s\n                          WHERE s.library_id=l.id AND s.completed_at IS NOT NULL) AS \"scanned!\",\n                     EXISTS(SELECT FROM ferrex.catalog_music_cover_candidates c\n                          WHERE c.library_id=l.id AND c.album_id=$2) AS \"eligible!\",\n                     EXISTS(SELECT FROM ferrex.catalog_music_fronts f\n                          WHERE f.library_id=l.id AND f.item_id=$2 AND f.retry_at>now()) AS \"cooldown!\"\n                    FROM ferrex.libraries l WHERE l.id=$1 AND l.enabled AND l.library_type='music'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "music_lookup",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "scanned!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "eligible!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "cooldown!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "7afe1cc5c77453e50e5f7b4114dd014ae5028d900eb15af4d1bab03ab3beebce"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, name, library_type, anime_profile, anime_lookup, paths, enabled, auto_scan,\n               scan_interval_minutes, watch_for_changes, analyze_on_scan,\n               max_retry_attempts, movie_ref_batch_size, created_at,\n               private_owner_id,\n               ARRAY(\n                   SELECT m.account_id FROM ferrex.private_library_members m\n                   WHERE m.library_id = l.id ORDER BY m.account_id\n               ) AS \"members!\"\n        FROM ferrex.libraries l\n        ORDER BY id\n        ",
+  "query": "\n        SELECT id, name, library_type, anime_profile, anime_lookup, music_lookup, paths, enabled, auto_scan,\n               scan_interval_minutes, watch_for_changes, analyze_on_scan,\n               max_retry_attempts, movie_ref_batch_size, created_at,\n               private_owner_id,\n               ARRAY(\n                   SELECT m.account_id FROM ferrex.private_library_members m\n                   WHERE m.library_id = l.id ORDER BY m.account_id\n               ) AS \"members!\"\n        FROM ferrex.libraries l\n        ORDER BY id\n        ",
   "describe": {
     "columns": [
       {
@@ -30,56 +30,61 @@
       },
       {
         "ordinal": 5,
+        "name": "music_lookup",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
         "name": "paths",
         "type_info": "TextArray"
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "enabled",
         "type_info": "Bool"
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "auto_scan",
         "type_info": "Bool"
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "scan_interval_minutes",
         "type_info": "Int4"
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "watch_for_changes",
         "type_info": "Bool"
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "analyze_on_scan",
         "type_info": "Bool"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "max_retry_attempts",
         "type_info": "Int4"
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "movie_ref_batch_size",
         "type_info": "Int4"
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "private_owner_id",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "members!",
         "type_info": "UuidArray"
       }
@@ -102,9 +107,10 @@
       false,
       false,
       false,
+      false,
       true,
       null
     ]
   },
-  "hash": "c75894eed9af1ec8c6a9de26ceaf7315e2f47006e13f5a266c633c723d91c682"
+  "hash": "c58d37a32cd17c3f15e7f071d9b2f0280a8c1318fb8d8cb010adeff4048108b4"
 }

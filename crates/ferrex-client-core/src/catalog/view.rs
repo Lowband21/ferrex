@@ -120,6 +120,8 @@ pub struct CatalogShelf {
     pub label: String,
     /// Individually qualified entries.
     pub titles: Vec<CatalogTitle>,
+    /// Parallel presentation metadata, empty on an earlier host.
+    pub cards: Vec<CatalogCard>,
 }
 
 /// A single title window from a stable snapshot.
@@ -189,6 +191,8 @@ pub struct CatalogChildren {
     pub entries: Vec<CatalogPlacement>,
     /// Titles for the same occurrences, if the server included them.
     pub page: Option<CatalogPage>,
+    /// One card per placement including repeated titles, or none on an earlier host.
+    pub cards: Vec<CatalogCard>,
 }
 
 /// An edition and one of its representations.
@@ -223,6 +227,38 @@ pub struct CatalogImage {
     pub height: u32,
 }
 
+impl CatalogImage {
+    /// Resolve a landscape still from this occurrence. Never accept a URL
+    /// or an owner from the compact card itself.
+    pub fn episode_still(
+        title: &CatalogTitle,
+        card: &CatalogCard,
+    ) -> Option<Self> {
+        let info = card.still.as_ref()?;
+        if !title.available
+            || title.kind != "tv.episode"
+            || info.slot != ArtSlot::Thumbnail
+            || info.width == 0
+            || info.height == 0
+            || info.revision <= 0
+        {
+            return None;
+        }
+        let target = title.target.reference().ok()?;
+        Some(Self {
+            slot: info.slot.code().into(),
+            path: ArtworkRequest {
+                target,
+                slot: info.slot,
+                revision: info.revision,
+            }
+            .path(),
+            width: info.width,
+            height: info.height,
+        })
+    }
+}
+
 /// One playable credit in another library on the same server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogTheme {
@@ -235,6 +271,8 @@ pub struct CatalogTheme {
 /// Additional fields for the selected title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogDetail {
+    /// Presentation totals and an optional next episode in the preferred order.
+    pub overview: Option<CatalogOverview>,
     /// Local tags, lyrics and markers for this title.
     pub media: Option<CatalogNotes>,
     /// Title from the same read.
@@ -308,6 +346,7 @@ impl From<Detail> for CatalogDetail {
             })
             .collect();
         Self {
+            overview: d.overview,
             summary: d.summary.into(),
             collection_video: d.collection_video.map(|id| id.to_string()),
             themes: d
@@ -348,10 +387,39 @@ impl CatalogSession {
         title: &CatalogTitle,
         current: &FeatureGrant,
     ) -> Result<String, Refusal> {
+        let path = title.cover_path.as_deref().ok_or(Refusal::Invalid)?;
+        self.artwork_path(title, ArtSlot::Cover, path, current)
+    }
+
+    /// Authenticate a detail image using the same library, item and slot as
+    /// its descriptor. Never pass a server-supplied URL on to the HTTP client.
+    pub fn artwork(
+        &self,
+        title: &CatalogTitle,
+        image: &CatalogImage,
+        current: &FeatureGrant,
+    ) -> Result<String, Refusal> {
+        let slot = match image.slot.as_str() {
+            "thumbnail" => ArtSlot::Thumbnail,
+            "backdrop" => ArtSlot::Backdrop,
+            "cover" if title.cover_path.as_deref() == Some(&image.path) => {
+                ArtSlot::Cover
+            }
+            _ => return Err(Refusal::Invalid),
+        };
+        self.artwork_path(title, slot, &image.path, current)
+    }
+
+    fn artwork_path(
+        &self,
+        title: &CatalogTitle,
+        slot: ArtSlot,
+        path: &str,
+        current: &FeatureGrant,
+    ) -> Result<String, Refusal> {
         self.authority.check(current)?;
         let target = title.target.reference()?;
         self.call(target.library, Subject::Detail(target))?;
-        let path = title.cover_path.as_deref().ok_or(Refusal::Invalid)?;
         let revision = path
             .rsplit('/')
             .next()
@@ -360,7 +428,7 @@ impl CatalogSession {
             .ok_or(Refusal::Invalid)?;
         let expected = ArtworkRequest {
             target,
-            slot: ArtSlot::Cover,
+            slot,
             revision,
         }
         .path();

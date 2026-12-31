@@ -1,6 +1,6 @@
 //! Transient selection for the current authorized, ordered library surface.
-//! All ordinals refer to runs in an AppliedIndex. The cursor never resolves a
-//! title, determines membership, or issues an independent catalog request.
+//! Runs come from the applied index or the first page of a catalog order.
+//! Picking a position never changes membership or resolves a title.
 mod groups;
 mod rail;
 mod sweep;
@@ -143,23 +143,70 @@ impl<'a> View<'a> {
             mode: retained.preferences.mode(surface),
             tenfoot: state.interface_mode.is_tenfoot(),
         };
+        let y = retained.surfaces.get(&surface).map_or(0., |s| s.scroll_y);
+        Some(Self::ordered(
+            state,
+            order,
+            layout,
+            groups,
+            index.filters.sort.unwrap_or(SortBy::Title),
+            y,
+        ))
+    }
+
+    /// Reuse the same picker for a revisioned page of a single library. Only
+    /// the group counts are resident. The catalog holds its own scroll state.
+    pub(crate) fn paged(
+        state: &'a State,
+        request: Uuid,
+        groups: &'a [Group],
+        field: SortBy,
+        grid: SurfaceGeometry,
+        height: f32,
+        y: f32,
+    ) -> Option<Self> {
+        let surface @ SurfaceId::Library(_) = super::current_surface(state)?
+        else {
+            return None;
+        };
+        let last = groups.last()?;
+        let count = last.start.checked_add(last.count)?;
+        if grid.columns == 0 || height <= 0. || count == 0 || request.is_nil() {
+            return None;
+        }
+        let layout = Layout::new(surface, grid, count, 0, height, false);
+        if layout.max_y() <= 0.5 {
+            return None;
+        }
+        let order = Order {
+            surface,
+            request,
+            mode: super::retained(state).preferences.mode(surface),
+            tenfoot: false,
+        };
+        Some(Self::ordered(state, order, layout, groups, field, y))
+    }
+
+    fn ordered(
+        state: &'a State,
+        order: Order,
+        layout: Layout,
+        groups: &'a [Group],
+        field: SortBy,
+        y: f32,
+    ) -> Self {
+        let retained = super::retained(state);
         // One long group still needs a working scrollbar. Its stops are
         // individual members but the badge and the pulse stay on one unit.
         let single = groups.len() == 1;
         let selection = retained
             .cursor
             .filter(|s| s.order == order && s.stop < stops(groups));
-        let stop = selection.map_or_else(
-            || {
-                let y =
-                    retained.surfaces.get(&surface).map_or(0., |s| s.scroll_y);
-                stop_for(groups, layout.leading(y))
-            },
-            |s| s.stop,
-        );
+        let stop = selection
+            .map_or_else(|| stop_for(groups, layout.leading(y)), |s| s.stop);
         let active = if single { 0 } else { stop };
         let sizes = &state.domains.ui.state.size_provider;
-        Some(Self {
+        Self {
             target: Target {
                 order,
                 layout,
@@ -169,7 +216,7 @@ impl<'a> View<'a> {
             active,
             stop,
             selection,
-            field: index.filters.sort.unwrap_or(SortBy::Title),
+            field,
             scale: sizes.scale,
             accent: sizes.kit().mark(),
             paper: state.wallpapers.behind().and_then(|paper| {
@@ -180,7 +227,25 @@ impl<'a> View<'a> {
                 })
             }),
             reduced: state.domains.settings.display.reduce_poster_motion,
-        })
+        }
+    }
+
+    /// A jump starts on the row containing the first member. A single group
+    /// scrolls by member. This is the same offset used by the resident index.
+    pub(crate) fn paged_position(self, stop: usize) -> Option<(usize, f32)> {
+        let (ordinal, within) = if self.target.single {
+            (0, stop)
+        } else {
+            (stop, 0)
+        };
+        let group = self.groups.get(ordinal)?;
+        let member = group.start.checked_add(within)?;
+        (within < group.count)
+            .then(|| (member, self.target.layout.offset(false, member)))
+    }
+
+    pub(crate) fn leading(self, y: f32) -> usize {
+        self.at(self.target.layout.leading(y))
     }
 
     pub fn sweep(self, position: usize) -> Sweep {

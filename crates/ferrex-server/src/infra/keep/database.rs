@@ -90,7 +90,7 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
     let libraries = sqlx::query_as!(
         Library,
         r#"
-        SELECT id, name, library_type, anime_profile, anime_lookup, paths, enabled, auto_scan,
+        SELECT id, name, library_type, anime_profile, anime_lookup, music_lookup, paths, enabled, auto_scan,
                scan_interval_minutes, watch_for_changes, analyze_on_scan,
                max_retry_attempts, movie_ref_batch_size, created_at,
                private_owner_id,
@@ -545,12 +545,13 @@ async fn put_library_back(
              (id, name, library_type, paths, enabled, auto_scan,
               scan_interval_minutes, watch_for_changes, analyze_on_scan,
               max_retry_attempts, movie_ref_batch_size, created_at,
-              private_owner_id,anime_profile,anime_lookup)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,$14,$15)
+              private_owner_id,anime_profile,anime_lookup,music_lookup)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,$14,$15,$16)
          ON CONFLICT (id) DO UPDATE
          SET name = EXCLUDED.name, paths = EXCLUDED.paths,
              anime_profile=EXCLUDED.anime_profile,
              anime_lookup=EXCLUDED.anime_lookup,
+             music_lookup=EXCLUDED.music_lookup,
              enabled = EXCLUDED.enabled, auto_scan = EXCLUDED.auto_scan,
              scan_interval_minutes = EXCLUDED.scan_interval_minutes,
              watch_for_changes = EXCLUDED.watch_for_changes,
@@ -577,6 +578,7 @@ async fn put_library_back(
         library.private_owner_id,
         library.anime_profile,
         library.anime_lookup,
+        library.music_lookup,
     )
     .execute(&mut *connection)
     .await?;

@@ -1,5 +1,10 @@
 //! Login-scoped catalog transport. Dispatch and completion use the current
 //! access lease. Hosts preserve uncertain commands for reconciliation.
+mod command;
+mod covers;
+mod watch;
+pub use covers::*;
+pub use watch::WatchChange;
 mod exchange;
 mod subtitles;
 pub use subtitles::CatalogTextFile;
@@ -198,6 +203,28 @@ impl CatalogConnection {
         let path = session
             .cover(title, &grant)
             .map_err(|_| HistoryError::local(HistoryFailure::InvalidRequest))?;
+        self.read_image(path, grant).await
+    }
+
+    /// Request a versioned image attached to a checked catalog detail.
+    pub async fn artwork(
+        &self,
+        session: &CatalogSession,
+        title: &CatalogTitle,
+        image: &CatalogImage,
+    ) -> Result<Vec<u8>, HistoryError> {
+        let grant = self.grant()?;
+        let path = session
+            .artwork(title, image, &grant)
+            .map_err(|_| HistoryError::local(HistoryFailure::InvalidRequest))?;
+        self.read_image(path, grant).await
+    }
+
+    async fn read_image(
+        &self,
+        path: String,
+        grant: FeatureGrant,
+    ) -> Result<Vec<u8>, HistoryError> {
         let invalid = || HistoryError::read(HistoryFailure::Protocol);
         let mut response = self
             .client
@@ -225,7 +252,11 @@ impl CatalogConnection {
             return Err(invalid());
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| invalid())? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| HistoryError::read(HistoryFailure::Unavailable))?
+        {
             if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
                 return Err(invalid());
             }

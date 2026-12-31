@@ -300,6 +300,8 @@ pub enum Message {
     ReviewGroup(Group),
     /// Shows those of one library, or of all, on whatever page this is.
     ReviewLibrary(Option<Uuid>),
+    /// Compare album editions or confirm an individual MusicBrainz decision.
+    AlbumReview(crate::review::albums::Input),
     /// A local metadata search, edit or preview.
     LocalReview(crate::review::local::Action),
     /// Preview, filter, or explicitly confirm a watched-status change.
@@ -993,6 +995,7 @@ impl Desk {
             Message::ReviewProgress(action) => {
                 self.console.review.review_progress(action)
             }
+            Message::AlbumReview(action) => self.album_action(action),
             Message::LocalReview(action) => {
                 self.console.review.progress.close();
                 self.console.review.local.act(action)
@@ -1409,6 +1412,7 @@ impl Desk {
 
     fn open(&mut self, page: Page) -> Vec<Request> {
         self.console.review.markers.close();
+        self.console.review.albums.close();
         self.search.clear();
         self.question = None;
         self.revealed = None;
@@ -1480,6 +1484,68 @@ impl Desk {
             crate::review::markers::Action::Open(library.id),
         );
         self.may(&action).then_some(action)
+    }
+
+    /// Enter the album list directly for libraries with only album cases.
+    /// When repairs or moves are also available, start with the local file list.
+    pub fn review_row(&self, row: &crate::review::ReleaseCount) -> Message {
+        if row.has_albums()
+            && row.pending == 0
+            && row.moves == 0
+            && row.repairs == 0
+            && let Some(open) = self.album_matches(row.library)
+        {
+            return open;
+        }
+        Message::ReviewLibrary(Some(row.library))
+    }
+
+    /// Use the existing release counts even when the directory is unavailable.
+    /// A server that has no matching setting and no cases gets no extra control.
+    pub fn album_matches(&self, id: Uuid) -> Option<Message> {
+        let library = self
+            .console
+            .libraries
+            .as_ref()
+            .and_then(|all| all.library(id));
+        if library.is_some_and(|l| !l.on || l.kind != libraries::Kind::Music) {
+            return None;
+        }
+        let counts = self.console.review.known().and_then(|r| {
+            r.releases
+                .iter()
+                .find(|row| row.library == id && row.has_albums())
+        });
+        if counts.is_none()
+            && !library.is_some_and(|l| l.music_lookup == Some(true))
+        {
+            return None;
+        }
+        let decided =
+            counts.is_some_and(|r| r.music == 0 && r.music_decided > 0);
+        let open = Message::AlbumReview(crate::review::albums::Input::Open(
+            id, decided,
+        ));
+        self.may(&open).then_some(open)
+    }
+
+    fn album_action(
+        &mut self,
+        action: crate::review::albums::Input,
+    ) -> Vec<Request> {
+        use crate::review::albums::Input;
+        if self.page() != Page::Review
+            || !self.may(&Message::AlbumReview(action.clone()))
+        {
+            return vec![];
+        }
+        if let Input::Open(id, decided) = action {
+            if self.album_matches(id).is_some() {
+                return self.console.review.open_albums(id, decided);
+            }
+            return vec![];
+        }
+        self.console.review.albums.act(action)
     }
 
     fn marker_action(

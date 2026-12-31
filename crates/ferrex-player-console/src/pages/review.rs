@@ -1,5 +1,6 @@
 //! Files whose match is missing or doubtful, beside the titles they could be.
 
+mod albums;
 mod markers;
 
 use super::{Parts, offered};
@@ -56,6 +57,9 @@ pub(super) fn view<'a>(
     }
     if review.markers.library().is_some() {
         return markers::view(desk, kit).map(Message::Desk);
+    }
+    if review.albums.library().is_some() {
+        return albums::view(desk, kit).map(Message::Desk);
     }
     if review.local.visible() {
         let (list, main) = local_review(desk, kit);
@@ -142,7 +146,7 @@ fn files<'a>(
         let row: Element<'a, Do> = action(kit, r.label())
             .width(Length::Fill)
             .id(format!("review:releases:{}", r.library))
-            .on_press(Do::ReviewLibrary(Some(r.library)))
+            .on_press(desk.review_row(r))
             .into();
         row
     });
@@ -884,6 +888,18 @@ fn local_review<'a>(
         .push(libraries(desk, kit))
         .push(find)
         .push(filters)
+        .push(
+            desk.console
+                .review
+                .library()
+                .and_then(|id| desk.album_matches(id))
+                .map(|open| {
+                    action(kit, "Album matches")
+                        .id("review:album:open")
+                        .width(Length::Fill)
+                        .on_press(open)
+                }),
+        )
         .push(form.show_moves().then(|| {
             action(
                 kit,

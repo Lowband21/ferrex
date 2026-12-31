@@ -674,6 +674,11 @@ fn dispatch(
     use CollectionSaveMessage as M;
     match message {
         M::Open(media) => open(state, media, None),
+        M::OpenSelectedSearch
+            if super::catalog::search::selected(state).is_some() =>
+        {
+            none()
+        }
         M::OpenSelectedSearch => {
             let media =
                 state.domains.search.state.get_selected().and_then(|r| {
@@ -1733,13 +1738,19 @@ pub(crate) fn restore_origin(
             super::search_surface::resume_current(state),
             browse_scroll,
             library_restore,
-            scroll_to(
-                crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID,
-                AbsoluteOffset {
-                    x: 0.0,
-                    y: search.window_scroll_offset,
-                },
-            ),
+            // Separate catalog tabs share this scroll ID with the native
+            // results but restore their own offset in the input scope.
+            if super::catalog::search::selected(state).is_some() {
+                Task::none()
+            } else {
+                scroll_to(
+                    crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID,
+                    AbsoluteOffset {
+                        x: 0.0,
+                        y: search.window_scroll_offset,
+                    },
+                )
+            },
             focus,
         ])
     } else {

@@ -35,6 +35,7 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
         !crate::infra::demo_mode::is_demo_mode(state) && features.any();
     let mut presets = Vec::new();
     let mut lookup = std::collections::HashMap::new();
+    let mut music = std::collections::HashMap::new();
     let mut rows = known
         .into_iter()
         .map(|one| {
@@ -67,7 +68,9 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
                 LibraryFamily::MixedVideo => Kind::Anime,
                 _ => continue,
             };
-            if kind == Kind::Anime {
+            if kind == Kind::Music {
+                music.insert(one.id.0, one.music_lookup);
+            } else if kind == Kind::Anime {
                 lookup.insert(
                     one.id.0,
                     crate::handlers::admin::review::lookup_choice(
@@ -148,6 +151,7 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
             on,
             watches,
             lookup: lookup.remove(&id),
+            music_lookup: music.remove(&id),
             anime: profiles
                 .as_ref()
                 .filter(|_| matches!(kind, Kind::Films | Kind::Series))
@@ -178,6 +182,9 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
     Ok(Libraries {
         all,
         disks,
+        music_lookup: offered
+            && features.music
+            && presets.contains(&Kind::Music),
         anime_lookup: offered
             && features.anime
             && presets.contains(&Kind::Anime),

@@ -511,9 +511,29 @@ pub fn view_stage_hero(
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
 ) -> Element<'static, UiMessage> {
+    stage_hero(model, plan, sizes, model.credits.is_some())
+}
+
+/// Use the same foreground as the cinema page when the caller provides its
+/// own full-window artwork, shade and relationship rows.
+pub fn view_cinematic_hero(
+    model: &DetailPageModel,
+    plan: &DetailLayoutPlan,
+    sizes: &SizeProvider,
+) -> Element<'static, UiMessage> {
+    stage_hero(model, plan, sizes, true)
+}
+
+fn stage_hero(
+    model: &DetailPageModel,
+    plan: &DetailLayoutPlan,
+    sizes: &SizeProvider,
+    cinematic: bool,
+) -> Element<'static, UiMessage> {
     let art = view_hero_art(&model.hero_art, plan);
     let actions_below = stage_actions_below_hero(model, plan, sizes);
-    let summary = view_stage_summary(model, plan, sizes, !actions_below);
+    let summary =
+        view_stage_summary(model, plan, sizes, !actions_below, cinematic);
 
     let hero: Element<'static, UiMessage> = match plan.composition {
         DetailComposition::CompactPortrait => column![art, summary]
@@ -528,7 +548,7 @@ pub fn view_stage_hero(
                     || plan.composition == DetailComposition::CompactLandscape
                 {
                     Alignment::Start
-                } else if model.credits.is_some() {
+                } else if cinematic {
                     Alignment::Center
                 } else {
                     Alignment::End
@@ -556,7 +576,7 @@ pub fn view_stage_hero(
         hero
     };
 
-    if model.credits.is_some() {
+    if cinematic {
         let mut upper = column![hero].width(Length::Fill);
         if actions_below && let Some(overview) = hero_overview(model) {
             upper = upper.spacing(sizes.spacing.md).push(synopsis(
@@ -1228,6 +1248,7 @@ fn view_stage_summary(
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
     include_actions: bool,
+    cinematic: bool,
 ) -> Element<'static, UiMessage> {
     let summary_width = stage_summary_width(plan, sizes);
     let mut summary =
@@ -1316,7 +1337,7 @@ fn view_stage_summary(
     }
 
     if include_actions
-        && model.credits.is_some()
+        && cinematic
         && let Some(overview) = hero_overview(model)
     {
         summary = summary
@@ -1463,11 +1484,13 @@ pub(super) fn action_width(
     if action.narrow {
         return menu_width(plan);
     }
-    let desired = if label_length <= 10 {
-        132.0 * plan.scale
-    } else {
-        plan.action_cluster.button_width
-    };
+    // A ten-character label plus its leading icon can wrap even at 1×.
+    let desired =
+        if label_length <= 10 && (action.icon.is_none() || label_length < 10) {
+            132.0 * plan.scale
+        } else {
+            plan.action_cluster.button_width
+        };
     desired.min(plan.action_cluster.button_width)
 }
 
@@ -1485,13 +1508,17 @@ fn view_page_actions(
             view_action_cluster(actions, plan, sizes)
         }
     };
-    let Some(context) = &model.action_context else {
+    let (label, status) = if let Some(context) = &model.action_context {
+        (context.label.as_ref(), context.status.as_ref())
+    } else if let Some(title) = model.action_heading.as_ref() {
+        (Some(title), None)
+    } else {
         return render(&model.actions);
     };
     let mut words = Column::new().spacing(sizes.spacing.xs).width(Length::Fill);
     for (copy, role) in [
-        (&context.label, DetailTextRole::ActionLabel),
-        (&context.status, DetailTextRole::ActionSubtitle),
+        (label, DetailTextRole::ActionLabel),
+        (status, DetailTextRole::ActionSubtitle),
     ] {
         if let Some(copy) = copy {
             let mut style = role_style_for_measure(plan, role, width);
@@ -1508,7 +1535,7 @@ fn view_page_actions(
     }
     // The actions stay the second child, with or without words above them, so
     // the keyboard stays on them.
-    if context.label.is_some() || context.status.is_some() {
+    if label.is_some() || status.is_some() {
         words = words.padding(iced::Padding::ZERO.bottom(sizes.spacing.md));
     }
     column![words, render(&model.actions)]
@@ -3630,11 +3657,20 @@ fn view_artwork(
             placeholder,
             ..
         } => {
-            // The place is the same with and without its picture, which keeps
-            // its own shape in it.
+            // An episode may inherit its parent's portrait. Fill the
+            // still frame, just as a native series does, while retaining
+            // the entire printed cover on albums and posters.
             let corner =
                 picture::corner(Size::new(layout.width, layout.height));
             match handle {
+                Some(handle) if layout.width > 1.25 * layout.height => {
+                    iced::widget::image(handle.clone())
+                        .content_fit(iced::ContentFit::Cover)
+                        .width(width)
+                        .height(height)
+                        .border_radius(corner)
+                        .into()
+                }
                 Some(handle) => container(
                     iced::widget::image(handle.clone())
                         .content_fit(iced::ContentFit::Contain)

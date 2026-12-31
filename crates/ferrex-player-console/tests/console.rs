@@ -1294,3 +1294,168 @@ fn a_setting_waits_until_it_is_applied() {
     assert!(!desk.has_drafts());
     assert_eq!(stage.find(desk.view(&kit), "Apply").unwrap().y, top);
 }
+
+/// Walk the same path as a server operator. Comparing an edition sends no
+/// change until the reviewed revision and the exact release are confirmed.
+#[test]
+fn review_music_album_editions_in_the_desktop_console() {
+    use ferrex_console::{
+        review::{
+            Group, ReleaseCount,
+            music::{self, Album, Candidate, Track},
+        },
+        sample::review,
+    };
+    let mut stage = Stage::new(1440., 900.);
+    let mut desk = desk();
+    go(&mut desk, Do::Open(Page::Review));
+    let ask = act(&mut desk, Do::ReviewGroup(Group::Unmatched))
+        .into_iter()
+        .find_map(|effect| match effect {
+            desk::Effect::Ask(request) => Some(request.ask),
+            _ => None,
+        })
+        .unwrap();
+    let library = Uuid::from_u128(5501);
+    let album = Uuid::from_u128(5502);
+    let selected = Uuid::from_u128(5503);
+    let row = ReleaseCount {
+        library,
+        name: "Records".into(),
+        pending: 0,
+        repairs: 0,
+        moves: 0,
+        music: 2,
+        music_decided: 0,
+    };
+    let mut known = review();
+    known.releases = vec![row.clone()];
+    act(&mut desk, Do::Answered(ask, ok(&known)));
+    let open = desk.review_row(&row);
+    let read = act(&mut desk, open)
+        .into_iter()
+        .find_map(|e| match e {
+            desk::Effect::Ask(r) if r.path == music::PATH => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    assert!(desk.console.access.allows(read.method, &read.path));
+    let query: music::Request =
+        serde_json::from_str(read.body.as_deref().unwrap()).unwrap();
+    assert!(
+        query.library == library && !query.decided && query.decision.is_none()
+    );
+    let songs = [
+        "Airwaves",
+        "Low Tide",
+        "The Crossing",
+        "East of the Wharf",
+        "Still Water",
+    ];
+    let tracks = songs
+        .iter()
+        .enumerate()
+        .map(|(i, t)| Track {
+            disc: 1,
+            position: i as u32 + 1,
+            title: (*t).into(),
+            artist: "The Lamps".into(),
+            duration_ms: Some(180_000 + i as u64 * 17_000),
+        })
+        .collect::<Vec<_>>();
+    let edition = |id, media: &str| Candidate {
+        id,
+        artist: "The Lamps".into(),
+        title: "Harbour".into(),
+        edition: media.into(),
+        tracks: tracks.clone(),
+        selectable: true,
+        differences: vec![
+            "The local tags do not specify a country or format.".into(),
+        ],
+    };
+    let mut copies = tracks.clone();
+    copies[2].duration_ms = Some(213_000);
+    let one = Album {
+        album,
+        revision: 9,
+        artist: "The Lamps".into(),
+        title: "Harbour".into(),
+        edition: "1998".into(),
+        tracks: copies,
+        reason: "Two editions have the same track order.".into(),
+        chosen: None,
+        skipped: false,
+        candidates: vec![
+            edition(selected, "1998 · United Kingdom · CD · BRK 013"),
+            edition(Uuid::from_u128(5504), "1998 · Canada · CD · BRK 017"),
+        ],
+    };
+    let mut two = one.clone();
+    two.album = Uuid::from_u128(5505);
+    two.title = "After the Rain".into();
+    two.artist = "Sylvia Stone".into();
+    two.candidates.clear();
+    two.reason = "No edition found".into();
+    let rows = music::Page {
+        items: vec![one, two],
+        next: None,
+    };
+    act(&mut desk, Do::Answered(read.ask, ok(&rows)));
+    let picture = |stage: &mut Stage,
+                   desk: &Window,
+                   name: &str,
+                   width: u32,
+                   height: u32,
+                   scale: f32| {
+        let kit = Kit::new(scale);
+        stage.reset(Size::new(width as f32, height as f32));
+        if let Some(folder) = std::env::var_os("FERREX_CONSOLE_PICTURES") {
+            for _ in 0..5 {
+                stage.draw(desk.view(&kit));
+            }
+            let bytes = stage.draw(desk.view(&kit));
+            let picture =
+                image::RgbaImage::from_raw(width, height, bytes).unwrap();
+            let path = PathBuf::from(folder).join(format!("{name}.png"));
+            picture.save(path).unwrap();
+        }
+        assert!(stage.find(desk.view(&kit), "Album matches").is_some());
+    };
+    picture(&mut stage, &desk, "album-review-small", 1000, 700, LARGE);
+    picture(&mut stage, &desk, "album-review", 1440, 900, USUAL);
+    assert!(
+        asked(&press(&mut stage, &mut desk, "Use this edition")).is_empty()
+    );
+    assert!(desk.console.review.albums.confirmation().is_some());
+    picture(&mut stage, &desk, "album-confirm-small", 1000, 700, LARGE);
+    let kit = Kit::new(LARGE);
+    for label in ["Confirm", "Cancel"] {
+        let button = stage.find(desk.view(&kit), label).unwrap();
+        assert!(
+            button.y >= 147.0 && button.y + button.height < 648.0,
+            "{label} {button:?}"
+        );
+    }
+    stage.reset(Size::new(1440.0, 900.0));
+    assert!(asked(&press(&mut stage, &mut desk, "Cancel")).is_empty());
+    assert!(desk.console.review.albums.confirmation().is_none());
+    assert!(
+        asked(&press(&mut stage, &mut desk, "Use this edition")).is_empty()
+    );
+    let effects = press(&mut stage, &mut desk, "Confirm");
+    assert_eq!(asked(&effects), [format!("POST {}", music::PATH)]);
+    let request = effects
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::Desk(desk::Effect::Ask(r)) => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    let query: music::Request =
+        serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+    let choice = query.decision.unwrap();
+    assert_eq!(choice.album, album);
+    assert_eq!(choice.revision, 9);
+    assert_eq!(choice.action, music::Action::Choose(selected));
+}

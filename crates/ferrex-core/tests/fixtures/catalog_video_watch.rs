@@ -339,3 +339,77 @@ async fn anime_batch_marks_deduplicate_cuts_and_refresh_next_and_spoilers(
         0
     );
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn manual_completions_retire_resume_suggestions_but_new_rewatches_return(
+    pool: PgPool,
+) {
+    let repo = PostgresCatalogRepository::new(pool.clone());
+    let lib = library(&pool, LibraryFamily::MixedVideo).await;
+    let viewer = account(&pool, "reader").await;
+    let film = item(&pool, lib, ItemKind::Movie, "Daybreak").await;
+    playable(&pool, film).await;
+    sqlx::query("INSERT INTO catalog_viewers(account_id,library_id,item_id,position_ms,last_play)
+            VALUES ($1,$2,$3,1234,now()-interval '1 minute')")
+        .bind(viewer.account_id()).bind(lib.0).bind(film.item.0).execute(&pool).await.unwrap();
+    let query = GridRequest {
+        library: lib,
+        query: CatalogGridQuery {
+            view: "films".into(),
+            sort: "title".into(),
+            activity: Some("resume".into()),
+            limit: PAGE_LIMIT,
+            ..Default::default()
+        },
+    };
+    let cursor = PageRequest {
+        library: lib,
+        filter: Some(CatalogFilter {
+            view: "resume".into(),
+            query: String::new(),
+        }),
+        limit: 1,
+        cursor: None,
+    };
+    let mut old = None;
+    for (step, should_resume) in
+        [true, false, true, false, true].into_iter().enumerate()
+    {
+        if step == 4 {
+            sqlx::query("UPDATE catalog_viewers SET last_play=clock_timestamp()+interval '1 second',position_ms=2000
+                WHERE account_id=$1 AND library_id=$2 AND item_id=$3")
+                .bind(viewer.account_id()).bind(lib.0).bind(film.item.0).execute(&pool).await.unwrap();
+        } else if step > 0 {
+            mark(&repo, &viewer, film, step % 2 == 1, (1, 1)).await;
+        }
+        let grid = repo.grid(&viewer, &query).await.unwrap();
+        if step > 0 && step < 4 {
+            assert_ne!(grid.grid.viewer_revision, old);
+        }
+        old = grid.grid.viewer_revision;
+        assert_eq!(
+            grid.grid.total,
+            u32::from(should_resume),
+            "grid step {step}"
+        );
+        let matches = repo.page(&viewer, &cursor).await.unwrap();
+        assert_eq!(
+            !matches.entries.is_empty(),
+            should_resume,
+            "cursor step {step}"
+        );
+        let home = repo
+            .discover(&viewer, &discovery(&viewer, lib))
+            .await
+            .unwrap();
+        assert_eq!(
+            home.iter()
+                .any(|r| r.entry.target == film && r.section == "watching"),
+            should_resume,
+            "Home step {step}"
+        );
+        let card = facts(&repo, &viewer, film).await;
+        assert_eq!(card.position_ms, Some(if step == 4 { 2000 } else { 1234 }));
+        assert_eq!(card.finished, matches!(step, 1 | 3 | 4));
+    }
+}

@@ -28,6 +28,27 @@ impl PostgresCatalogRepository {
         let libraries: Vec<_> =
             episodes.iter().map(|s| s.target.library.0).collect();
         let items: Vec<_> = episodes.iter().map(|s| s.target.item.0).collect();
+        let labels =
+            Self::episode_masks_on(tx, account, &libraries, &items).await?;
+        for ep in episodes {
+            if let Some(title) =
+                labels.get(&(ep.target.library.0, ep.target.item.0))
+            {
+                ep.title.clone_from(title);
+                ep.cover_revision = None;
+            }
+        }
+        Ok(labels.into_keys().collect())
+    }
+
+    /// All places that can expose the next episode, including series
+    /// headings, respect the same alternate-cut and shared completion rules.
+    pub(super) async fn episode_masks_on(
+        tx: &mut PgConnection,
+        account: Uuid,
+        libraries: &[Uuid],
+        items: &[Uuid],
+    ) -> Result<std::collections::HashMap<(Uuid, Uuid), String>> {
         let hidden=sqlx::query!(
             r#"WITH requested AS (
                  SELECT DISTINCT * FROM unnest($2::uuid[], $3::uuid[]) AS k(lib,item)
@@ -62,7 +83,7 @@ impl PostgresCatalogRepository {
                        SELECT peer.item_id FROM ferrex.catalog_media_notes peer
                         WHERE peer.library_id=r.lib
                           AND peer.notes#>>'{anime,episode_key}'=n.notes#>>'{anime,episode_key}'))
-                ))"#,account,&libraries,&items
+                ))"#,account,libraries,items
         ).fetch_all(tx).await?;
         if hidden.is_empty() {
             return Ok(Default::default());
@@ -91,15 +112,7 @@ impl PostgresCatalogRepository {
                 let series = r.series.chars().take(100).collect::<String>();
                 ((r.lib, r.item), format!("{series} · {label}"))
             })
-            .collect::<std::collections::HashMap<_, _>>();
-        for ep in episodes {
-            if let Some(title) =
-                labels.get(&(ep.target.library.0, ep.target.item.0))
-            {
-                ep.title.clone_from(title);
-                ep.cover_revision = None;
-            }
-        }
-        Ok(labels.into_keys().collect())
+            .collect();
+        Ok(labels)
     }
 }

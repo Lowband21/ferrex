@@ -15,6 +15,9 @@ use ferrex_core::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[path = "catalog_contract/desktop.rs"]
+mod desktop;
+
 async fn account(pool: &PgPool, name: &str) -> AuthorizedCorpus {
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,$2)")
@@ -1274,6 +1277,7 @@ fn discovery(
     library: LibraryId,
 ) -> CatalogDiscoveryRequest {
     CatalogDiscoveryRequest {
+        recording_shelves: false,
         expected: Scope {
             server_id: corpus.server_id(),
             account_id: corpus.account_id(),
@@ -2166,6 +2170,11 @@ async fn anime_spoiler_choice_follows_unwatched_episodes_across_orders(
     };
     let page = repo.children(&viewer, &children).await.unwrap();
     assert_eq!(page.titles.len(), 2);
+    assert_eq!(page.cards.len(), 2);
+    assert!(
+        page.cards.iter().all(|card| card.synopsis.is_none()
+            && card.episode.as_deref() == Some("01"))
+    );
     for title in page.titles {
         assert_eq!(title.title, "Harbor · S02 E01");
     }

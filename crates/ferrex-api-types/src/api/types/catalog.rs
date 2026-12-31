@@ -49,6 +49,10 @@ mod playlists;
 pub use playlists::*;
 mod offline;
 pub use offline::*;
+mod covers;
+pub use covers::*;
+mod overview;
+pub use overview::*;
 mod notes;
 pub use notes::*;
 
@@ -298,6 +302,10 @@ pub struct Change {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changes {
     pub library: LibraryId,
+    /// An unchanged catalog can still have new personal activity.
+    /// Omitted by older servers and when the library itself changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_revision: Option<i64>,
     pub head: i64,
     pub through: i64,
     pub reset: bool,
@@ -347,6 +355,9 @@ pub struct Children {
     /// rehearsals returned placements alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub titles: Vec<Summary>,
+    /// Compact metadata for the same occurrences, including repeats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<CatalogCard>,
     pub next: Option<OrderCursor>,
 }
 
@@ -494,6 +505,8 @@ pub struct ThemeSong {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Detail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overview: Option<CatalogOverview>,
     pub summary: Summary,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub themes: Vec<ThemeSong>,
@@ -578,6 +591,15 @@ pub struct LibraryControls {
     /// May preview and set personal watched status in mixed video libraries.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub video_watch: bool,
+    /// Library managers with a full login may preview and pin Music group artwork.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edit_music_covers: bool,
+    /// Grid filters include the presence or absence of a published cover.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub artwork_filter: bool,
+    /// This server can include loose songs and music videos on Home.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recording_shelves: bool,
     /// Existing visible Films and Series using anime release evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anime_profiles: Vec<LibraryId>,

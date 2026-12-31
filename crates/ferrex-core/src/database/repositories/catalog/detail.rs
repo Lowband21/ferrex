@@ -302,8 +302,25 @@ impl PostgresCatalogRepository {
             } else {
                 None
             };
+        let overview = if matches!(row.family.as_str(), "music" | "mixed_video")
+        {
+            let preference = media.as_ref().and_then(|notes| {
+                notes.viewer.as_ref()?.watch_order.as_deref()
+            });
+            Self::overview_on(
+                &mut tx,
+                corpus.account_id(),
+                &summary,
+                &orderings,
+                preference,
+            )
+            .await?
+        } else {
+            None
+        };
         tx.commit().await?;
         Ok(Detail {
+            overview,
             collection_video,
             summary,
             themes,

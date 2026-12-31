@@ -36,6 +36,7 @@ pub mod v1 {
     pub mod catalog {
         pub const LIBRARIES: &str = v1_path!("/catalog/libraries");
         pub const MANAGE: &str = v1_path!("/catalog/manage");
+        pub const MUSIC_COVERS: &str = v1_path!("/catalog/music-covers");
         pub const DISCOVERY: &str = v1_path!("/catalog/discovery");
         pub const PLAY_QUEUE: &str = v1_path!("/catalog/play-queue");
         pub const PLAYLISTS: &str = v1_path!("/catalog/playlists");

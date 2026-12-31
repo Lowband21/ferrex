@@ -4,14 +4,14 @@ use ferrex_client_core::{
     ResponseError,
     catalog::{
         CatalogCall, CatalogChanges, CatalogChoice, CatalogControls,
-        CatalogCue, CatalogData, CatalogDetail, CatalogDownload, CatalogFolder,
-        CatalogImage, CatalogInvalidation, CatalogLineup, CatalogListAction,
-        CatalogListEntry, CatalogLocation, CatalogLyricSelection,
-        CatalogManaged, CatalogNotes, CatalogOfflineEvent, CatalogOptions,
-        CatalogPart, CatalogPlacement, CatalogPlan, CatalogPlayback,
-        CatalogPlaylist, CatalogPlaylistAccess, CatalogPlaylists,
-        CatalogReceipt, CatalogRecipient, CatalogRelated, CatalogRepeat,
-        CatalogResource, CatalogRule, CatalogSession, CatalogShelf,
+        CatalogCue, CatalogData, CatalogDetail as NativeCatalogDetail,
+        CatalogDownload, CatalogFolder, CatalogImage, CatalogInvalidation,
+        CatalogLineup, CatalogListAction, CatalogListEntry, CatalogLocation,
+        CatalogLyricSelection, CatalogManaged, CatalogNotes,
+        CatalogOfflineEvent, CatalogOptions, CatalogPart, CatalogPlacement,
+        CatalogPlan, CatalogPlayback, CatalogPlaylist, CatalogPlaylistAccess,
+        CatalogPlaylists, CatalogReceipt, CatalogRecipient, CatalogRelated,
+        CatalogRepeat, CatalogResource, CatalogRule, CatalogSession,
         CatalogSlot, CatalogSource, CatalogSync, CatalogTarget, CatalogTheme,
         CatalogTimeline, CatalogTitle, CatalogVideoSelection, CatalogWindow,
         Credit, CueTrack, LyricLine, LyricTrack, LyricWord, Lyrics, Marker,
@@ -323,7 +323,8 @@ pub struct CatalogTitle {
     pub gap_from: Option<String>,
 }
 
-#[uniffi::remote(Record)]
+// Preserve the existing portable record while the desktop reads richer metadata.
+#[derive(Debug, uniffi::Record)]
 pub struct CatalogShelf {
     pub key: String,
     pub label: String,
@@ -512,7 +513,9 @@ pub struct CatalogTheme {
     pub song: CatalogTitle,
 }
 
-#[uniffi::remote(Record)]
+// Keep the portable record stable. The optional overview is a UI hint
+// and never determines permission to open a playback or download request.
+#[derive(Debug, uniffi::Record)]
 pub struct CatalogDetail {
     pub themes: Vec<CatalogTheme>,
     pub collection_video: Option<String>,
@@ -526,6 +529,44 @@ pub struct CatalogDetail {
     pub uploaded: Option<UploadInfo>,
     pub published_on: Option<String>,
     pub album: Option<String>,
+}
+
+impl From<NativeCatalogDetail> for CatalogDetail {
+    fn from(detail: NativeCatalogDetail) -> Self {
+        Self {
+            themes: detail.themes,
+            collection_video: detail.collection_video,
+            media: detail.media,
+            summary: detail.summary,
+            orderings: detail.orderings,
+            choices: detail.choices,
+            credits: detail.credits,
+            more_credits: detail.more_credits,
+            artwork: detail.artwork,
+            uploaded: detail.uploaded,
+            published_on: detail.published_on,
+            album: detail.album,
+        }
+    }
+}
+impl From<CatalogDetail> for NativeCatalogDetail {
+    fn from(detail: CatalogDetail) -> Self {
+        Self {
+            overview: None,
+            themes: detail.themes,
+            collection_video: detail.collection_video,
+            media: detail.media,
+            summary: detail.summary,
+            orderings: detail.orderings,
+            choices: detail.choices,
+            credits: detail.credits,
+            more_credits: detail.more_credits,
+            artwork: detail.artwork,
+            uploaded: detail.uploaded,
+            published_on: detail.published_on,
+            album: detail.album,
+        }
+    }
 }
 
 #[uniffi::remote(Record)]
@@ -708,7 +749,16 @@ impl CatalogRequestHandle {
             CatalogData::Directory(session) => CatalogValue::Directory {
                 session: Arc::new(CatalogSessionHandle(session)),
             },
-            CatalogData::Shelves(rows) => CatalogValue::Shelves { rows },
+            CatalogData::Shelves(rows) => CatalogValue::Shelves {
+                rows: rows
+                    .into_iter()
+                    .map(|row| CatalogShelf {
+                        key: row.key,
+                        label: row.label,
+                        titles: row.titles,
+                    })
+                    .collect(),
+            },
             CatalogData::Playlists(page) => CatalogValue::Playlists { page },
             CatalogData::DeviceQueue => CatalogValue::DeviceQueue,
             CatalogData::Queue {
@@ -732,7 +782,9 @@ impl CatalogRequestHandle {
                     page: children.page.map(Into::into),
                 },
             },
-            CatalogData::Detail(detail) => CatalogValue::Detail { detail },
+            CatalogData::Detail(detail) => CatalogValue::Detail {
+                detail: detail.into(),
+            },
             CatalogData::Opened(plan) => CatalogValue::Opened {
                 plan: Arc::new(CatalogPlanHandle(plan)),
             },
@@ -772,7 +824,7 @@ impl CatalogSessionHandle {
         now_ms: i64,
     ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
         self.0
-            .download(&current, &plan.0, &detail, &installation, now_ms)
+            .download(&current, &plan.0, &detail.into(), &installation, now_ms)
             .map(handle)
     }
     pub fn synchronize(
@@ -793,7 +845,7 @@ impl CatalogSessionHandle {
         &self,
         detail: CatalogDetail,
     ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
-        self.0.for_download(&detail).map(handle)
+        self.0.for_download(&detail.into()).map(handle)
     }
     pub fn play_in_group(
         &self,
@@ -804,7 +856,13 @@ impl CatalogSessionHandle {
         file: String,
     ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
         self.0
-            .play_in_group(&detail, &station, &occurrence, &rendition, &file)
+            .play_in_group(
+                &detail.into(),
+                &station,
+                &occurrence,
+                &rendition,
+                &file,
+            )
             .map(handle)
     }
     pub fn play(
@@ -812,7 +870,9 @@ impl CatalogSessionHandle {
         detail: CatalogDetail,
         rendition: Option<String>,
     ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
-        self.0.play(&detail, rendition.as_deref()).map(handle)
+        self.0
+            .play(&detail.into(), rendition.as_deref())
+            .map(handle)
     }
     pub fn cover(
         &self,
@@ -1236,7 +1296,7 @@ impl CatalogLineupHandle {
     ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
         session
             .0
-            .play(&detail, None)?
+            .play(&detail.into(), None)?
             .for_playlist(self.guard().publication())
             .map(handle)
     }

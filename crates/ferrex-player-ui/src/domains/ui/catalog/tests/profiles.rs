@@ -84,10 +84,22 @@ async fn pin(state: &mut State, name: &str) -> CatalogTarget {
         first(state, "film.movie").await;
     } else {
         first(state, "tv.series").await;
-        click(state, "Browse seasons").await;
-        first(state, "tv.season").await;
-        click(state, "Browse episodes").await;
-        first(state, "tv.episode").await;
+        // The profile shares the inline season selector. Follow the actual
+        // returned episode target through the same action as its rail.
+        let s = surface(state);
+        assert!(view::detail::shows(state, s));
+        let episode = s.inline.track(0).expect("first visible episode");
+        let click = Message::Click(
+            s.token(),
+            Action::Inline(view::detail::Input::Open(
+                episode.target.item.clone(),
+            )),
+        );
+        send(state, click).await;
+        assert_eq!(
+            surface(state).detail.as_ref().unwrap().summary.kind,
+            "tv.episode"
+        );
     }
     let target = surface(state)
         .detail

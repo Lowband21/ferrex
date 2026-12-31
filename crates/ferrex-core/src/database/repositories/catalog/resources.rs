@@ -187,15 +187,31 @@ impl PostgresCatalogRepository {
     ) -> Result<Vec<u8>> {
         let target = request.target;
         let mut tx = self.authorized(corpus, target.library).await?;
-        let jpeg=sqlx::query_scalar!(
-            r#"SELECT coalesce(a.jpeg,p.jpeg) AS "jpeg!" FROM ferrex.catalog_artwork a
+        let row=sqlx::query!(
+            r#"SELECT coalesce(a.jpeg,p.jpeg) AS "jpeg!",i.kind='tv.episode' AS "episode!"
+                 FROM ferrex.catalog_artwork a
+               JOIN ferrex.catalog_items i ON i.library_id=a.library_id AND i.id=a.item_id
                JOIN ferrex.libraries l ON l.id=a.library_id AND l.enabled
                LEFT JOIN ferrex.catalog_pictures p ON p.library_id=a.library_id AND p.fingerprint=a.picture
               WHERE a.library_id=$1 AND a.item_id=$2 AND a.slot=$3 AND a.revision=$4"#,
             target.library.0,target.item.0,request.slot.code(),request.revision
         ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
+        // A request from an older page can reach the server after the
+        // viewer has turned on spoiler protection or reset an episode.
+        if row.episode
+            && !Self::episode_masks_on(
+                &mut tx,
+                corpus.account_id(),
+                &[target.library.0],
+                &[target.item.0],
+            )
+            .await?
+            .is_empty()
+        {
+            return Err(missing());
+        }
         tx.commit().await?;
-        Ok(jpeg)
+        Ok(row.jpeg)
     }
 }
 

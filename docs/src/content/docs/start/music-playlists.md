@@ -5,6 +5,12 @@ description: Start a group, join at the current track or listen on your own.
 
 Open **Playlists** inside a Music library. Create a list, save your queue, or save a smart playlist from a filtered view. Add the same track twice to hear it twice. Ferrex keeps each entry in its own place.
 
+To add a whole album on desktop, open it and choose **More → Add album to playlist…**. Check the track count and order, then select **Add** beside an editable playlist or choose **New playlist**. Ferrex keeps repeated tracks and leaves the playing queue alone. If a track is unavailable or the selection exceeds 2,048 entries, add a smaller selection. For a single song use **More → Add to playlist…**.
+
+From an artist page choose **More → Add songs to playlist…**. To include music videos, open the **Music videos** tab on an artist or **Videos** on an album. **Play videos**, **Add to queue** and **Add videos to playlist…** use that tab’s recordings.
+
+On desktop, open a manual playlist you own. Choose **Move to…** beside an entry, then **Place before** beside the destination or **Move to end**. You can change pages while choosing. This moves only that copy of a repeated track. **Cancel** leaves the order unchanged. The same controls work for episodes and films in Anime playlists.
+
 Use a current player for shared or Independent playlists. Older players can still open imported lists and ordinary private playlists. The server hides Independent queues from clients that would resume them with history turned on. A queue that was already open on an older device retains the settings it started with.
 
 ## Decide who can listen
@@ -76,4 +82,4 @@ Keys can read the name and current playable audio tracks. If a list contains son
 
 Turn the option off or change the audience to Shared or Private to stop new reads. Switching back to Public leaves it off. Already cached names, songs and room queues may remain outside Ferrex.
 
-See also [sharing a channel](/start/channels/#watch-together) and [Music library settings](/operator/music-and-anime/#music).
+See also [browsing Music on desktop](/start/music-and-anime/), [sharing a channel](/start/channels/#watch-together) and [Music library settings](/operator/music-and-anime/#music).

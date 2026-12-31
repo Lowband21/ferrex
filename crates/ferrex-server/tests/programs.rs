@@ -868,6 +868,7 @@ async fn a_new_library_can_be_the_one_for_a_folder_without_a_name(
         watches: false,
         anime: None,
         lookup: None,
+        music_lookup: None,
         regular: false,
         every_minutes: 60,
         seen: None,

@@ -64,7 +64,7 @@ fn empty_catalogue(state: &State) -> Element<'static, UiMessage> {
     {
         let page = Some(Page::Libraries);
         let open = SettingsUiMessage::OpenConsole(page).into();
-        let words = "Tell Ferrex where your films and series are.";
+        let words = "Choose the folders that contain your media.";
         empty(kit, Icon::Library, "There is no library yet", words)
             .action(
                 action(kit, "Add a library")

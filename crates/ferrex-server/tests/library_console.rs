@@ -53,6 +53,7 @@ fn wanted(name: &str, folders: &[&Path]) -> Wanted {
         watches: false,
         anime: None,
         lookup: None,
+        music_lookup: None,
         regular: false,
         every_minutes: 60,
         seen: None,
@@ -602,10 +603,28 @@ async fn music_and_anime_follow_independent_operator_choices(
         .await;
     refused.assert_status(StatusCode::NOT_FOUND);
 
+    assert!(libraries.music_lookup);
+    assert!(!libraries.from_sources);
+    assert_eq!(record.music_lookup, Some(false));
+    let url = LIBRARY.replace("{id}", &record.id.to_string());
+    let mut form = Draft::of(record);
+    form.edit(Edit::MusicBrainz(true));
+    let change = form.wanted().unwrap();
+    let (status, body) = console.send(Method::PUT, &url, json!(change)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let refreshed: Libraries = data(body);
+    let saved = refreshed.library(record.id).unwrap();
+    assert_eq!(saved.music_lookup, Some(true));
+    assert_eq!(
+        console.send(Method::PUT, &url, json!(change)).await.0,
+        StatusCode::CONFLICT
+    );
+    // Editing unrelated fields from an older console leaves the choice intact.
     let mut edit = wanted("Listening", &[&music]);
     edit.kind = Kind::Music;
-    edit.seen = Some(record.seen());
-    let url = LIBRARY.replace("{id}", &record.id.to_string());
+    let mut seen = record.seen();
+    seen.music_lookup = None;
+    edit.seen = Some(seen);
     assert_eq!(
         console.send(Method::PUT, &url, json!(edit)).await.0,
         StatusCode::OK
@@ -614,7 +633,18 @@ async fn music_and_anime_follow_independent_operator_choices(
         console.send(Method::PUT, &url, json!(edit)).await.0,
         StatusCode::CONFLICT
     );
-    drop(console);
+    let reloaded = console.libraries().await;
+    let saved_music = reloaded.library(record.id).unwrap();
+    assert_eq!(saved_music.music_lookup, Some(true));
+    let mut form = Draft::of(saved_music);
+    form.edit(Edit::MusicBrainz(false));
+    let (status, body) = console
+        .send(Method::PUT, &url, json!(form.wanted().unwrap()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let off: Libraries = data(body);
+    assert_eq!(off.library(record.id).unwrap().music_lookup, Some(false));
+    drop(console.into_folder().await?);
     let console = with_presets(&pool, &films, None, true).await?;
     assert_eq!(console.libraries().await.presets, [Kind::Anime]);
     assert!(console.libraries().await.all.is_empty());
@@ -645,6 +675,7 @@ async fn music_and_anime_follow_independent_operator_choices(
     assert!(shelves.anime_lookup);
     let animation = &shelves.all[0];
     assert_eq!(animation.lookup, Some(AnimeLookup::Local));
+    assert_eq!(animation.music_lookup, None);
     let endpoint = LIBRARY.replace("{id}", &animation.id.to_string());
     let mut edit = Draft::of(animation);
     edit.edit(Edit::Tmdb(true));
@@ -679,7 +710,7 @@ async fn music_and_anime_follow_independent_operator_choices(
             .lookup,
         Some(AnimeLookup::AutomaticArtwork)
     );
-    drop(console);
+    drop(console.into_folder().await?);
 
     let both = with_presets(&pool, &films, Some(&music), true).await?;
     let libraries = both.libraries().await;
@@ -689,7 +720,7 @@ async fn music_and_anime_follow_independent_operator_choices(
     assert_eq!(status, StatusCode::OK);
     assert!(music.is_dir());
     assert_eq!(both.libraries().await.all.len(), 1);
-    Ok(())
+    console::finish_server(both, pool).await
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -1760,7 +1791,9 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
            ON i.library_id=h.library_id AND i.id=h.item_id
           WHERE h.account_id=$1 AND i.title IN ('Quiet','Quiet video')"
     ).bind(account).fetch_one(&pool).await?;
-    assert_eq!(sessions, 1);
+    // Only the regular trial deliberately opens the same song again
+    // from Resume album. Presentation switches alone retain one session.
+    assert_eq!(sessions, if spectrum { 1 } else { 2 });
     let states=sqlx::query_as::<_,(String,bool,i64,i64)>(
         "SELECT i.title,v.finished,v.plays,v.position_ms FROM ferrex.catalog_viewers v
            JOIN ferrex.catalog_items i ON i.library_id=v.library_id AND i.id=v.item_id

@@ -7,6 +7,9 @@ use uuid::Uuid;
 pub struct Request {
     pub library: Uuid,
     pub after: Option<Uuid>,
+    /// Literal album title or artist substring in the library's saved comparisons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
     pub decided: bool,
     pub decision: Option<Decision>,
 }

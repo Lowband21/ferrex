@@ -11,11 +11,13 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use super::collections::channel_source::corpus_on;
 
 mod browse;
+mod cards;
 mod detail;
 mod discovery;
 mod grid;
 #[cfg(feature = "scan-runtime")]
 mod inventory;
+mod overview;
 mod video_membership;
 mod video_selection;
 mod video_watch;
@@ -32,6 +34,7 @@ mod administration;
 #[cfg(feature = "scan-runtime")]
 pub use administration::{CatalogSchedule, CompletedWalk, LibrarySetup};
 mod activity;
+mod covers;
 mod exchange;
 mod labels;
 pub mod listens;

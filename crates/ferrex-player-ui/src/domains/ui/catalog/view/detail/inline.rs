@@ -26,6 +26,7 @@ pub struct Topic {
 pub enum Input {
     Order(&'static str),
     Season(String),
+    SeasonDetails(String),
     More,
     MoreOfTopic,
     /// Every name of one group.
@@ -40,7 +41,10 @@ pub enum Input {
 impl Input {
     /// It only reads, and leaves the page where it is.
     pub(in super::super::super) fn stays(&self) -> bool {
-        !matches!(self, Self::Open(_) | Self::Play(..))
+        !matches!(
+            self,
+            Self::Open(_) | Self::SeasonDetails(_) | Self::Play(..)
+        )
     }
 }
 
@@ -68,11 +72,23 @@ pub(super) enum Reading {
 pub(super) struct Window {
     pub(super) ticket: u64,
     pub(super) titles: Vec<CatalogTitle>,
+    // Ordinal, not an item ID. Two editions of the same recording can
+    // legitimately occupy different positions in an order.
+    pub(super) cards: Vec<CatalogCard>,
+    // Revalidate visible children on the way back without temporarily
+    // shrinking a long track list to its first page.
+    replacement: Option<Replacement>,
     /// The order of what is shown, which may not be the one that was asked for.
     pub(super) scheme: &'static str,
     wanted: &'static str,
     pub(super) next: Option<CatalogCall>,
     pub(super) reading: Reading,
+}
+
+#[derive(Clone, Default)]
+struct Replacement {
+    titles: Vec<CatalogTitle>,
+    cards: Vec<CatalogCard>,
 }
 
 impl Window {
@@ -95,6 +111,8 @@ struct Key {
     target: CatalogTarget,
     revision: i64,
     orderings: Vec<String>,
+    neighbors: Option<CatalogSiblingWindow>,
+    preferred: Option<String>,
     hides_titles: bool,
 }
 
@@ -104,6 +122,11 @@ impl Key {
             target: detail.summary.target.clone(),
             revision: detail.summary.revision,
             orderings: detail.orderings.clone(),
+            neighbors: detail.overview.as_ref().and_then(|o| o.siblings),
+            preferred: detail
+                .media
+                .as_ref()
+                .and_then(|m| m.viewer.as_ref()?.watch_order.clone()),
             hides_titles: detail
                 .media
                 .as_ref()
@@ -118,8 +141,10 @@ pub(in super::super::super) struct Inline {
     /// Never goes back, so that an old answer cannot meet a new window.
     serial: u64,
     of: Option<Key>,
+    pub(in super::super::super) revalidate: bool,
     /// The title that was pressed, until its page is here.
     pub(super) opening: Option<CatalogTitle>,
+    pub(super) opening_frame: Option<CatalogImage>,
     pub(super) order: &'static str,
     pub(super) seasons: Window,
     pub(super) season: Option<String>,
@@ -140,9 +165,92 @@ struct Kept {
     season: Option<String>,
     rows: Window,
     offset: f32,
+    playback: Option<Box<PlaybackOrder>>,
+}
+
+/// Only the personal order and the position of its next read travel with a
+/// page. Back never restores a player, prepared file or in-flight request.
+struct PlaybackOrder {
+    lineup: CatalogLineup,
+    following: Option<following::Following>,
+}
+
+/// Refreshing the list can move a title. A title link has no occurrence
+/// number, so a repeated target is only safe at the exact row pressed.
+fn row_place(rows: &Window, item: &str, at: Option<usize>) -> Option<usize> {
+    if let Some(at) = at
+        && rows.titles.get(at).is_some_and(|t| t.target.item == item)
+    {
+        return Some(at);
+    }
+    let mut matches = rows
+        .titles
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.target.item == item);
+    let (place, _) = matches.next()?;
+    matches.next().is_none().then_some(place)
+}
+
+impl PlaybackOrder {
+    fn from_row(
+        rows: &Window,
+        title: &CatalogTitle,
+        at: Option<usize>,
+    ) -> Option<Self> {
+        if !rows::plays_here(title) {
+            return None;
+        }
+        let place = row_place(rows, &title.target.item, at)?;
+        if rows.titles[place].target != title.target {
+            return None;
+        }
+        let mut lineup = CatalogLineup::default();
+        if !lineup.insert(rows.titles.clone(), false) {
+            return None;
+        }
+        lineup.choose(place as u64 + 1)?;
+        let following = rows
+            .next
+            .clone()
+            .map(|call| following::Following::cursor(call, rows.titles.len()));
+        Some(Self { lineup, following })
+    }
+
+    fn restore(self, s: &mut Surface) {
+        s.sequence.lineup = self.lineup;
+        s.sequence.following = self.following;
+    }
 }
 
 impl Inline {
+    fn neighbors(&self) -> Option<CatalogSiblingWindow> {
+        self.of.as_ref().and_then(|key| key.neighbors)
+    }
+
+    pub(in super::super::super) fn displayed_order(&self) -> &'static str {
+        self.order
+    }
+
+    pub(in super::super::super) fn restore_offset(
+        &self,
+    ) -> Task<DomainMessage> {
+        scroll(self.offset)
+    }
+
+    pub(in super::super::super) fn track(
+        &self,
+        at: usize,
+    ) -> Option<&CatalogTitle> {
+        self.rows.titles.get(at)
+    }
+
+    pub(in super::super::super) fn previous_title(&self) -> Option<&str> {
+        self.kept
+            .last()
+            .map(|page| page.detail.summary.title.as_str())
+    }
+
     /// A new page begins. The way back stays.
     pub(in super::super::super) fn clear(&mut self) {
         *self = Self {
@@ -160,12 +268,19 @@ impl Inline {
     /// cover that is already on top of it.
     pub(in super::super::super) fn titles(
         &self,
-    ) -> impl Iterator<Item = &CatalogTitle> {
+    ) -> impl Iterator<Item = (&CatalogTitle, Option<&CatalogCard>)> {
         let rows = (self.rows.scheme != "album").then_some(&self.rows.titles);
         let topic = self.topic.iter().map(|(_, window)| &window.titles);
+        let stills = self.rows.titles.iter().all(|t| t.kind == "tv.episode");
         self.opening
             .iter()
-            .chain(rows.into_iter().chain(topic).flatten())
+            .map(|t| (t, None))
+            .chain(rows.into_iter().flatten().enumerate().map(
+                move |(at, title)| {
+                    (title, self.rows.cards.get(at).filter(|_| stills))
+                },
+            ))
+            .chain(topic.flatten().map(|t| (t, None)))
     }
 
     fn window(&mut self, slot: Slot) -> Option<&mut Window> {
@@ -233,7 +348,11 @@ fn ask(
     };
     window.ticket = serial;
     window.reading = reading;
-    window.next = None;
+    // A press on one of the visible tracks can race a More request. Keep
+    // its checked continuation for playback, independent of this read.
+    if window.replacement.is_none() && reading == Reading::More {
+        window.next = Some(call.clone());
+    }
     let ticket = Ticket(s.id, serial);
     let connection = s.connection.clone();
     Task::perform(
@@ -257,6 +376,7 @@ fn children(
         return Task::none();
     };
     window.wanted = scheme;
+    window.replacement = None;
     match call {
         Some(call) => ask(s, slot, Reading::First, call),
         None => {
@@ -273,6 +393,27 @@ fn read(s: &mut Surface) -> Task<DomainMessage> {
         return Task::none();
     };
     match s.inline.order {
+        "" if s.browser.enabled
+            && s.inline.neighbors().is_some()
+            && !s.browser.play_from_parent =>
+        {
+            let Some(d) = s.detail.as_ref() else {
+                return Task::none();
+            };
+            let Some(call) = s
+                .session()
+                .and_then(|session| session.sibling_window(d).ok())
+            else {
+                return Task::none();
+            };
+            s.inline.rows.wanted = if d.summary.kind == "tv.episode" {
+                "episode"
+            } else {
+                "album"
+            };
+            s.inline.rows.replacement = None;
+            ask(s, Slot::Rows, Reading::First, call)
+        }
         "" => Task::none(),
         "season" => children(s, Slot::Seasons, &parent, "season"),
         order => children(s, Slot::Rows, &parent, order),
@@ -293,11 +434,29 @@ fn read_season(s: &mut Surface) -> Task<DomainMessage> {
 /// The page is here, or it came again.
 pub(in super::super::super) fn opened(s: &mut Surface) -> Task<DomainMessage> {
     s.inline.opening = None;
-    let Some(detail) = s.detail.as_ref().filter(|_| s.is_collection()) else {
+    s.inline.opening_frame = None;
+    let Some(detail) = s.detail.as_ref().filter(|_| {
+        s.is_collection() || (s.browser.enabled && s.video_profile())
+    }) else {
         return Task::none();
     };
     let key = Key::of(detail);
+    let returning = std::mem::take(&mut s.inline.revalidate);
     if s.inline.of.as_ref() == Some(&key) && !s.inline.unfinished() {
+        if returning && s.inline.rows.reading == Reading::Failed {
+            return read(s);
+        }
+        if returning && !s.inline.rows.cards.is_empty() {
+            let task = if s.inline.order == "season" {
+                read_season(s)
+            } else {
+                read(s)
+            };
+            if s.inline.rows.waits() {
+                s.inline.rows.replacement = Some(Replacement::default());
+            }
+            return task;
+        }
         return Task::none();
     }
     let first = first_order(detail).unwrap_or_default();
@@ -308,9 +467,17 @@ pub(in super::super::super) fn opened(s: &mut Surface) -> Task<DomainMessage> {
         .is_some_and(|of| of.target == key.target);
     if !kept || !key.orderings.iter().any(|o| o == s.inline.order) {
         s.inline.order = first;
-        s.inline.season = None;
+        s.inline.season = detail
+            .overview
+            .as_ref()
+            .and_then(|o| o.following.as_ref()?.season_item)
+            .map(|i| i.0.to_string());
     }
-    if !kept {
+    if !kept
+        || s.inline.of.as_ref().is_some_and(|of| {
+            of.hides_titles != key.hides_titles || of.neighbors != key.neighbors
+        })
+    {
         s.inline.seasons = Window::default();
         s.inline.rows = Window::default();
         s.inline.topic = None;
@@ -349,6 +516,7 @@ pub(in super::super::super) fn leaving(s: &mut Surface, from: &CatalogRoute) {
         season: inline.season.take(),
         rows: std::mem::take(&mut inline.rows),
         offset: inline.offset,
+        playback: None,
     });
 }
 
@@ -359,6 +527,7 @@ pub(in super::super::super) fn returned(
     let CatalogRoute::Detail { item, .. } = s.nav.visit().route else {
         return Task::none();
     };
+    s.sequence.reset_order();
     let inline = &mut s.inline;
     let place = inline
         .kept
@@ -371,11 +540,15 @@ pub(in super::super::super) fn returned(
         return top();
     };
     inline.of = kept.of;
+    inline.revalidate = true;
     inline.order = kept.order;
     inline.seasons = kept.seasons;
     inline.season = kept.season;
     inline.rows = kept.rows;
     inline.offset = kept.offset;
+    if let Some(order) = kept.playback {
+        order.restore(s);
+    }
     s.detail = Some(kept.detail);
     s.covers = kept.covers;
     scroll(kept.offset)
@@ -398,6 +571,7 @@ pub(in super::super::super) fn top() -> Task<DomainMessage> {
 pub(in super::super::super) struct Seed {
     title: CatalogTitle,
     cover: Option<(String, image::Handle)>,
+    frame: Option<(CatalogImage, Option<image::Handle>)>,
 }
 
 impl Seed {
@@ -405,34 +579,110 @@ impl Seed {
         s: &Surface,
         title: &CatalogTitle,
     ) -> Self {
-        let cover = title
-            .cover_path
-            .as_ref()
-            .and_then(|path| Some((path.clone(), s.covers.get(path)?.clone())));
+        let card = (title.kind == "tv.episode")
+            .then(|| {
+                let find = |t: &CatalogTitle| {
+                    t.target == title.target && t.revision == title.revision
+                };
+                if let Some(at) = s.inline.rows.titles.iter().position(find) {
+                    return s.inline.rows.cards.get(at);
+                }
+                let page = s.page_with(&title.target.item)?;
+                let at = page.titles.iter().position(find)?;
+                page.grid.as_ref()?.cards.get(at)
+            })
+            .flatten();
+        Self::from_card(title, card, &s.covers)
+    }
+
+    pub(in super::super::super) fn from_card(
+        title: &CatalogTitle,
+        card: Option<&CatalogCard>,
+        covers: &HashMap<String, image::Handle>,
+    ) -> Self {
+        let cached =
+            |path: &String| Some((path.clone(), covers.get(path)?.clone()));
+        let frame = card
+            .and_then(|c| CatalogImage::episode_still(title, c))
+            .map(|shot| {
+                let handle = covers.get(&shot.path).cloned();
+                (shot, handle)
+            });
         Self {
             title: title.clone(),
-            cover,
+            cover: title.cover_path.as_ref().and_then(cached),
+            frame,
         }
     }
 
     pub(in super::super::super) fn sow(self, s: &mut Surface) {
         s.inline.opening = Some(self.title);
         s.covers.extend(self.cover);
+        s.inline.opening_frame = self.frame.map(|(shot, handle)| {
+            if let Some(image) = handle {
+                s.covers.insert(shot.path.clone(), image);
+            }
+            shot
+        });
     }
 }
 
 fn open(
     s: &mut Surface,
     title: &CatalogTitle,
-    play: bool,
+    play_at: Option<usize>,
 ) -> Task<DomainMessage> {
+    let previous = s.detail.as_ref().map(|d| d.summary.target.clone());
+    let next = PlaybackOrder::from_row(&s.inline.rows, title, play_at);
+    // A sibling row includes the open title. Reuse its checked detail and
+    // normal Play action instead of trying to push the same route twice.
+    if play_at.is_some() && previous.as_ref() == Some(&title.target) {
+        let Some(order) = next else {
+            return Task::none();
+        };
+        let restart_song = title.kind == "music.recording"
+            && s.detail
+                .as_ref()
+                .and_then(|d| d.media.as_ref())
+                .is_some_and(|m| !m.video);
+        s.sequence.reset_order();
+        order.restore(s);
+        s.browser.play_from_parent = false;
+        return Task::done(msg(Message::Click(
+            s.token(),
+            Action::Play(restart_song),
+        )));
+    }
     let seed = Seed::of(s, title);
     let CatalogTarget { library, item } = title.target.clone();
     let Some(task) = s.visit(CatalogRoute::Detail { library, item }) else {
         s.notice = Some("Go back a few pages to open more from here.".into());
         return Task::none();
     };
-    s.play_on_open = play;
+    if !s.playlist_output
+        && s.sequence.lineup.publication().is_none()
+        && let Some(kept) = s.inline.kept.last_mut()
+        && previous.as_ref() == Some(&kept.detail.summary.target)
+        && s.sequence
+            .lineup
+            .current()
+            .is_some_and(|r| r.title.target == kept.detail.summary.target)
+    {
+        kept.playback = Some(Box::new(PlaybackOrder {
+            lineup: std::mem::take(&mut s.sequence.lineup),
+            following: s
+                .sequence
+                .following
+                .take()
+                .map(following::Following::detached),
+        }));
+    }
+    s.sequence.reset_order();
+    if let Some(next) = next {
+        next.restore(s);
+    }
+    s.play_on_open = play_at.map(|_| OpenPlayback::Play);
+    s.browser.play_from_parent = play_at.is_some();
     seed.sow(s);
     task
 }
@@ -452,6 +702,13 @@ fn offered(s: &Surface, item: &str) -> Option<CatalogTitle> {
         return Some(title.clone());
     }
     let detail = s.detail.as_ref()?;
+    if let Some(parent) = detail.overview.as_ref().and_then(|o| {
+        o.parents
+            .iter()
+            .find(|p| p.target.item.0.to_string() == item)
+    }) {
+        return Some(parent.clone().into());
+    }
     let mut related = detail.media.as_ref()?.related.iter();
     let related = related.find(|related| related.item == item)?;
     Some(CatalogTitle {
@@ -502,10 +759,23 @@ pub(in super::super::super) fn act(
             s.inline.season = Some(season);
             read_season(s)
         }
+        Input::More
+            if s.inline.rows.waits() || s.inline.neighbors().is_some() =>
+        {
+            Task::none()
+        }
         Input::More => match s.inline.rows.next.take() {
             Some(next) => ask(s, Slot::Rows, Reading::More, next),
             None => Task::none(),
         },
+        Input::MoreOfTopic
+            if s.inline
+                .topic
+                .as_ref()
+                .is_some_and(|(_, rows)| rows.waits()) =>
+        {
+            Task::none()
+        }
         Input::MoreOfTopic => {
             let topic = s.inline.topic.as_mut();
             match topic.and_then(|(_, window)| window.next.take()) {
@@ -518,6 +788,15 @@ pub(in super::super::super) fn act(
                 s.inline.expanded.push(group);
             }
             Task::none()
+        }
+        Input::Again
+            if s.inline.rows.reading == Reading::Failed
+                && s.inline.neighbors().is_some() =>
+        {
+            // A completed scan may have moved the recording or episode.
+            // Retry with a fresh placement instead of the expired cursor.
+            s.inline.revalidate = true;
+            s.on_route().unwrap_or_default()
         }
         Input::Again => {
             let topic = s
@@ -543,12 +822,35 @@ pub(in super::super::super) fn act(
             };
             Task::batch(topic.into_iter().chain([rows]))
         }
+        Input::SeasonDetails(item) => {
+            if s.inline.order != "season"
+                || s.inline.season.as_ref() != Some(&item)
+            {
+                return Task::none();
+            }
+            let Some(title) = s
+                .inline
+                .seasons
+                .titles
+                .iter()
+                .find(|t| t.kind == "tv.season" && t.target.item == item)
+                .cloned()
+            else {
+                return Task::none();
+            };
+            open(s, &title, None)
+        }
         Input::Open(item) => {
+            if s.detail
+                .as_ref()
+                .is_some_and(|d| d.summary.target.item == item)
+            {
+                return Task::none();
+            }
             let Some(title) = offered(s, &item) else {
                 return Task::none();
             };
-            s.sequence.reset_order();
-            open(s, &title, false)
+            open(s, &title, None)
         }
         Input::Play(place, item) => play(s, place, &item),
         Input::Topic(topic) => {
@@ -563,31 +865,14 @@ pub(in super::super::super) fn act(
 /// Plays from here on, in the order that is on screen.
 fn play(s: &mut Surface, place: usize, item: &str) -> Task<DomainMessage> {
     let rows = &s.inline.rows;
-    let at = |place: usize| {
-        let title = rows.titles.get(place)?;
-        (title.target.item == item).then_some(place)
-    };
-    // The list may have come again between the drawing and the press.
-    let place = at(place).or_else(|| {
-        rows.titles
-            .iter()
-            .position(|title| title.target.item == item)
-    });
-    let Some(place) = place else {
+    let Some(place) = row_place(rows, item, Some(place)) else {
         return Task::none();
     };
     let title = rows.titles[place].clone();
-    if !title.available {
+    if !rows::plays_here(&title) {
         return Task::none();
     }
-    let titles = rows.titles.clone();
-    s.sequence.reset_order();
-    let lineup = &mut s.sequence.lineup;
-    if lineup.insert(titles, false) && lineup.choose(place as u64 + 1).is_none()
-    {
-        *lineup = Default::default();
-    }
-    open(s, &title, true)
+    open(s, &title, Some(place))
 }
 
 fn look_up(s: &mut Surface, topic: Topic) -> Task<DomainMessage> {
@@ -609,6 +894,22 @@ fn look_up(s: &mut Surface, topic: Topic) -> Task<DomainMessage> {
         Some(call) => ask(s, Slot::Topic, Reading::First, call),
         None => Task::none(),
     }
+}
+
+// A server rolling forward or backward between pages can include cards
+// on just one of them. Never display a later track's progress on an earlier one.
+fn append(
+    titles: &mut Vec<CatalogTitle>,
+    cards: &mut Vec<CatalogCard>,
+    more: Vec<CatalogTitle>,
+    additional: Vec<CatalogCard>,
+) {
+    if cards.len() == titles.len() && additional.len() == more.len() {
+        cards.extend(additional);
+    } else {
+        cards.clear();
+    }
+    titles.extend(more);
 }
 
 pub(in super::super::super) fn received(
@@ -645,29 +946,65 @@ pub(in super::super::super) fn received(
         }
         answer => answer.ok(),
     };
+    // Children with no cursor can race a rescan too. Check both the
+    // revision and this occurrence before showing any neighboring titles.
+    let nearby = (slot == Slot::Rows && s.inline.order.is_empty())
+        .then(|| s.inline.neighbors())
+        .flatten();
     let page = answer.and_then(|answer| {
+        if let Some(at) = nearby {
+            let CatalogData::Children(rows) = &answer.data else {
+                return None;
+            };
+            let focus = &s.detail.as_ref()?.summary.target;
+            if rows.revision != at.revision
+                || rows.parent.item != at.parent.0.to_string()
+                || !rows
+                    .entries
+                    .iter()
+                    .any(|e| e.position == at.position && e.child == *focus)
+            {
+                return None;
+            }
+        }
         let page = match answer.data {
-            CatalogData::Children(children) => children.page?,
-            CatalogData::Page(page) => page,
+            CatalogData::Children(children) => (children.page?, children.cards),
+            CatalogData::Page(page) => (page, Vec::new()),
             _ => return None,
         };
-        Some((page, answer.next))
+        Some((page.0, page.1, answer.next))
     });
     let window = s.inline.window(slot).expect("a window that waits");
-    let Some((page, next)) = page else {
+    let Some((page, cards, next)) = page else {
+        window.replacement = None;
         window.reading = Reading::Failed;
         return none();
     };
     let first = window.reading == Reading::First;
     window.reading = Reading::Idle;
     let known = if first { 0 } else { window.titles.len() };
-    if first {
+    if let Some(mut fresh) = window.replacement.take() {
+        append(&mut fresh.titles, &mut fresh.cards, page.titles, cards);
+        if nearby.is_none()
+            && fresh.titles.len() < window.titles.len()
+            && let Some(next) = next
+        {
+            window.replacement = Some(fresh);
+            return done(ask(s, slot, Reading::More, next));
+        }
+        window.titles = fresh.titles;
+        window.cards = fresh.cards;
+    } else if first {
         window.scheme = window.wanted;
         window.titles = page.titles;
+        window.cards = cards;
     } else {
-        window.titles.extend(page.titles);
+        append(&mut window.titles, &mut window.cards, page.titles, cards);
     }
-    let goes_on = slot != Slot::Topic && window.titles.len() < MOST;
+    // Retain the cursor for Play without reading an entire season or
+    // album to illustrate one episode or recording.
+    let goes_on =
+        nearby.is_none() && slot != Slot::Topic && window.titles.len() < MOST;
     let more = match next {
         Some(next) if goes_on => Some(ask(s, slot, Reading::More, next)),
         next => {
@@ -724,6 +1061,10 @@ fn found(s: &mut Surface) -> Task<DomainMessage> {
     let Some((topic, window)) = &s.inline.topic else {
         return Task::none();
     };
+    // An unseen page could still contain another edition with this name.
+    if window.next.is_some() {
+        return Task::none();
+    }
     let Some(kind) = topic.opens else {
         return Task::none();
     };
@@ -736,8 +1077,7 @@ fn found(s: &mut Surface) -> Task<DomainMessage> {
         return Task::none();
     };
     s.inline.topic = None;
-    s.sequence.reset_order();
-    open(s, &title, false)
+    open(s, &title, None)
 }
 
 pub(super) fn ticket(s: &Surface) -> Ticket {

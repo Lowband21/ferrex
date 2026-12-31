@@ -1,6 +1,7 @@
 //! In-app desktop search owns navigation keys while its text input keeps editing/IME.
 use crate::common::messages::DomainMessage;
 use crate::domains::search::types::SearchMediaTab;
+use crate::domains::ui::catalog::search as catalog_search;
 use crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID;
 use ferrex_core::player_prelude::MediaID;
 use ferrex_player_kit::focus;
@@ -23,6 +24,7 @@ pub(super) fn scope<'a>(
     card_offsets: &'a std::collections::HashMap<String, f32>,
     card_keys: Vec<String>,
     media_tab: SearchMediaTab,
+    catalog: Option<catalog_search::Tabs>,
     keys: Keys,
     viewport: Option<crate::domains::ui::search_surface::viewport::Identity>,
 ) -> Element<'a, DomainMessage> {
@@ -36,6 +38,7 @@ pub(super) fn scope<'a>(
         card_offsets,
         card_keys,
         media_tab,
+        catalog,
         keys,
         viewport,
         results_id: viewport
@@ -58,6 +61,7 @@ struct SearchInputScope<'a> {
     card_offsets: &'a std::collections::HashMap<String, f32>,
     card_keys: Vec<String>,
     media_tab: SearchMediaTab,
+    catalog: Option<catalog_search::Tabs>,
     keys: Keys,
     viewport: Option<crate::domains::ui::search_surface::viewport::Identity>,
     results_id: Id,
@@ -159,7 +163,7 @@ struct Anchor {
 #[derive(Default)]
 struct InputState {
     composing: bool,
-    last_tab: Option<SearchMediaTab>,
+    last_tab: Option<catalog_search::Tab>,
     synchronized_offset: Option<f32>,
     revealed: Option<usize>,
     revealed_editor: Option<Id>,
@@ -173,7 +177,7 @@ struct InputState {
     synchronized_cards: std::collections::HashMap<String, f32>,
 }
 use crate::common::input_focus::TextInputFocus as QueryFocus;
-pub(super) fn result_id(index: usize) -> Id {
+pub(crate) fn result_id(index: usize) -> Id {
     Id::from(format!("search-result:{index}"))
 }
 pub(super) fn considered_id(title: MediaID) -> Id {
@@ -334,9 +338,14 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
         // The overlay tree is removed while Save owns the screen. Rebuilding
         // it must display the retained absolute position, including on Back.
         let local = tree.state.downcast_mut::<InputState>();
-        if local.last_tab != Some(self.media_tab) {
+        let tab = self
+            .catalog
+            .map_or(catalog_search::Tab::Indexed(self.media_tab), |t| {
+                t.selected
+            });
+        if local.last_tab != Some(tab) {
             *local = InputState {
-                last_tab: Some(self.media_tab),
+                last_tab: Some(tab),
                 ..InputState::default()
             };
         }
@@ -615,7 +624,13 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
         let local = tree.state.downcast_mut::<InputState>();
         if let Some(offset) = local.measured_offset.take() {
             if (offset - self.scroll_offset).abs() > 0.5 {
-                shell.publish(self.bind(DomainMessage::Search(crate::domains::search::messages::SearchMessage::ResultsScrolled(offset))));
+                if let Some(t) = self.catalog.filter(|t| t.shows_results()) {
+                    shell.publish(
+                        t.offset_message(self.viewport.is_some(), offset),
+                    );
+                } else {
+                    shell.publish(self.bind(DomainMessage::Search(crate::domains::search::messages::SearchMessage::ResultsScrolled(offset))));
+                }
             }
         }
         for (key, offset) in local.measured_cards.drain(..) {
@@ -661,7 +676,9 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     &mut held,
                 );
                 let titles = !self.result_indices.is_empty();
-                let walks = self.keys == Keys::Draft || !titles;
+                let extra = self.catalog.filter(|t| t.shows_results());
+                let walks =
+                    self.keys == Keys::Draft || !titles || extra.is_some();
                 if modifiers.control()
                     && !modifiers.alt()
                     && !modifiers.logo()
@@ -671,21 +688,26 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     )
                     && !repeat
                 {
-                    let tab = match self.media_tab {
-                        SearchMediaTab::Movies => SearchMediaTab::Series,
-                        SearchMediaTab::Series => SearchMediaTab::Movies,
+                    let (from, to, change) = if let Some(tabs) = self.catalog {
+                        let (id, change) = tabs.step(modifiers.shift());
+                        (tabs.selected.id(), id, change)
+                    } else {
+                        let tab = match self.media_tab {
+                            SearchMediaTab::Movies => SearchMediaTab::Series,
+                            SearchMediaTab::Series => SearchMediaTab::Movies,
+                        };
+                        (tab_id(self.media_tab),tab_id(tab),DomainMessage::Search(
+                            crate::domains::search::SearchMessage::SetMediaTab(tab)))
                     };
                     let content = &mut tree.children[0];
                     if !walks && !held.focused {
                         self.release(content, layout, renderer);
-                    } else if held.holder == Some(tab_id(self.media_tab)) {
+                    } else if held.holder == Some(from) {
                         // The ring goes along with the choice.
-                        let chosen = Box::new(focus::on::<()>(tab_id(tab)));
+                        let chosen = Box::new(focus::on::<()>(to));
                         self.run(content, layout, renderer, chosen);
                     }
-                    shell.publish(DomainMessage::Search(
-                        crate::domains::search::SearchMessage::SetMediaTab(tab),
-                    ));
+                    shell.publish(change);
                     shell.capture_event();
                     return;
                 }
@@ -703,7 +725,8 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                         .operate(content, layout, renderer, &mut held);
                     let query = Id::new(SEARCH_WINDOW_INPUT_ID);
                     if self.result_mode && held.holder == Some(query) {
-                        shell.publish(DomainMessage::Search(crate::domains::search::messages::SearchMessage::QueryFocused));
+                        shell.publish(extra.map_or_else(|| DomainMessage::Search(
+                            crate::domains::search::messages::SearchMessage::QueryFocused),|t|t.focus(None)));
                     }
                     shell.capture_event();
                     shell.request_redraw();
@@ -715,6 +738,59 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 let form = walks
                     && held.focused
                     && held.holder != Some(Id::new(SEARCH_WINDOW_INPUT_ID));
+                // Route these keys to the visible results only. The indexed
+                // tabs may retain a completely different selection.
+                if let Some(t) = extra {
+                    let mut moving = false;
+                    let control = if !modifiers.is_empty() || button || form {
+                        None
+                    } else {
+                        match key {
+                            keyboard::Key::Named(
+                                Named::ArrowUp | Named::ArrowDown,
+                            ) if titles => {
+                                moving = true;
+                                Some(t.next(matches!(
+                                    key,
+                                    keyboard::Key::Named(Named::ArrowUp)
+                                )))
+                            }
+                            keyboard::Key::Character(k)
+                                if !held.focused
+                                    && titles
+                                    && (k.eq_ignore_ascii_case("j")
+                                        || k.eq_ignore_ascii_case("k")) =>
+                            {
+                                moving = true;
+                                Some(t.next(k.eq_ignore_ascii_case("k")))
+                            }
+                            keyboard::Key::Named(Named::Enter)
+                                if !held.focused && !repeat =>
+                            {
+                                t.open()
+                            }
+                            keyboard::Key::Named(Named::Escape)
+                                if t.cursor.is_some() && !repeat =>
+                            {
+                                Some(t.focus(None))
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some(message) = control {
+                        if moving {
+                            self.release(
+                                &mut tree.children[0],
+                                layout,
+                                renderer,
+                            );
+                        }
+                        shell.publish(message);
+                        shell.capture_event();
+                        shell.request_redraw();
+                        return;
+                    }
+                }
                 // Query editing and submission stay with the actual text input.
                 let owns = match key {
                     keyboard::Key::Named(Named::Enter) => {
@@ -723,14 +799,14 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     keyboard::Key::Named(Named::Tab) => titles,
                     keyboard::Key::Named(Named::Escape) => !repeat,
                     keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown) => {
-                        left = titles && button;
+                        left = titles && button && extra.is_none();
                         titles && !button && !form
                     }
                     keyboard::Key::Character(value)
                         if value.eq_ignore_ascii_case("j")
                             || value.eq_ignore_ascii_case("k") =>
                     {
-                        left = titles && button;
+                        left = titles && button && extra.is_none();
                         self.result_mode && !held.focused && !button
                     }
                     keyboard::Key::Character(value)
@@ -740,7 +816,10 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     }
                     _ => false,
                 };
-                if owns {
+                if owns
+                    && (extra.is_none()
+                        || matches!(key, keyboard::Key::Named(Named::Escape)))
+                {
                     if let Some(message) = crate::domains::ui::messages::subscriptions::search_surface_key_handler(event.clone(), false, false) {
                         let leads = !matches!(
                             key,
@@ -797,7 +876,9 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 &mut query_focus,
             );
             if query_focus.focused {
-                shell.publish(DomainMessage::Search(crate::domains::search::messages::SearchMessage::QueryFocused));
+                let extra = self.catalog.filter(|t| t.shows_results());
+                shell.publish(extra.map_or_else(||DomainMessage::Search(
+                    crate::domains::search::messages::SearchMessage::QueryFocused),|t|t.focus(None)));
             }
         }
     }

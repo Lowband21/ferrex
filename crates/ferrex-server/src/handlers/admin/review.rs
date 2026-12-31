@@ -224,6 +224,7 @@ pub async fn music(
     let repo = crate::handlers::catalog::repository(&state).by(author);
     let page=repo.review_music(&corpus,&request).await.map_err(|e|match e {
         MediaError::NotFound(_)=>gone(),
+        MediaError::InvalidMedia(_)=>AppError::bad_request("Check the album or artist filter."),
         MediaError::Conflict(_) | MediaError::RetryableTransaction(_) =>
             AppError::conflict("The album changed. Reload Music Review before choosing a release."),
         MediaError::Database(sqlx::Error::Database(db))

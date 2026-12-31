@@ -66,6 +66,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
             route::MANAGE,
             post(management::manage).layer(orders.clone()),
         )
+        .route(route::MUSIC_COVERS, post(music_covers))
         .route(route::MEMBERSHIP, put(membership))
         .route(route::SCAN, post(scan).layer(orders))
         .route(route::PAGE, post(page))
@@ -605,6 +606,31 @@ async fn edit_viewer(
     subsonic::rooms::offer(&state, &corpus, session, &permissions, &mut value)
         .await;
     success(&corpus, value, MAX_PAGE_BYTES)
+}
+
+async fn music_covers(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
+    Extension(permissions): Extension<UserPermissions>,
+    Json(request): Json<MusicCoverRequest>,
+) -> Result<Response, StatusCode> {
+    if session != SessionScope::Full {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    require(&permissions, permissions::LIBRARIES_UPDATE)?;
+    if request.expected != scope(&corpus) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let options = repository(&state)
+        .music_covers(
+            &corpus,
+            &request,
+            crate::infra::config::music_cover_archive(state.config()),
+        )
+        .await
+        .map_err(status)?;
+    success(&corpus, options, MAX_PAGE_BYTES)
 }
 
 async fn detail(

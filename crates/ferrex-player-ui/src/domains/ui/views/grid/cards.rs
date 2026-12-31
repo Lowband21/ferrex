@@ -785,7 +785,7 @@ pub(crate) fn bound_summary_poster<'a>(
 
 /// The virtual grid owns a fixed stride. The native caption remains
 /// actionable even while the poster image is still loading.
-fn poster_card<'a>(
+pub(in crate::domains::ui) fn poster_card<'a>(
     state: &'a State,
     sweep: Option<super::super::library_surface::cursor::Sweep>,
     layout: PosterCardLayout,
@@ -858,7 +858,7 @@ fn poster_card<'a>(
     let ring = Ring::Around {
         corner: ferrex_player_kit::picture::corner(iced::Size::new(
             grid.poster_width,
-            grid.poster_width * 1.5,
+            grid.poster_height,
         )),
     };
     container(card_text::poster(

@@ -265,6 +265,56 @@ pub(super) fn overlay<'a>(
 }
 
 impl<'a> Player<'a> {
+    fn credit(
+        &self,
+        d: &CatalogDetail,
+        word: String,
+        artist: bool,
+    ) -> View<'static> {
+        use ferrex_player_kit::{icon, paint::Paint, press};
+        let k = &self.k;
+        let (kind, name, id) = if artist {
+            ("music.artist", "artist", "music-open-artist")
+        } else {
+            ("music.release", "album", "music-open-album")
+        };
+        let mut choices =
+            d.overview.iter().flat_map(|g| &g.parents).filter(|p| {
+                p.available
+                    && p.target.library.0.to_string()
+                        == d.summary.target.library
+                    && p.kind == kind
+                    && (!artist
+                        || p.title.to_lowercase() == word.to_lowercase())
+            });
+        let text = label(k, word.clone()).ink(Ink::Soft).fill();
+        let text = if artist {
+            text.size(Type::Heading)
+        } else {
+            text
+        };
+        if let (Some(parent), None) = (choices.next(), choices.next())
+            && dock::can_explore(self.state, &d.summary.target.library)
+        {
+            let row = row![text, icon(k, Icon::ChevronRight).ink(Ink::Dim)]
+                .align_y(Alignment::Center)
+                .spacing(k.px(4.));
+            press(k, row, |status| {
+                if status.hovered {
+                    Paint::fill(tone::hover())
+                } else {
+                    Paint::none()
+                }
+            })
+            .named(format!("Open {name} {word}"))
+            .id(id)
+            .on_press(self.send(Transport::Explore(parent.target.into())))
+            .into()
+        } else {
+            text.into()
+        }
+    }
+
     fn page(
         &self,
         size: Size,
@@ -296,13 +346,10 @@ impl<'a> Player<'a> {
                 .strong()
                 .lines(2)
                 .fill(),
-            label(k, artist(title, Some(n)))
-                .size(Type::Heading)
-                .ink(Ink::Soft)
-                .fill(),
+            self.credit(d, artist(title, Some(n)), true),
             d.album
-                .as_deref()
-                .map(|album| label(k, album).ink(Ink::Soft).fill()),
+                .as_ref()
+                .map(|album| self.credit(d, album.clone(), false)),
             label(k, quality).size(Type::Small).ink(Ink::Dim).fill()
         ]
         .spacing(k.px(4.))
@@ -310,7 +357,7 @@ impl<'a> Player<'a> {
         let pane = p.expanded
             || p.alternatives
             || !n.cue_tracks.is_empty()
-            || n.lyrics.is_some()
+            || (p.show_lyrics && n.lyrics.is_some())
             || (p.spectrum && !p.show_lyrics)
             || cue.skip.is_some();
         let side = if compact || height < 460. {
@@ -361,8 +408,21 @@ impl<'a> Player<'a> {
         ]
         .align_x(Alignment::Center)
         .spacing(k.px(10.));
-        opaque(panel(page).padding(k.pad(14., if compact { 12. } else { 28. })))
-            .into()
+        let cover = title
+            .cover_path
+            .as_ref()
+            .and_then(|path| self.s.covers.get(path));
+        let background = artwork::wash(cover);
+        opaque(
+            container(page)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| {
+                    container::Style::default().background(background)
+                })
+                .padding(k.pad(14., if compact { 12. } else { 28. })),
+        )
+        .into()
     }
 
     fn native(
@@ -603,8 +663,8 @@ impl<'a> Player<'a> {
                 });
             }
         }
-        if p.spectrum && !n.video || n.video && n.lyrics.is_some() {
-            let (title, icon) = if n.video && p.show_lyrics {
+        if p.spectrum && !n.video || n.lyrics.is_some() {
+            let (title, icon) = if (n.video || !p.spectrum) && p.show_lyrics {
                 ("Hide lyrics", Icon::Mic)
             } else if !n.video && p.show_lyrics {
                 ("Spectrum", Icon::AudioLines)
@@ -703,7 +763,7 @@ impl<'a> Player<'a> {
                         .push(label(k, "Waiting for spectrum…").ink(Ink::Soft))
                 }
             }
-        } else if (!n.video || p.show_lyrics)
+        } else if p.show_lyrics
             && let Some(lyrics) = p.lyrics.desktop(k, n, cue, |a| {
                 self.send(Transport::Lyrics(p.lyrics.sheet, a))
             })

@@ -627,6 +627,7 @@ pub fn libraries() -> Libraries {
         watches: true,
         anime: None,
         lookup: None,
+        music_lookup: None,
         regular: true,
         every_minutes: 60,
         folders: Vec::new(),
@@ -722,6 +723,7 @@ pub fn libraries() -> Libraries {
         presets: Vec::new(),
         anime_lookup: false,
         from_sources: true,
+        music_lookup: false,
     }
 }
 

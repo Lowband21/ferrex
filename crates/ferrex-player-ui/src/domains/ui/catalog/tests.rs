@@ -173,7 +173,24 @@ fn press(state: &State, label: &str) -> UiMessage {
         state.window_size,
         crate::view::view(state, iced::window::Id::unique()),
     );
-    let found = if label.contains('-') {
+    let found = if label.starts_with("poster-details-catalog-") {
+        // One keyboard stop includes both the artwork and its caption.
+        // The centre of the artwork starts playback, the caption opens Details.
+        use iced::mouse::{Button, Event as Mouse};
+        ui.find(iced_test::selector::id(label.to_owned()))
+            .map(|card| card.bounds())
+            .map(|bounds| {
+                let bottom = 12. * state.domains.ui.state.size_provider.scale;
+                ui.point_at(iced::Point::new(
+                    bounds.center_x(),
+                    bounds.y + bounds.height - bottom,
+                ));
+                ui.simulate([
+                    iced::Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+                    iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+                ]);
+            })
+    } else if label.contains('-') {
         ui.click(iced_test::selector::id(label.to_owned()))
             .map(|_| ())
     } else {
@@ -181,7 +198,8 @@ fn press(state: &State, label: &str) -> UiMessage {
     };
     found.unwrap_or_else(|_| {
         panic!(
-            "missing {label}, page state {:?}",
+            "missing {label}, visible={}, detail={}, playing={}, page state {:?}",
+            visible(state), shows_a_page(state), plays(state),
             state.catalog.surface.as_ref().map(|s| (
                 &s.notice,
                 s.busy,
@@ -215,6 +233,25 @@ async fn click(state: &mut State, label: &str) {
     eprintln!("Library control {label}");
     let input = press(state, label);
     dispatch(state, input).await;
+}
+
+/// The hero puts frequently used actions beside Play when they fit.
+/// Opening the overflow first could cover the intended button.
+async fn detail_action(state: &mut State, id: &str, label: &str) {
+    let control = format!("detail-action-{id}");
+    let beside_play = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        state.window_size,
+        crate::view::view(state, iced::window::Id::unique()),
+    )
+    .find(iced_test::selector::id(control.clone()))
+    .is_ok();
+    if beside_play {
+        click(state, &control).await;
+    } else {
+        click(state, "detail-menu-more").await;
+        click(state, label).await;
+    }
 }
 
 async fn settings(state: &mut State) {
@@ -761,6 +798,9 @@ async fn desktop_client_catalog_trial() {
         matches!(tv.domains.ui.state.view, ViewState::EpisodeDetail { episode_id: id } if id.0.to_string() == episode_id)
     );
 
+    // Render a current action in this session before revoking it.
+    browse(&mut state).await;
+    click(&mut state, "Lake").await;
     let late = press(&state, "Play / resume");
     fixture::unbind(&mut state);
     dispatch(&mut state, late).await;
@@ -873,6 +913,251 @@ async fn catalog_spectrum_desktop() {
     everyday_desktop(true).await;
 }
 
+/// Use the desktop editor through the actual normalized upload and catalog
+/// routes. Substitute a generated file at the system file dialog boundary.
+async fn album_cover_trial(state: &mut State, library: LibraryId) {
+    use cover_editor::{Event, Input};
+    click(state, "browse-catalog-section").await;
+    click(state, "browse-section-option-1").await;
+    click(state, "browse-filter-open").await;
+    click(state, "catalog-filter-artwork").await;
+    click(state, "catalog-art-missing").await;
+    click(state, "browse-filter-apply").await;
+    let s = surface(state);
+    let page = s.page.as_ref().unwrap();
+    assert!(page.titles.iter().all(|row| row.cover_path.is_none()));
+    assert!(page.grid.is_some());
+    let album = page
+        .titles
+        .iter()
+        .position(|entry| entry.title == "Examples")
+        .expect("fixture album");
+    let open = if s.mode == ViewMode::Wide {
+        format!("catalog-details-{album}")
+    } else {
+        format!(
+            "poster-details-catalog-{}-{}-{}-{album}",
+            s.id,
+            s.nav.visit().serial,
+            library.0
+        )
+    };
+    click(state, &open).await;
+    let s = surface(state);
+    let details = s.detail.as_ref().unwrap();
+    assert_eq!(details.summary.kind, "music.release");
+    let guide = details.overview.as_ref().unwrap();
+    assert_eq!(guide.tracks, 2);
+    assert!(
+        guide
+            .duration_ms
+            .is_some_and(|v| (37_000..=39_000).contains(&v))
+    );
+    assert!(details.summary.cover_path.is_none());
+    assert!(cover_editor::allowed(s));
+    click(state, "detail-menu-more").await;
+    click(state, "Edit cover…").await;
+    let s = state.catalog.surface.as_mut().unwrap();
+    assert!(s.editor.visible && !s.busy);
+    assert_eq!(s.editor.hint(), Some(MusicCoverHint::ArchiveOff));
+    drop(cover_editor::act(s, Input::Pick));
+    let token = s.token();
+    let pic = ::image::DynamicImage::ImageRgb8(::image::RgbImage::from_pixel(
+        121,
+        121,
+        ::image::Rgb([70, 103, 139]),
+    ));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    pic.write_to(&mut bytes, ::image::ImageFormat::Png).unwrap();
+    let file =
+        crate::domains::ui::artwork::files::decode(bytes.into_inner()).unwrap();
+    send(
+        state,
+        Message::EditCover(token, Arc::new(Event::Picked(Ok(Some(file))))),
+    )
+    .await;
+    click(state, "catalog-cover-save").await;
+    let s = surface(state);
+    assert!(!s.editor.visible);
+    let path = s
+        .detail
+        .as_ref()
+        .unwrap()
+        .summary
+        .cover_path
+        .as_ref()
+        .unwrap();
+    let Some(image::Handle::Rgba { width, height, .. }) = s.covers.get(path)
+    else {
+        panic!("normalized manual cover did not reach the player")
+    };
+    assert_eq!(width, height);
+    let pinned = path.clone();
+    // Reopening the saved view refreshes both counts and cover handles.
+    // Changing the cover must also remove the item from Missing artwork.
+    let task = back(state).task;
+    drive(state, task).await;
+    let page = surface(state).page.as_ref().unwrap();
+    assert!(!page.titles.iter().any(|r| r.title == "Examples"));
+    click(state, "browse-filter-open").await;
+    click(state, "catalog-filter-artwork").await;
+    click(state, "catalog-art-present").await;
+    click(state, "browse-filter-apply").await;
+    let s = surface(state);
+    let rows = &s.page.as_ref().unwrap().titles;
+    let index = rows.iter().position(|r| r.title == "Examples").unwrap();
+    assert_eq!(rows[index].cover_path.as_ref(), Some(&pinned));
+    assert!(s.covers.contains_key(&pinned));
+    let open = if s.mode == ViewMode::Wide {
+        format!("catalog-details-{index}")
+    } else {
+        format!(
+            "poster-details-catalog-{}-{}-{}-{index}",
+            s.id,
+            s.nav.visit().serial,
+            library.0
+        )
+    };
+    click(state, &open).await;
+    click(state, "detail-menu-more").await;
+    click(state, "Edit cover…").await;
+    click(state, "catalog-cover-restore").await;
+    assert!(surface(state).editor.visible);
+    click(state, "catalog-cover-save").await;
+    let s = surface(state);
+    assert!(!s.editor.visible);
+    assert!(s.detail.as_ref().unwrap().summary.cover_path.is_none());
+    album_playlist_trial(state).await;
+    cancel_album_shuffle(state).await;
+    let s = surface(state);
+    assert_eq!(s.shelf, "albums");
+    assert!(
+        !s.page
+            .as_ref()
+            .unwrap()
+            .titles
+            .iter()
+            .any(|r| r.title == "Examples")
+    );
+    click(state, "catalog-clear-artwork").await;
+    let s = surface(state);
+    let album = s
+        .page
+        .as_ref()
+        .unwrap()
+        .titles
+        .iter()
+        .find(|r| r.title == "Examples")
+        .unwrap();
+    assert!(album.cover_path.is_none());
+}
+
+// Go back before a shuffled order arrives. Verify that every recording
+// was eligible and that a late completion cannot take over the player.
+async fn cancel_album_shuffle(state: &mut State) {
+    let visit = surface(state).token();
+    let request =
+        update(state, Message::Click(visit, Action::ShuffleOrder("album")));
+    let mut stream =
+        iced_runtime::task::into_stream(request.task).expect("album shuffle");
+    assert!(surface(state).busy);
+    let task = back(state).task;
+    drive(state, task).await;
+    while let Some(reply) = stream.next().await {
+        if let iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::Catalog(Message::Ordered(token, Some(lineup))),
+        )) = reply
+        {
+            let queue = lineup.window(0, 10);
+            assert!(queue.shuffled && queue.index == 0);
+            let mut titles = queue
+                .rows
+                .iter()
+                .map(|r| r.title.title.as_str())
+                .collect::<Vec<_>>();
+            titles.sort_unstable();
+            assert_eq!(titles, ["Calibration", "Quiet"]);
+            assert!(surface(state).token() != token);
+            send(state, Message::Ordered(token, Some(lineup))).await;
+            assert!(state.catalog.pending.is_none());
+            assert!(surface(state).page.is_some());
+            return;
+        }
+    }
+    panic!("the complete album order did not arrive")
+}
+
+async fn album_playlist_trial(state: &mut State) {
+    click(state, "detail-menu-more").await;
+    click(state, "Add album to playlist…").await;
+    assert!(
+        playlists::group::summary(surface(state))
+            .is_some_and(|text| text.contains("2 tracks · Album order"))
+    );
+    click(state, "playlist-new").await;
+    let name = "Example record".to_string();
+    let token = surface(state).token();
+    send(
+        state,
+        Message::Click(token, Action::Lists(ListInput::Name(name.clone()))),
+    )
+    .await;
+    click(state, "playlist-submit").await;
+    for repeats in 1..=2 {
+        let panel = &surface(state).lists;
+        assert_eq!(panel.selected.as_ref().unwrap().name, name);
+        let entries = &panel.page.as_ref().unwrap().entries;
+        assert_eq!(entries.len(), 2 * repeats);
+        assert_eq!(entries[0].title.title, "Calibration");
+        assert_eq!(entries[1].title.title, "Quiet");
+        if repeats == 2 {
+            assert_eq!(entries[0].title.target, entries[2].title.target);
+            assert_eq!(entries[1].title.target, entries[3].title.target);
+            assert_ne!(entries[0].id, entries[2].id);
+            let ids = |state: &State| {
+                surface(state)
+                    .lists
+                    .page
+                    .as_ref()
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .map(|e| e.id.clone())
+                    .collect::<Vec<_>>()
+            };
+            let mut expected = ids(state);
+            click(state, "playlist-move-3").await;
+            click(state, "playlist-cancel-move").await;
+            assert_eq!(ids(state), expected);
+            click(state, "playlist-move-3").await;
+            click(state, "playlist-before-1").await;
+            expected[..3].rotate_right(1);
+            assert_eq!(ids(state), expected);
+            click(state, "playlist-move-1").await;
+            click(state, "playlist-to-end").await;
+            expected.rotate_left(1);
+            assert_eq!(ids(state), expected);
+        }
+        let task = back(state).task;
+        drive(state, task).await;
+        let task = back(state).task;
+        drive(state, task).await;
+        assert!(!surface(state).lists.visible);
+        assert!(surface(state).sequence.lineup.current().is_none());
+        if repeats == 1 {
+            click(state, "detail-menu-more").await;
+            click(state, "Add album to playlist…").await;
+            let page = surface(state).lists.page.as_ref().unwrap();
+            let index = page
+                .lists
+                .iter()
+                .position(|list| list.name == name)
+                .unwrap();
+            click(state, &format!("playlist-add-{index}")).await;
+        }
+    }
+}
+
 async fn everyday_desktop(spectrum: bool) {
     let mut input = String::new();
     std::io::stdin().read_line(&mut input).unwrap();
@@ -912,11 +1197,80 @@ async fn everyday_desktop(spectrum: bool) {
             Some(id)
         );
         assert!(visible(&state));
+        // Run the cover and playlist edits independently of the other
+        // client's episode status edits and Home round trips.
+        if !is_video && spectrum {
+            album_cover_trial(&mut state, id).await;
+        }
+        click(&mut state, "browse-catalog-section").await;
         click(&mut state, shelf).await;
-        let rows = &surface(&state).page.as_ref().unwrap().titles;
+        if !is_video && !spectrum && surface(&state).mode == ViewMode::Posters {
+            click(&mut state, "catalog-sort-column-title").await;
+            assert_eq!(
+                surface(&state).page.as_ref().unwrap().titles[0].title,
+                "Quiet"
+            );
+            click(&mut state, "catalog-sort-column-title").await;
+        }
+        let data = surface(&state).page.as_ref().unwrap();
+        let rows = &data.titles;
+        assert_eq!(data.grid.as_ref().unwrap().cards.len(), rows.len());
         assert_eq!(rows.len(), if is_video { 1 } else { 2 });
         assert_eq!(rows[0].title, title);
-        click(&mut state, title).await;
+        let s = surface(&state);
+        let button_id = if s.mode == ViewMode::Wide || !is_video {
+            "catalog-details-0".to_string()
+        } else {
+            format!(
+                "poster-details-catalog-{}-{}-{}-0",
+                s.id,
+                s.nav.visit().serial,
+                id.0
+            )
+        };
+        click(&mut state, &button_id).await;
+        assert!(
+            shows_a_page(&state) && state.catalog.pending.is_none(),
+            "Details should not start playback"
+        );
+        if !spectrum {
+            let parent_kind = if is_video {
+                "tv.series"
+            } else {
+                "music.release"
+            };
+            let detail = surface(&state).detail.as_ref().unwrap();
+            let parent = detail
+                .overview
+                .as_ref()
+                .unwrap()
+                .parents
+                .iter()
+                .find(|p| p.kind == parent_kind)
+                .unwrap()
+                .target
+                .item
+                .0
+                .to_string();
+            click(&mut state, "catalog-owner-0").await;
+            let shown = &surface(&state).detail.as_ref().unwrap().summary;
+            assert_eq!(shown.target.item, parent);
+            assert_eq!(shown.kind, parent_kind);
+            let task = back(&mut state).task;
+            drive(&mut state, task).await;
+            if !is_video {
+                assert_eq!(
+                    surface(&state)
+                        .sequence
+                        .lineup
+                        .upcoming()
+                        .as_ref()
+                        .map(|slot| slot.title.title.as_str()),
+                    Some("Quiet"),
+                    "Back should restore the Songs order"
+                );
+            }
+        }
         let detail = surface(&state).detail.as_ref().unwrap();
         assert_eq!(detail.summary.title, title);
         if !is_video {
@@ -967,7 +1321,24 @@ async fn everyday_desktop(spectrum: bool) {
                     .is_some()
             );
             assert!(sequence::cue_clock(&state).unwrap() >= 1_000);
-            if spectrum {
+            if !spectrum {
+                for showing in [false, true] {
+                    let visit = surface(&state).token();
+                    send(
+                        &mut state,
+                        Message::Transport(visit, Transport::ShowLyrics),
+                    )
+                    .await;
+                    assert_eq!(
+                        sequence::display(&state),
+                        showing.then_some(sequence::Display::Lyrics)
+                    );
+                    assert_eq!(
+                        state.domains.player.state.playback_attempt,
+                        attempt
+                    );
+                }
+            } else {
                 for visible in [false, true] {
                     let visit = surface(&state).token();
                     send(
@@ -989,8 +1360,12 @@ async fn everyday_desktop(spectrum: bool) {
                     );
                 }
             }
-            let next =
-                surface(&state).sequence.lineup.upcoming().unwrap().number;
+            let next = surface(&state)
+                .sequence
+                .lineup
+                .upcoming()
+                .expect("next song from Browse")
+                .number;
             for (edit, expected) in [
                 (Transport::Sleep(Some(0)), None),
                 (Transport::Sleep(None), Some(next)),
@@ -1084,14 +1459,165 @@ async fn everyday_desktop(spectrum: bool) {
             eprintln!(
                 "Verified audio to video and back with the same occurrence and lyric sheet"
             );
+            if !spectrum {
+                let attempt = state.domains.player.state.playback_attempt;
+                let original = state.catalog.pending.as_ref().unwrap().id;
+                let current =
+                    surface(&state).sequence.lineup.current().unwrap().number;
+                for (control, kind) in [
+                    ("music-open-album", "music.release"),
+                    ("music-open-artist", "music.artist"),
+                ] {
+                    click(&mut state, control).await;
+                    assert!(minimized(&state));
+                    let page = surface(&state).detail.as_ref().unwrap();
+                    assert_eq!(page.summary.kind, kind);
+                    let output = state.catalog.output().unwrap();
+                    assert_eq!(
+                        output.sequence.lineup.current().unwrap().number,
+                        current
+                    );
+                    let visit = output.token();
+                    send(
+                        &mut state,
+                        Message::Transport(visit, Transport::Expand),
+                    )
+                    .await;
+                    assert!(!minimized(&state));
+                    assert_eq!(
+                        state.domains.player.state.playback_attempt,
+                        attempt
+                    );
+                    assert_eq!(
+                        state.catalog.pending.as_ref().unwrap().id,
+                        original
+                    );
+                }
+            }
         }
         stop(&mut state).await;
+        if is_video && !spectrum {
+            watched_trial(&mut state, id).await;
+        }
     }
     dispatch(
         &mut state,
         UiShellMessage::SelectDestination(Destination::Home).into(),
     )
     .await;
+    if !spectrum {
+        // This comes through actual discovery, including account-specific
+        // card facts. Keep both the Home caller and the last Browse library.
+        for (key, kind, library) in [
+            ("albums", "music.release", audio),
+            ("videos", "music.recording", audio),
+            ("anime", "tv.series", video),
+        ] {
+            let (owner, rows) = feed::current(&state).expect("Home loaded");
+            let row = rows
+                .iter()
+                .position(|s| s.key == key)
+                .expect("recent shelf");
+            let slot = rows[row]
+                .titles
+                .iter()
+                .position(|t| t.kind == kind)
+                .expect("recent title");
+            assert_eq!(rows[row].cards.len(), rows[row].titles.len());
+            let target = rows[row].titles[slot].target.clone();
+            assert_eq!(target.library, library.0.to_string());
+            let favorite = rows[row].cards[slot].favorite;
+            send(
+                &mut state,
+                Message::Feed(owner, feed::Event::Open(row, slot)),
+            )
+            .await;
+            assert_eq!(
+                surface(&state).detail.as_ref().unwrap().summary.target,
+                target
+            );
+            if key == "albums" {
+                let s = surface(&state);
+                let detail = s.detail.as_ref().unwrap();
+                let track = detail
+                    .overview
+                    .as_ref()
+                    .unwrap()
+                    .listening
+                    .as_ref()
+                    .expect("album bookmark");
+                assert_eq!(track.title.as_deref(), Some("Quiet"));
+                assert!(track.position_ms.is_some_and(|ms| ms > 1000));
+                let request =
+                    s.session().unwrap().album_window(detail).unwrap();
+                let resumed = s.connection.exchange(&request).await.unwrap();
+                let CatalogData::Children(children) = resumed.data else {
+                    panic!("album order required")
+                };
+                assert_eq!(children.revision, track.revision);
+                assert_eq!(children.entries[0].position, track.position);
+                assert_eq!(
+                    children.entries[0].child.item,
+                    track.item.0.to_string()
+                );
+            }
+            let label = if favorite { "Unfavorite" } else { "Favorite" };
+            detail_action(&mut state, "favorite", label).await;
+            assert_eq!(
+                desktop::back_label(&state).as_deref(),
+                Some("Back to Home")
+            );
+            let task = back(&mut state).task;
+            drive(&mut state, task).await;
+            assert_eq!(state.domains.ui.state.scope, Scope::Home);
+            assert_eq!(
+                state.domains.ui.state.library_surfaces.browse_library,
+                Some(audio)
+            );
+            let updated =
+                home_rows(&state).iter().find(|r| r.key == key).unwrap();
+            let slot = updated
+                .titles
+                .iter()
+                .position(|t| t.target == target)
+                .unwrap();
+            assert_ne!(updated.cards[slot].favorite, favorite);
+        }
+        let (owner, rows) = feed::current(&state).unwrap();
+        let row = rows
+            .iter()
+            .position(|r| r.key == "watching")
+            .expect("Continue anime");
+        let target = rows[row].titles[0].target.clone();
+        let at = rows[row].cards[0].position_ms;
+        assert!(at.is_some_and(|ms| ms > 0));
+        send(
+            &mut state,
+            Message::Feed(owner, feed::Event::Finish(row, 0)),
+        )
+        .await;
+        assert!(!visible(&state));
+        assert_eq!(state.domains.ui.state.scope, Scope::Home);
+        assert!(!home_rows(&state).iter().any(|r| r.key == "watching"));
+        let detail = feed::open_title(&mut state, target);
+        drive(&mut state, detail.task).await;
+        let viewer = surface(&state)
+            .detail
+            .as_ref()
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .viewer
+            .as_ref()
+            .unwrap();
+        assert!(viewer.finished);
+        assert_eq!(viewer.position_ms, at);
+        detail_action(&mut state, "mark", "Mark unwatched").await;
+        let task = back(&mut state).task;
+        drive(&mut state, task).await;
+        assert!(home_rows(&state).iter().any(|r| r.key == "watching"));
+    }
     dispatch(
         &mut state,
         UiShellMessage::SelectDestination(Destination::BrowseAll).into(),
@@ -1099,6 +1625,43 @@ async fn everyday_desktop(spectrum: bool) {
     .await;
     assert_eq!(state.domains.ui.state.scope, Scope::Library(audio));
     assert!(visible(&state));
+    if !spectrum {
+        dispatch(
+            &mut state,
+            UiShellMessage::SelectDestination(Destination::Home).into(),
+        )
+        .await;
+        let (owner, rows) = feed::current(&state).unwrap();
+        let row = rows.iter().position(|row| row.key == "albums").unwrap();
+        send(&mut state, Message::Feed(owner, feed::Event::Open(row, 0))).await;
+        let hint = surface(&state)
+            .detail
+            .as_ref()
+            .unwrap()
+            .overview
+            .as_ref()
+            .unwrap()
+            .listening
+            .as_ref()
+            .expect("album bookmark");
+        let at = hint.position_ms.unwrap();
+        let item = hint.item.0.to_string();
+        click(&mut state, "detail-action-order-play").await;
+        let opened = surface(&state).detail.as_ref().unwrap();
+        assert_eq!(opened.summary.title, "Quiet");
+        assert_eq!(opened.summary.target.item, item);
+        let active = state
+            .catalog
+            .pending
+            .as_ref()
+            .unwrap()
+            .active
+            .as_ref()
+            .unwrap();
+        assert_eq!(active.playback.resume_ms, Some(at));
+        advance(&mut state, false, at + 500).await;
+        stop(&mut state).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1118,14 +1681,80 @@ async fn standalone_recording() {
         .id;
     dispatch(
         &mut state,
+        UiShellMessage::SelectDestination(Destination::Home).into(),
+    )
+    .await;
+    assert!(home_rows(&state).iter().any(|r| r.key == "songs"));
+    assert!(!home_rows(&state).iter().any(|r| r.key == "listening"));
+    dispatch(
+        &mut state,
         UiShellMessage::SelectDestination(Destination::Browse(sound)).into(),
     )
     .await;
+    click(&mut state, "browse-catalog-section").await;
     click(&mut state, "Songs").await;
-    click(&mut state, "Piano").await;
-    click(&mut state, "Listen").await;
+    assert_eq!(
+        surface(&state).page.as_ref().unwrap().titles[0].title,
+        "Piano"
+    );
+    click(&mut state, "catalog-details-0").await;
+    click(&mut state, "detail-action-play").await;
     advance(&mut state, false, 3300).await;
     stop(&mut state).await;
+    dispatch(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Home).into(),
+    )
+    .await;
+    let (owner, rows) =
+        feed::current(&state).expect("Home for a standalone song");
+    let resume_row = rows
+        .iter()
+        .position(|r| r.key == "listening")
+        .expect("resume listening after stop");
+    let resumed = &rows[resume_row];
+    assert_eq!(resumed.titles[0].title, "Piano");
+    let at = resumed.cards[0].position_ms.expect("published bookmark");
+    assert!(at >= 1500);
+    send(
+        &mut state,
+        Message::Feed(owner, feed::Event::Play(resume_row, 0)),
+    )
+    .await;
+    assert!(plays(&state));
+    assert!(!surface(&state).replay);
+    let player = state
+        .catalog
+        .pending
+        .as_ref()
+        .unwrap()
+        .active
+        .as_ref()
+        .unwrap();
+    assert_eq!(player.playback.resume_ms, Some(at));
+    advance(&mut state, false, at + 500).await;
+    stop(&mut state).await;
+    dispatch(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Home).into(),
+    )
+    .await;
+    let (owner, rows) = feed::current(&state).unwrap();
+    let index = rows
+        .iter()
+        .position(|r| r.key == "songs")
+        .expect("songs outside albums");
+    let item = &rows[index].titles[0];
+    assert_eq!(item.title, "Piano");
+    assert_eq!(item.target.library, sound.0.to_string());
+    let from = Message::Feed(
+        owner,
+        feed::Event::More(index, item.target.library.clone()),
+    );
+    send(&mut state, from).await;
+    let s = surface(&state);
+    assert_eq!(s.shelf, "songs");
+    assert_eq!(s.page.as_ref().unwrap().titles[0].title, "Piano");
 }
 
 #[cfg(target_os = "linux")]
@@ -1135,3 +1764,115 @@ mod profiles;
 mod group;
 
 mod timing;
+
+/// Reuse the stopped episode, the server that scanned it and the real navigation
+/// controls. Manual marks must preserve this exact file's playback position.
+async fn watched_trial(state: &mut State, library: LibraryId) {
+    fn watched(state: &State) -> (bool, Option<u64>) {
+        let v = surface(state)
+            .detail
+            .as_ref()
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .viewer
+            .as_ref()
+            .unwrap();
+        (v.finished, v.position_ms)
+    }
+    fn first(state: &State, library: LibraryId) -> String {
+        let s = surface(state);
+        if s.mode == ViewMode::Wide {
+            "catalog-details-0".to_owned()
+        } else {
+            format!(
+                "poster-details-catalog-{}-{}-{}-0",
+                s.id,
+                s.nav.visit().serial,
+                library.0
+            )
+        }
+    }
+    let (before, pos) = watched(state);
+    assert!(!before && pos.is_some_and(|ms| ms > 0));
+    detail_action(state, "mark", "Mark watched").await;
+    assert_eq!(watched(state), (true, pos), "{:?}", surface(state).notice);
+    let task = back(state).task;
+    drive(state, task).await;
+    let s = surface(state);
+    assert!(s.page.as_ref().unwrap().grid.as_ref().unwrap().cards[0].finished);
+    click(state, "browse-catalog-section").await;
+    click(state, "Series").await;
+    let show = first(state, library);
+    click(state, &show).await;
+    let count = |s: &State| {
+        surface(s)
+            .detail
+            .as_ref()
+            .unwrap()
+            .overview
+            .as_ref()
+            .unwrap()
+            .watched
+    };
+    let badge = |s: &State| {
+        surface(s).inline.titles().find_map(|(t, facts)| {
+            (t.kind == "tv.episode").then_some(facts?.finished)
+        })
+    };
+    assert_eq!(count(state), 1);
+    assert_eq!(badge(state), Some(true));
+    let next = |s: &State| {
+        surface(s)
+            .detail
+            .as_ref()
+            .unwrap()
+            .overview
+            .as_ref()
+            .unwrap()
+            .following
+            .clone()
+    };
+    assert!(
+        next(state).is_none(),
+        "a manual mark should advance past a saved position"
+    );
+    for accept in [false, true] {
+        detail_action(state, "mark", "Mark episodes…").await;
+        assert!(
+            matches!(surface(state).watch, watch::Panel::Choice),
+            "series status should offer both actions before editing"
+        );
+        click(state, "mark-off").await;
+        let watch::Panel::Confirm(plan) = &surface(state).watch else {
+            panic!("missing preview {:?}", surface(state).notice)
+        };
+        assert_eq!((plan.changed, plan.resolved, plan.watched), (1, 1, false));
+        assert_eq!(count(state), 1);
+        click(
+            state,
+            if accept {
+                "mark-confirm"
+            } else {
+                "mark-cancel"
+            },
+        )
+        .await;
+        assert!(!surface(state).watch.visible());
+        assert_eq!(count(state), if accept { 0 } else { 1 });
+        assert_eq!(badge(state), Some(!accept));
+        if accept {
+            assert_eq!(next(state).unwrap().position_ms, pos);
+        } else {
+            assert!(next(state).is_none());
+        }
+    }
+    let task = back(state).task;
+    drive(state, task).await;
+    click(state, "browse-catalog-section").await;
+    click(state, "Episodes").await;
+    let episode = first(state, library);
+    click(state, &episode).await;
+    assert_eq!(watched(state), (false, pos));
+}

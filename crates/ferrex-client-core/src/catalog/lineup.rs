@@ -210,6 +210,42 @@ impl CatalogLineup {
         true
     }
 
+    /// A continuation may arrive after the user shuffles, but never append
+    /// results from an old cursor to a manually edited order.
+    pub fn follows_source(&self, count: u64) -> bool {
+        if self.rows.len() as u64 != count
+            || self.serial != count
+            || self.inverse.is_some()
+        {
+            return false;
+        }
+        match &self.original {
+            Some(order) => order.iter().copied().eq(1..=count),
+            None => self.rows.iter().map(|row| row.number).eq(1..=count),
+        }
+    }
+
+    /// Extend a paged queue. Keep the current item and its next authorized
+    /// transition stable while mixing new arrivals into the unplayed tail.
+    pub fn append_page(
+        &mut self,
+        titles: Vec<CatalogTitle>,
+        seed: u64,
+    ) -> bool {
+        let start = self
+            .destination(false, true)
+            .filter(|i| *i > self.index)
+            .unwrap_or(self.index)
+            + 1;
+        if !self.insert(titles, false) {
+            return false;
+        }
+        if self.original.is_some() {
+            self.mix_from(start, seed);
+        }
+        true
+    }
+
     /// A viewer addition is a single undoable edit, including a whole album.
     /// Loading pages of the initial queue uses insert instead.
     pub fn enqueue(&mut self, titles: Vec<CatalogTitle>, next: bool) -> bool {
@@ -594,18 +630,38 @@ impl CatalogLineup {
                 .unwrap_or_default();
         } else if self.rows.len() > 1 {
             self.original = Some(self.rows.iter().map(|s| s.number).collect());
-            let mut state = seed;
-            let start = self.index + 1;
-            for i in (start + 1..self.rows.len()).rev() {
-                state = state
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                let span = (i + 1 - start) as u128;
-                self.rows.swap(
-                    i,
-                    start + ((u128::from(state) * span) >> 64) as usize,
-                );
-            }
+            self.mix_from(self.index + 1, seed);
+        }
+    }
+
+    /// Shuffle a newly loaded album or artist before opening any recording.
+    /// Unlike the transport toggle this includes the first song in the draw.
+    pub fn start_shuffled(&mut self, seed: u64) -> bool {
+        if self.index != 0
+            || self.original.is_some()
+            || self.rows.is_empty()
+            || self.rows.iter().any(|r| r.title.kind != "music.recording")
+        {
+            return false;
+        }
+        if self.rows.len() > 1 {
+            self.inverse = None;
+            self.original = Some(self.rows.iter().map(|s| s.number).collect());
+            self.mix_from(0, seed);
+            self.resume.changed();
+        }
+        true
+    }
+
+    fn mix_from(&mut self, start: usize, seed: u64) {
+        let mut state = seed;
+        for i in (start + 1..self.rows.len()).rev() {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let span = (i + 1 - start) as u128;
+            self.rows
+                .swap(i, start + ((u128::from(state) * span) >> 64) as usize);
         }
     }
 
@@ -905,6 +961,50 @@ mod tests {
         let mut foreign = title(2, true);
         foreign.target.library = uuid::Uuid::from_u128(9).to_string();
         assert!(!q.insert(vec![foreign], true));
+    }
+
+    #[test]
+    fn catalog_more_pages_mix_after_the_prepared_occurrence_and_restore_in_order()
+     {
+        let mut q = CatalogLineup::default();
+        assert!(q.insert(vec![title(1, true); 50], false));
+        q.choose(39).unwrap();
+        q.shuffle(84);
+        assert!(q.follows_source(50));
+        let next = q.upcoming().unwrap();
+        let playing = q.window(0, 40);
+        assert!(q.append_page(vec![title(1, true); 50], 9));
+        assert_eq!(q.window(0, 40).rows, playing.rows);
+        assert_eq!(q.upcoming(), Some(next.clone()));
+        assert!(q.window(40, 10).rows.iter().any(|r| r.number > 50));
+        assert!(q.follows_source(100));
+        assert!(q.commit_upcoming(39, next.number));
+        q.shuffle(5);
+        assert!(q.window(0, 100).rows.iter().map(|r| r.number).eq(1..=100));
+        assert_eq!(q.current(), Some(&next));
+        assert!(q.move_before(7, 2));
+        q.shuffle(91);
+        assert!(!q.follows_source(100));
+    }
+
+    #[test]
+    fn catalog_initial_shuffle_can_select_any_occurrence_including_later_pages()
+    {
+        let mut q = CatalogLineup::default();
+        assert!(q.insert(vec![title(1, true); 100], false));
+        assert!(q.start_shuffled(33));
+        let first = q.current().unwrap().number;
+        assert_ne!(first, 1);
+        assert!(q.window(0, 8).rows.iter().any(|r| r.number > 50));
+        assert_eq!(q.window(0, 0).index, 0);
+        q.shuffle(1);
+        assert_eq!(q.current().unwrap().number, first);
+        assert!(q.window(0, 100).rows.iter().map(|r| r.number).eq(1..=100));
+        let mut q = CatalogLineup::default();
+        let mut episode = title(1, true);
+        episode.kind = "tv.episode".into();
+        assert!(q.insert(vec![episode], false));
+        assert!(!q.start_shuffled(3));
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::domains::ui::{
 
 pub(super) mod detail;
 
-fn kind(code: &str) -> &str {
+pub(super) fn kind(code: &str) -> &str {
     match code {
         "film.movie" => "Movie",
         "tv.series" => "Series",
@@ -61,38 +61,53 @@ impl Surface {
         title: &CatalogTitle,
         size: Size,
     ) -> Element<'static, UiMessage> {
-        let corner = picture::corner(size);
-        if let Some(handle) = title
+        let handle = title
             .cover_path
             .as_ref()
-            .and_then(|path| self.covers.get(path))
-        {
-            // It keeps its shape and leaves some of its place empty, so that
-            // the corners are its own.
-            let picture = image(handle.clone())
-                .content_fit(ContentFit::Contain)
-                .expand(true)
-                .border_radius(corner);
-            container(picture)
-                .center_x(size.width)
-                .center_y(size.height)
-                .into()
-        } else {
-            container(crate::common::ui_utils::icon_text_with_size(
-                if title.kind == "music.folder" {
-                    Icon::Folder
-                } else if title.kind.starts_with("music.") {
-                    Icon::Music
-                } else {
-                    Icon::Video
-                },
-                32.,
-            ))
+            .and_then(|path| self.covers.get(path));
+        scoped_cover(title, size, handle, self.pictures.pending(title))
+    }
+}
+
+pub(super) fn scoped_cover(
+    title: &CatalogTitle,
+    size: Size,
+    handle: Option<&iced::widget::image::Handle>,
+    pending: bool,
+) -> Element<'static, UiMessage> {
+    let corner = picture::corner(size);
+    if let Some(handle) = handle {
+        // It keeps its shape and leaves some of its place empty, so that
+        // the corners are its own.
+        let picture = image(handle.clone())
+            .content_fit(ContentFit::Contain)
+            .expand(true)
+            .border_radius(corner);
+        container(picture)
             .center_x(size.width)
             .center_y(size.height)
+            .into()
+    } else if pending {
+        container(Space::new())
+            .width(size.width)
+            .height(size.height)
             .style(cover(corner))
             .into()
-        }
+    } else {
+        container(crate::common::ui_utils::icon_text_with_size(
+            if title.kind == "music.folder" {
+                Icon::Folder
+            } else if title.kind.starts_with("music.") {
+                Icon::Music
+            } else {
+                Icon::Video
+            },
+            32.,
+        ))
+        .center_x(size.width)
+        .center_y(size.height)
+        .style(cover(corner))
+        .into()
     }
 }
 
@@ -531,11 +546,10 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                 Action::MoveQueue,
             ));
         }
-        buttons.push(Control::new(
-            "playlists",
-            "Playlists",
-            Action::Lists(ListInput::Index),
-        ));
+        let (label, input) = playlists::group::label(s)
+            .map(|label| (label, ListInput::Group))
+            .unwrap_or(("Playlists", ListInput::Index));
+        buttons.push(Control::new("playlists", label, Action::Lists(input)));
         if s.controls.resume_queue
             && !state.interface_mode.is_tenfoot()
             && s.selected().is_some_and(|folder| folder.family == "music")
@@ -646,6 +660,11 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                     });
                 }
             }
+            if !state.interface_mode.is_tenfoot()
+                && let Some((label, action)) = watch::action_for(s)
+            {
+                buttons.push(Control::new("mark", label, action));
+            }
             if s.local_video()
                 && detail.collection_video.is_some()
                 && matches!(
@@ -736,14 +755,23 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                     Action::Enqueue(false),
                 ));
             }
-            if let Some((key, label)) = sequence::preferred(detail) {
+            if let Some((key, label)) = sequence::displayed(s, detail) {
+                let enabled =
+                    playback::supported(state) && playback::can_start(state);
                 buttons.push(
                     Control::new("order-play", label, Action::PlayOrder(key))
-                        .primary(
-                            playback::supported(state)
-                                && playback::can_start(state),
-                        ),
+                        .primary(enabled),
                 );
+                if let Some(label) = sequence::shuffle_label(s, key) {
+                    buttons.push(Control {
+                        enabled,
+                        ..Control::new(
+                            "shuffle-order",
+                            label,
+                            Action::ShuffleOrder(key),
+                        )
+                    });
+                }
             }
             if s.local_video()
                 && title.kind == "tv.series"
@@ -1012,18 +1040,48 @@ pub(crate) fn browse_targets(state: &State) -> Vec<nav::Target> {
     results
 }
 
+pub(super) fn tools(state: &State, s: &Surface) -> Vec<(&'static str, Action)> {
+    controls(state, s)
+        .into_iter()
+        .filter_map(|control| {
+            matches!(
+                control.action,
+                Action::Retry
+                    | Action::Refresh
+                    | Action::Downloads
+                    | Action::Transfer(_)
+                    | Action::MoveQueue
+                    | Action::ResumeQueue
+            )
+            .then_some((control.label, control.action))
+        })
+        .chain(s.can_draft_from_browse().then_some((
+            "New smart playlist…",
+            Action::Lists(ListInput::Draft),
+        )))
+        .collect()
+}
+
 pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
+    if let Some(content) = desktop::content(state) {
+        return content;
+    }
+
     let Some(s) = active(state) else {
         return Space::new().into();
     };
     if detail::shows(state, s) {
-        return detail::view(state, s);
+        let kit = state.domains.ui.state.size_provider.kit();
+        return ferrex_player_kit::over(
+            detail::view(state, s),
+            watch::question(&kit, s),
+        );
     }
     let scale = state.domains.ui.state.size_provider.scale;
     let (geo, inset) = geometry(state, s.mode);
     let horizontal = iced::Padding::ZERO.left(inset).right(inset);
     if !state.interface_mode.is_tenfoot()
-        && s.selected().is_some_and(|f| f.family == "music")
+        && s.is_collection()
         && (s.lists.visible || s.room_controls || s.transfer.visible)
     {
         return listening::view(state, s, horizontal);
@@ -1173,9 +1231,11 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
                     facts = facts
                         .push(caption(format!("{} completed plays", v.plays)));
                 }
-                if let Some(ms) =
-                    v.position_ms.filter(|ms| !v.finished && *ms > 0)
-                {
+                if let Some(ms) = v.position_ms.filter(|ms| {
+                    *ms > 0
+                        && (!v.finished
+                            || !detail.summary.kind.starts_with("music."))
+                }) {
                     facts = facts.push(caption(format!(
                         "Resume at {}:{:02}",
                         ms / 60000,

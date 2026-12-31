@@ -8,7 +8,7 @@
 mod inline;
 mod rows;
 #[cfg(test)]
-mod tests;
+pub(in crate::domains::ui::catalog) mod tests;
 
 use super::*;
 use crate::domains::ui::views::detail::{
@@ -30,7 +30,7 @@ use inline::{Reading, Topic};
 /// Whether this page takes the place of the library's own controls.
 pub(in super::super) fn shows(state: &State, s: &Surface) -> bool {
     !state.interface_mode.is_tenfoot()
-        && s.is_collection()
+        && (s.is_collection() || (s.browser.enabled && s.video_profile()))
         && matches!(s.nav.visit().route, CatalogRoute::Detail { .. })
         && !s.lists.visible
         && !s.room_controls
@@ -46,10 +46,20 @@ enum Shape {
     Poster,
 }
 
-fn shape(kind: &str, video: bool) -> Shape {
-    match kind {
-        "tv.episode" => Shape::Still,
-        "music.recording" if video => Shape::Still,
+// Choose the frame from the available artwork, before waiting for its bytes.
+// A music video may only have an album cover and an episode a series poster.
+fn shape(s: &Surface, title: &CatalogTitle) -> Shape {
+    if let Some(still) = front(s, title) {
+        return if still.width > still.height {
+            Shape::Still
+        } else if still.width == still.height {
+            Shape::Square
+        } else {
+            Shape::Poster
+        };
+    }
+    match title.kind.as_str() {
+        "tv.episode" if title.cover_path.is_none() => Shape::Still,
         kind if kind.starts_with("music.") => Shape::Square,
         _ => Shape::Poster,
     }
@@ -81,11 +91,41 @@ fn plan(state: &State, shape: Shape) -> DetailLayoutPlan {
     plan
 }
 
+fn front<'a>(s: &'a Surface, title: &CatalogTitle) -> Option<&'a CatalogImage> {
+    // The reply may mask the episode or change the still. Only this detail
+    // decides which art can stay once the reply arrives.
+    let matches = |t: &CatalogTitle| {
+        t.target == title.target && t.revision == title.revision
+    };
+    match &s.detail {
+        Some(d) if matches(&d.summary) => artwork::Picture::frame(d),
+        None if s.inline.opening.as_ref().is_some_and(matches) => {
+            s.inline.opening_frame.as_ref()
+        }
+        _ => None,
+    }
+}
+
 fn picture_of(s: &Surface, title: &CatalogTitle) -> DetailArtwork {
-    let handle = title
-        .cover_path
-        .as_ref()
-        .and_then(|path| s.covers.get(path))
+    let still = front(s, title).and_then(|shot| s.covers.get(&shot.path));
+    picture_for(s, title, still)
+}
+
+fn picture_with_still(
+    s: &Surface,
+    title: &CatalogTitle,
+    card: Option<&CatalogCard>,
+) -> DetailArtwork {
+    picture_for(s, title, s.still(title, card))
+}
+
+fn picture_for(
+    s: &Surface,
+    title: &CatalogTitle,
+    frame: Option<&image::Handle>,
+) -> DetailArtwork {
+    let handle = frame
+        .or_else(|| title.cover_path.as_ref().and_then(|p| s.covers.get(p)))
         .cloned();
     DetailArtwork::Cover {
         handle,
@@ -107,7 +147,11 @@ fn clock(ms: u64) -> String {
 /// Where somebody stopped, while the title is not over.
 fn position(detail: &CatalogDetail) -> Option<u64> {
     let viewer = detail.media.as_ref()?.viewer.as_ref()?;
-    viewer.position_ms.filter(|ms| !viewer.finished && *ms > 0)
+    // Watched is per work. An unfinished rewatch still owns a file bookmark.
+    viewer.position_ms.filter(|ms| {
+        *ms > 0
+            && (!viewer.finished || !detail.summary.kind.starts_with("music."))
+    })
 }
 
 /// Why nothing plays, if nothing does.
@@ -131,15 +175,24 @@ struct Placed {
     lead: Option<Control>,
     side: Vec<Control>,
     more: Vec<Control>,
-    back: Option<Control>,
     /// A save that was not confirmed stays in the open.
     save: Option<Control>,
     rates: bool,
 }
 
 /// Beside what plays, the first of these that the page has.
-const SIDE: [&str; 5] =
-    ["start", "play-next", "add-queue", "favorite", "radio"];
+const SIDE: [&str; 10] = [
+    "start",
+    "play-next",
+    "add-queue",
+    "collection",
+    "favorite",
+    "shuffle-order",
+    "mark",
+    "radio",
+    "view",
+    "download",
+];
 
 fn place(
     all: Vec<Control>,
@@ -153,7 +206,8 @@ fn place(
                 && detail.orderings.iter().any(|o| o == control.id)
         });
         match control.id {
-            "back" => placed.back = Some(control),
+            // The global header owns Back, including its keyboard shortcut.
+            "back" => {}
             "save" => placed.save = Some(control),
             "rate" => placed.rates = true,
             // They have a place of their own further down.
@@ -167,9 +221,22 @@ fn place(
     }
     // Without a place to go on from, Play and From start are the same.
     let begun = detail.and_then(position).is_some();
+    if !begun
+        && detail
+            .and_then(|d| d.media.as_ref()?.viewer.as_ref())
+            .is_some()
+    {
+        placed.more.retain(|control| control.id != "start");
+    }
     // A line below what plays makes it wide. The row should still fit beside
     // the picture, so that no empty hero stands above it.
-    let wide = begun || placed.lead.as_ref().is_some_and(|c| !c.enabled);
+    let guided = detail.is_some_and(|d| {
+        d.overview
+            .as_ref()
+            .is_some_and(|o| o.following.is_some() || o.listening.is_some())
+    });
+    let wide =
+        begun || guided || placed.lead.as_ref().is_some_and(|c| !c.enabled);
     let room = if wide { room.min(1) } else { room };
     for id in SIDE.into_iter().filter(|id| begun || *id != "start") {
         if placed.side.len() < room
@@ -183,6 +250,37 @@ fn place(
 
 /// What a control is called here. The state it shows needs a name beside it,
 /// now that it does not stand among others of its kind.
+fn episode_action(detail: &CatalogDetail) -> Option<(String, String)> {
+    let overview = detail.overview.as_ref()?;
+    let target = overview.following.as_ref()?;
+    let label = if target.film {
+        "film".to_owned()
+    } else {
+        match (&target.episode, target.season) {
+            (Some(episode), Some(season)) => format!("S{season} E{episode}"),
+            (Some(episode), None) => format!("episode {episode}"),
+            _ => "episode".to_owned(),
+        }
+    };
+    let verb = if target.position_ms.is_some() {
+        "Resume"
+    } else if target.gap || overview.watched == 0 {
+        "Play"
+    } else {
+        "Next"
+    };
+    let hint = if let Some(ms) = target.position_ms {
+        format!("From {}", clock(ms))
+    } else if target.gap {
+        "Gap before this episode".to_owned()
+    } else {
+        ordering_label(&target.scheme)
+            .map(|(_, label)| label.to_owned())
+            .unwrap_or_default()
+    };
+    Some((format!("{verb} {label}"), hint))
+}
+
 fn named(control: &Control, detail: &CatalogDetail) -> String {
     let word = control.label;
     match control.id {
@@ -195,8 +293,21 @@ fn named(control: &Control, detail: &CatalogDetail) -> String {
                 None => "Play".into(),
             }
         }
+        "order-play" if matches!(control.action, Action::PlaySuggested) => {
+            episode_action(detail)
+                .map(|(label, _)| label)
+                .unwrap_or_else(|| word.into())
+        }
+        "order-play"
+            if detail.overview.as_ref().is_some_and(|o| {
+                o.watched > 0 && o.watched == o.episodes.saturating_add(o.films)
+            }) =>
+        {
+            "Watch again".into()
+        }
         "start" if word == "Resume track" => "Resume".into(),
         "playlists" if !detail.choices.is_empty() => "Add to playlist…".into(),
+        "collection" => "Save".into(),
         "bitrate" => format!("Audio · {word}"),
         "gain" => format!("Volume · {word}"),
         _ => word.into(),
@@ -209,7 +320,12 @@ fn icon_of(control: &Control) -> Option<Icon> {
         "start" if control.label == "Resume track" => Icon::Play,
         "start" => Icon::RotateCcw,
         "favorite" => Icon::Heart,
+        "collection" => Icon::Bookmark,
+        "mark" => Icon::CircleCheck,
+        "shuffle-order" => Icon::Shuffle,
         "radio" => Icon::Radio,
+        "download" => Icon::Download,
+        "view" => Icon::Info,
         "play-next" => Icon::ListStart,
         "add-queue" => Icon::ListEnd,
         _ => return None,
@@ -235,15 +351,40 @@ fn button_of(
             button
         }
     } else {
+        let suggestion = match &control.action {
+            Action::PlaySuggested => {
+                episode_action(detail).map(|(_, hint)| hint)
+            }
+            Action::ResumeAlbum => detail
+                .overview
+                .as_ref()
+                .and_then(|o| o.listening.as_ref())
+                .map(|track| {
+                    track
+                        .position_ms
+                        .map(clock)
+                        .into_iter()
+                        .chain(track.title.clone())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                }),
+            _ => None,
+        };
         let message = s.click(control.action);
         let button = if lead {
             DetailAction::primary(id, word, message)
         } else {
             DetailAction::secondary(id, word, message)
         };
-        match position(detail).filter(|_| resumes) {
-            Some(ms) => button.with_subtitle(format!("From {}", clock(ms))),
-            None => button,
+        if let Some(hint) = suggestion
+            && !hint.is_empty()
+        {
+            button.with_subtitle(hint)
+        } else {
+            match position(detail).filter(|_| resumes) {
+                Some(ms) => button.with_subtitle(format!("From {}", clock(ms))),
+                None => button,
+            }
         }
     };
     match icon {
@@ -258,14 +399,53 @@ fn actions(
     detail: &CatalogDetail,
     placed: &mut Placed,
 ) -> Vec<DetailAction> {
-    let lead = placed.lead.take();
+    let mut lead = placed.lead.take();
+    if let Some(play) = &mut lead
+        && let Action::PlayOrder(scheme) = play.action
+        && let Some(at) =
+            detail.overview.as_ref().and_then(|o| o.following.as_ref())
+        && at.scheme == scheme
+    {
+        if at.position > 0 {
+            placed.more.insert(
+                0,
+                Control::new(
+                    "first-episode",
+                    "Play from the beginning",
+                    Action::PlayOrder(scheme),
+                )
+                .primary(play.enabled),
+            );
+        }
+        play.action = Action::PlaySuggested;
+    } else if let Some(play) = &mut lead
+        && matches!(play.action, Action::PlayOrder("album"))
+        && let Some(track) =
+            detail.overview.as_ref().and_then(|o| o.listening.as_ref())
+    {
+        placed.more.insert(
+            0,
+            Control::new(
+                "first-track",
+                "Play album from start",
+                Action::PlayOrder("album"),
+            )
+            .primary(play.enabled),
+        );
+        play.label = if track.position_ms.is_some() {
+            "Resume album"
+        } else {
+            "Continue album"
+        };
+        play.action = Action::ResumeAlbum;
+    }
     let lead = lead.map(|control| button_of(state, s, control, detail, true));
     let side = std::mem::take(&mut placed.side);
     let side = side
         .into_iter()
         .map(|control| button_of(state, s, control, detail, false));
     let mut row: Vec<_> = lead.into_iter().chain(side).collect();
-    let lines: Vec<_> = std::mem::take(&mut placed.more)
+    let mut lines: Vec<_> = std::mem::take(&mut placed.more)
         .into_iter()
         .map(|control| {
             let word = named(&control, detail);
@@ -277,6 +457,12 @@ fn actions(
             }
         })
         .collect();
+    if cover_editor::allowed(s) {
+        lines.push(DetailActionMenuItem::new(
+            "Edit cover…",
+            s.click(Action::EditCover(cover_editor::Input::Show)),
+        ));
+    }
     if !lines.is_empty() {
         let mut more = DetailAction::menu("more", "More", lines);
         more.narrow = true;
@@ -438,7 +624,10 @@ fn pills(detail: &CatalogDetail) -> Vec<DetailMetadataPill> {
     };
     let title = &detail.summary;
     let notes = detail.media.as_ref();
-    let line = title.byline.as_deref().map(rows::Line::read);
+    let length = title
+        .byline
+        .as_deref()
+        .and_then(|s| rows::Line::read(s).length);
     if !title.available {
         pills.push(DetailMetadataPill::playback_state(
             "Unavailable",
@@ -447,6 +636,42 @@ fn pills(detail: &CatalogDetail) -> Vec<DetailMetadataPill> {
     }
     let year = detail.published_on.as_ref().and_then(|date| date.get(..4));
     pills.extend(year.map(|year| first(year.to_owned())));
+    if let Some(overview) = &detail.overview {
+        for (count, word) in [
+            (overview.seasons, "season"),
+            (overview.episodes, "episode"),
+            (overview.films, "film"),
+            (overview.albums, "album"),
+            (overview.tracks, "track"),
+            (overview.discs, "disc"),
+        ] {
+            if count > 0 && (word != "disc" || count > 1) {
+                let suffix = if count == 1 { "" } else { "s" };
+                pills.push(first(format!("{count} {word}{suffix}")));
+            }
+        }
+        // A recording can carry an exact clock in its byline. Avoid a
+        // second, rounded version of the same running time.
+        if let Some(ms) = overview.duration_ms.filter(|_| length.is_none()) {
+            let total = ms.saturating_add(30_000) / 60_000;
+            let duration = match total {
+                0 => clock(ms),
+                1..=59 => format!("{total} min"),
+                _ if total % 60 == 0 => format!("{} hr", total / 60),
+                _ => format!("{} hr {} min", total / 60, total % 60),
+            };
+            pills.push(first(duration));
+        }
+        if overview.watched > 0 {
+            pills.push(
+                DetailMetadataPill::playback_state(
+                    format!("{} watched", overview.watched),
+                    DetailTone::Success,
+                )
+                .with_icon(Icon::Check),
+            );
+        }
+    }
     if let Some(track) = notes.and_then(|notes| notes.track) {
         let disc = notes.and_then(|notes| notes.disc);
         pills.push(first(match disc {
@@ -454,7 +679,7 @@ fn pills(detail: &CatalogDetail) -> Vec<DetailMetadataPill> {
             None => format!("Track {track}"),
         }));
     }
-    if let Some(length) = line.and_then(|line| line.length) {
+    if let Some(length) = length {
         pills.push(first(length.to_owned()));
     }
     let Some(notes) = notes else {
@@ -473,9 +698,11 @@ fn pills(detail: &CatalogDetail) -> Vec<DetailMetadataPill> {
         } else {
             "Watched"
         };
+        // A later manual Unwatched mark keeps prior play counts.
         let words = match viewer.plays {
-            0 => None,
-            1 => Some(word.to_owned()),
+            _ if !title.kind.starts_with("music.") && !viewer.finished => None,
+            0 if title.kind.starts_with("music.") || !viewer.finished => None,
+            0 | 1 => Some(word.to_owned()),
             n => Some(format!("{word} {n} times")),
         };
         pills.extend(words.map(|words| {
@@ -580,10 +807,116 @@ fn model(
             vec![DetailAction::disabled("play", "Play").with_icon(Icon::Play)];
         return model;
     };
+    if let Some(words) = notes
+        .and_then(|n| n.synopsis.as_ref())
+        .filter(|w| !w.trim().is_empty())
+    {
+        model
+            .sections
+            .push(DetailSection::Overview(DetailOverviewSection {
+                title: "Synopsis".into(),
+                body: words.clone(),
+            }));
+    }
     model.metadata = pills(detail);
+    // Use the server's viewer-specific suggestion. A visible row can be
+    // from another order or season and may contain a different cut.
+    if let Some(Control {
+        action: Action::PlayOrder(scheme),
+        ..
+    }) = &placed.lead
+        && let Some(next) =
+            detail.overview.as_ref().and_then(|o| o.following.as_ref())
+        && next.scheme == *scheme
+    {
+        model.action_heading = next.title.clone();
+    }
     model.actions = actions(state, s, detail, placed);
     model.show_watch_menu(state.domains.ui.state.navigation.watch_menu());
     model
+}
+
+/// Prefer the placement on this detail over a search by label. Several
+/// editions can have the same name. A missing or ambiguous relationship
+/// keeps the ordinary chooser, including on servers without parent links.
+fn owner_links(detail: &CatalogDetail) -> Vec<(String, Icon, Input)> {
+    let parents = detail
+        .overview
+        .as_ref()
+        .map_or(&[][..], |o| o.parents.as_slice());
+    let mut owners = owners(detail);
+    // A verified placement still leads back to its parent when a title
+    // has no text credits. Never select one of several editions by name.
+    let parent = match detail.summary.kind.as_str() {
+        "tv.season" | "tv.episode" => Some(("tv.series", Icon::Tv, "series")),
+        "music.recording" => Some(("music.release", Icon::Disc3, "albums")),
+        _ => None,
+    };
+    if let Some((kind, icon, axis)) = parent
+        && !owners.iter().any(|(_, _, t)| t.opens == Some(kind))
+    {
+        let mut links = parents.iter().filter(|p| p.kind == kind);
+        if let (Some(p), None) = (links.next(), links.next()) {
+            owners
+                .insert(0, (p.title.clone(), icon, item(axis, &p.title, kind)));
+        }
+    }
+    let has_artist = owners
+        .iter()
+        .any(|(_, _, topic)| topic.opens == Some("music.artist"));
+    let has_franchise = owners
+        .iter()
+        .any(|(_, _, topic)| topic.opens == Some("tv.franchise"));
+    let mut inputs = owners
+        .into_iter()
+        .map(|(word, icon, to)| {
+            let mut matches = parents.iter().filter(|p| {
+                to.opens == Some(p.kind.as_str())
+                    && (p.kind != "music.artist"
+                        || p.title.to_lowercase() == word.to_lowercase())
+            });
+            if let (Some(p), None) = (matches.next(), matches.next()) {
+                (
+                    p.title.clone(),
+                    icon,
+                    Input::Open(p.target.item.0.to_string()),
+                )
+            } else {
+                (word, icon, Input::Topic(to))
+            }
+        })
+        .collect::<Vec<_>>();
+    // A placement can arrive without a display credit. Preserve the
+    // precise artist or franchise ID even when a label is shared.
+    for (kind, shown, icon, limit) in [
+        ("music.artist", has_artist, Icon::User, 3),
+        ("tv.franchise", has_franchise, Icon::Layers, 3),
+    ] {
+        if !shown {
+            inputs.extend(
+                parents.iter().filter(|p| p.kind == kind).take(limit).map(
+                    |p| {
+                        (
+                            p.title.clone(),
+                            icon,
+                            Input::Open(p.target.item.0.to_string()),
+                        )
+                    },
+                ),
+            );
+        }
+    }
+    if detail.summary.kind == "tv.episode" {
+        let mut seasons = parents.iter().filter(|p| p.kind == "tv.season");
+        if let (Some(p), None) = (seasons.next(), seasons.next()) {
+            inputs.push((
+                p.title.clone(),
+                Icon::Layers,
+                Input::Open(p.target.item.0.to_string()),
+            ));
+        }
+    }
+    inputs
 }
 
 /// Where the title belongs, and what somebody thinks of it, on one line.
@@ -593,13 +926,13 @@ fn belongs(
     detail: &CatalogDetail,
     rates: bool,
 ) -> Option<Element<'static, UiMessage>> {
-    let owners = owners(detail).into_iter().enumerate();
+    let owners = owner_links(detail).into_iter().enumerate();
     let mut all: Vec<Element<'static, UiMessage>> = owners
         .map(|(at, (word, icon, to))| {
             action(kit, word)
                 .icon(icon)
                 .id(format!("catalog-owner-{at}"))
-                .on_press(s.click(Action::Inline(Input::Topic(to))))
+                .on_press(s.click(Action::Inline(to)))
                 .into()
         })
         .collect();
@@ -635,22 +968,23 @@ fn stars(s: &Surface, kit: &Kit, rating: u8) -> Element<'static, UiMessage> {
 /// The picture behind the page, under the same shade as behind a film.
 fn ground(s: &Surface, title: &CatalogTitle) -> Element<'static, UiMessage> {
     let wide = s.detail.as_ref().and_then(|detail| {
-        let mut art = detail.artwork.iter();
-        let backdrop = art.find(|image| image.slot == "backdrop")?;
+        let backdrop = artwork::Picture::scene(detail)?;
         s.covers.get(&backdrop.path)
     });
-    let cover = title.cover_path.as_ref().and_then(|p| s.covers.get(p));
-    let picture: Element<'static, UiMessage> = match wide.or(cover) {
-        Some(handle) => image(handle.clone())
-            .content_fit(ContentFit::Cover)
+    let Some(wide) = wide else {
+        let cover = title.cover_path.as_ref().and_then(|p| s.covers.get(p));
+        let background = artwork::wash(cover);
+        return container(Space::new())
             .width(Length::Fill)
             .height(Length::Fill)
-            .into(),
-        None => Space::new().width(Length::Fill).height(Length::Fill).into(),
+            .style(move |_| container::Style::default().background(background))
+            .into();
     };
-    // A cover is small and square. Stretched over the window it only lends
-    // its colours.
-    let least = if wide.is_some() { 0.72 } else { 0.86 };
+    let picture = image(wide.clone())
+        .content_fit(ContentFit::Cover)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    let least = 0.72;
     let shade = container(Space::new())
         .width(Length::Fill)
         .height(Length::Fill)
@@ -693,15 +1027,14 @@ pub(super) fn view<'a>(
                 "Try again, or go back to the library.",
             )
         };
-        let back = action(kit, "Back").on_press(s.click(Action::Back));
         let again = action(kit, "Try again")
             .on_press_maybe((!s.busy).then(|| s.click(Action::Refresh)));
-        return page.action(back).action(again).into();
+        return page.action(again).into();
     };
-    let video = detail
-        .and_then(|detail| detail.media.as_ref())
-        .is_some_and(|notes| notes.video);
-    let plan = plan(state, shape(&title.kind, video));
+    if s.editor.visible {
+        return cover_editor::view(state, s, title);
+    }
+    let plan = plan(state, shape(s, title));
     // Two beside what plays fit a wide page. A narrow one has More.
     let room = match plan.composition {
         DetailComposition::CinematicWide
@@ -720,29 +1053,19 @@ pub(super) fn view<'a>(
         .position(|control| control.id == "refresh")
         .filter(|_| detail.is_none() && !s.busy)
         .map(|at| placed.more.remove(at));
-    for control in placed.back.into_iter().chain(placed.save).chain(again) {
+    let mut has_header = false;
+    for control in placed.save.into_iter().chain(again) {
         head = head.push(control.view(state, s));
+        has_header = true;
     }
-    let mut body = column![head, stage::view_stage_hero(&model, &plan, sizes)]
+    let mut body = column![]
+        .push(has_header.then_some(head))
+        .push(stage::view_cinematic_hero(&model, &plan, sizes))
         .spacing(plan.section_grid.gap)
         .width(Length::Fill)
         .max_width(plan.content_width);
     if let Some(detail) = detail {
-        let notes = detail.media.as_ref();
         body = body.push(belongs(s, kit, detail, placed.rates));
-        let synopsis = notes.and_then(|notes| notes.synopsis.as_ref());
-        if let Some(words) = synopsis.filter(|w| !w.trim().is_empty()) {
-            let section = DetailSection::Overview(DetailOverviewSection {
-                title: "Synopsis".into(),
-                body: words.clone(),
-            });
-            body = body.push(stage::view_stage_section(
-                &section,
-                &plan,
-                sizes,
-                &[],
-            ));
-        }
         body = body
             .push(rows::program(state, s, detail, &plan))
             .push(rows::related(s, detail, &plan, sizes))

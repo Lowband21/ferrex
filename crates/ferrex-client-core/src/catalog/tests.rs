@@ -475,6 +475,24 @@ fn cover_paths_cannot_select_an_origin_or_a_second_title() {
         CatalogTitle::from(serde_json::from_value::<Summary>(source).unwrap());
     let valid = session.cover(&recording, &grant).unwrap();
     assert!(valid.ends_with("/artwork/cover/5"));
+    let mut art = CatalogImage {
+        path: valid.replace("/cover/5", "/backdrop/12"),
+        slot: "backdrop".into(),
+        width: 1280,
+        height: 720,
+    };
+    assert_eq!(session.artwork(&recording, &art, &grant).unwrap(), art.path);
+    let allowed = art.path.clone();
+    for wrong in [
+        format!("//example.org{allowed}"),
+        allowed.replace(&uid(4), &uid(7)),
+        allowed.replace("/backdrop/", "/thumbnail/"),
+        allowed.replace("/12", "/0"),
+        format!("{allowed}?redirect=1"),
+    ] {
+        art.path = wrong;
+        assert!(session.artwork(&recording, &art, &grant).is_err());
+    }
     for other in [
         format!("//example.org{valid}"),
         valid.replace(&uid(4), &uid(7)),
@@ -545,6 +563,53 @@ fn ordered_rows_are_bound_to_the_placement_and_the_library() {
         window.page.unwrap().titles[0].target,
         window.entries[0].child
     );
+    assert!(window.cards.is_empty());
+    let card = CatalogCard {
+        episode: Some("3.5".to_string()),
+        season: Some(2),
+        position_ms: Some(7_100),
+        ..Default::default()
+    };
+    batch["cards"] = json!([card]);
+    let CatalogData::Children(window) = decode(&batch).unwrap().data else {
+        panic!()
+    };
+    assert_eq!(window.cards, [card.clone()]);
+    batch["cards"][0]["still"] =
+        json!({"slot":"thumbnail","revision":8,"width":640,"height":360});
+    let CatalogData::Children(stills) = decode(&batch).unwrap().data else {
+        panic!()
+    };
+    let episode = &stills.page.as_ref().unwrap().titles[0];
+    let image = CatalogImage::episode_still(episode, &stills.cards[0]).unwrap();
+    assert_eq!(
+        image.path,
+        format!(
+            "/api/v1/catalog/{}/{}/artwork/thumbnail/8",
+            episode.target.library, episode.target.item
+        )
+    );
+    assert_eq!(
+        session("tvshows")
+            .artwork(episode, &image, &grant())
+            .unwrap(),
+        image.path
+    );
+    let mut other = episode.clone();
+    other.target.item = uid(8);
+    assert!(
+        session("tvshows")
+            .artwork(&other, &image, &grant())
+            .is_err()
+    );
+    batch["cards"][0]["still"]["slot"] = json!("cover");
+    assert!(decode(&batch).is_err());
+    batch["cards"] = json!([card, card]);
+    assert!(decode(&batch).is_err());
+    batch["cards"] = json!([card]);
+    batch["cards"][0]["rating"] = json!(6);
+    assert!(decode(&batch).is_err());
+    batch["cards"] = json!([card]);
     batch["titles"][0]["kind"] = json!("tv.season");
     assert!(decode(&batch).is_err());
     batch["titles"][0] = title("tv.episode");
@@ -700,6 +765,46 @@ fn playlists_bind_the_library_revision_and_occurrence_without_deduplicating_titl
 }
 
 #[test]
+fn home_recording_shelves_need_both_peers_and_the_right_media_kind() {
+    let mut music = session("music");
+    let legacy = music.discover(None).unwrap();
+    music.controls = Some(LibraryControls {
+        recording_shelves: true,
+        ..Default::default()
+    });
+    let home = music.discover(None).unwrap();
+    let search = music.discover(Some("a")).unwrap();
+    for (call, expected) in [(&legacy, false), (&search, false), (&home, true)]
+    {
+        let bytes = call.request(&grant()).unwrap().body.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body.get("recording_shelves"),
+            expected.then_some(&Value::Bool(true))
+        );
+    }
+    for (section, video) in [("songs", false), ("videos", true)] {
+        let response = |video| {
+            answer(json!([{"section":section,"entry":title("music.recording"),
+            "card":CatalogCard{video,..Default::default()}}]))
+        };
+        let value = response(video);
+        assert!(legacy.decode(&grant(), 1, 200, None, &value).is_err());
+        assert!(search.decode(&grant(), 1, 200, None, &value).is_err());
+        assert!(
+            home.decode(&grant(), 1, 200, None, &response(!video))
+                .is_err()
+        );
+        let CatalogData::Shelves(rows) =
+            home.decode(&grant(), 1, 200, None, &value).unwrap().data
+        else {
+            panic!()
+        };
+        assert_eq!(rows[0].key, section);
+    }
+}
+
+#[test]
 fn discovery_rejects_stale_accounts_wrong_families_and_duplicate_suggestions() {
     let music = session("music");
     let call = music.discover(None).unwrap();
@@ -713,6 +818,27 @@ fn discovery_rejects_stale_accounts_wrong_families_and_duplicate_suggestions() {
         panic!()
     };
     assert_eq!(rows[0].key, "listening");
+    assert!(rows[0].cards.is_empty());
+    let card = CatalogCard {
+        album: Some("Outside".to_owned()),
+        favorite: true,
+        ..Default::default()
+    };
+    let mut richer = data.clone();
+    richer[0]["card"] = json!(card);
+    let CatalogData::Shelves(shelves) = call
+        .decode(&grant(), 1, 200, None, &answer(richer.clone()))
+        .unwrap()
+        .data
+    else {
+        panic!()
+    };
+    assert_eq!(shelves[0].cards, [card]);
+    richer[0]["card"]["artist"] = json!("invalid\ncredit");
+    assert!(
+        call.decode(&grant(), 1, 200, None, &answer(richer))
+            .is_err()
+    );
     assert_eq!(rows[0].titles[0].target.library, uid(3));
     assert!(query.decode(&grant(), 1, 200, None, &raw).is_err());
     data[0]["section"] = json!("music_matches");
@@ -1313,6 +1439,9 @@ fn grid_rejects_unknown_combinations_and_unbounded_input() {
         json!({"filters":[["labels","Music"]]}),
         json!({"filters":[["genres",""]]}),
         json!({"filters":[["genres","A"],["genres","B"]]}),
+        json!({"filters":[["artwork","missing"]]}),
+        json!({"view":"films","filters":[["artwork","unexpected"]]}),
+        json!({"view":"series","filters":[["artwork","present"],["artwork","missing"]]}),
     ] {
         let mut value = serde_json::to_value(&valid).unwrap();
         value
@@ -1321,5 +1450,63 @@ fn grid_rejects_unknown_combinations_and_unbounded_input() {
             .extend(change.as_object().unwrap().clone());
         let q = serde_json::from_value(value).unwrap();
         assert_eq!(anime.grid(&uid(3), &q).unwrap_err(), Refusal::Invalid);
+    }
+}
+
+#[test]
+fn edge_hints_only_describe_the_whole_first_window() {
+    let mut page = CatalogGrid {
+        total: 8,
+        groups: vec![("A".into(), 3), ("B".into(), 5)],
+        ..Default::default()
+    };
+    assert!(page.valid_groups());
+    page.offset = 1;
+    assert!(!page.valid_groups());
+    page.offset = 0;
+    for bad in [
+        ("A", 0),
+        ("A", 2),
+        ("A", u32::MAX),
+        ("hidden\n", 3),
+        ("", 3),
+    ] {
+        page.groups[0] = (bad.0.to_owned(), bad.1);
+        assert!(!page.valid_groups());
+    }
+    page.groups.clear();
+    assert!(page.valid_groups());
+}
+
+#[test]
+fn an_idle_poll_observes_personal_activity_without_changing_old_requests() {
+    for family in ["music", "mixed_video"] {
+        let session = session(family);
+        let ordinary = session.changes(&uid(3), 8).unwrap();
+        let grid = session.page_changes(&uid(3), 8, Some(2)).unwrap();
+        assert_eq!(
+            ordinary.request(&grant()).unwrap().body,
+            grid.request(&grant()).unwrap().body
+        );
+        assert!(session.page_changes(&uid(3), 8, Some(-1)).is_err());
+        let mut reply = json!({"library":uid(3),"head":8,"through":8,"entries":[],"reset":false});
+        let reset = |call: &CatalogCall, v: &Value| {
+            let answer = call
+                .decode(&grant(), 1, 200, None, &answer(v.clone()))
+                .unwrap();
+            assert!(answer.next.is_none());
+            let CatalogData::Changes(changes) = answer.data else {
+                panic!("wrong reply")
+            };
+            changes.reset
+        };
+        assert!(!reset(&grid, &reply));
+        reply["viewer_revision"] = json!(2);
+        assert!(!reset(&grid, &reply));
+        reply["viewer_revision"] = json!(3);
+        assert!(reset(&grid, &reply));
+        assert!(!reset(&ordinary, &reply));
+        reply["viewer_revision"] = json!(-1);
+        assert!(grid.decode(&grant(), 1, 200, None, &answer(reply)).is_err());
     }
 }

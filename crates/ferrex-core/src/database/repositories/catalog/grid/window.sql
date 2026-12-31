@@ -1,6 +1,7 @@
 -- $1 library, $2 account, $3 view, $4 literal search, $5 activity,
 -- $6/$7 axes and labels, $8 sort, $9 descending, $10 limit, $11 offset,
--- $12 Anime, $13 needs viewer facts before paging, $14 needs tags before paging.
+-- $12 Anime, $13 needs viewer facts before paging, $14 needs tags before paging,
+-- $15 cover presence, $16 include edge picker runs on the first page.
 -- A custom plan folds away unused filters, joins and sort keys. Keep the
 -- common title walk on catalog_items_by_kind_title and catalog_video_recordings.
 WITH topic_matches AS MATERIALIZED (
@@ -37,6 +38,9 @@ WITH topic_matches AS MATERIALIZED (
            SELECT m.item_id FROM ferrex.catalog_local_matches(ARRAY[$1]::uuid[],$4) m
             WHERE m.library_id=$1))
        AND (cardinality($6)=0 OR i.id IN (SELECT item_id FROM related))
+       AND ($15::text IS NULL OR ($15='present')=EXISTS(
+            SELECT FROM ferrex.catalog_artwork art
+             WHERE art.library_id=$1 AND art.item_id=i.id AND art.slot='cover'))
        AND NOT EXISTS (SELECT FROM ferrex.catalog_inactive_ranges s
                         WHERE s.library_id=$1 AND s.item_id=i.id)
        AND (NOT EXISTS (SELECT FROM ferrex.catalog_groups g
@@ -75,6 +79,14 @@ WITH topic_matches AS MATERIALIZED (
     SELECT item_id,is_watched,completion_count
       FROM ferrex.shared_catalog_completions
      WHERE $12 AND account_id=$2 AND library_id=$1
+), marked AS MATERIALIZED (
+    -- Only the Resume filter needs the date of the most recent explicit
+    -- decision. A later partial replay remains resumable on a watched work.
+    SELECT DISTINCT ON (p.item_id) p.item_id,d.created_at,d.watched
+      FROM ferrex.catalog_video_decisions d JOIN ferrex.catalog_watch_peers p
+        ON p.library_id=d.library_id AND p.peer_id=d.item_id
+     WHERE $12 AND $5='resume' AND d.account_id=$2 AND d.library_id=$1
+     ORDER BY p.item_id,d.event_order DESC
 ), versions AS MATERIALIZED (
     -- As in viewer_on, share earned plays and completion across confirmed
     -- versions, never a bookmark or a rating.
@@ -91,10 +103,13 @@ WITH topic_matches AS MATERIALIZED (
            coalesce(v.favorite,false) AS favorite,
            coalesce(s.completion_count,k.plays,v.plays,0) AS plays,
            coalesce(s.is_watched,k.finished,v.finished,false) AS finished,
-           coalesce(s.is_watched,k.plays>0,v.plays>0,false) AS played
+           coalesce(s.is_watched,k.plays>0,v.plays>0,false) AS played,
+           v.last_play IS NOT NULL AND NOT v.finished AND v.position_ms>0
+             AND NOT coalesce(s.is_watched AND mark.watched AND mark.created_at>=v.last_play,false) AS resuming
       FROM ferrex.catalog_items i
       LEFT JOIN ferrex.catalog_viewers v ON v.library_id=$1 AND v.account_id=$2 AND v.item_id=i.id
       LEFT JOIN shared s ON s.item_id=i.id
+      LEFT JOIN marked mark ON mark.item_id=i.id
       LEFT JOIN ferrex.catalog_media_notes n ON $12 AND i.kind='tv.episode'
         AND n.library_id=$1 AND n.item_id=i.id
       LEFT JOIN versions k ON k.work=n.notes#>>'{anime,episode_key}'
@@ -105,13 +120,12 @@ WITH topic_matches AS MATERIALIZED (
            coalesce(g.plays,a.plays) AS plays,
            coalesce(g.finished,a.finished) AS finished,
            coalesce(g.started,a.played) AS played,
-           coalesce(g.started AND NOT g.finished,
-                    a.last_play IS NOT NULL AND NOT a.finished AND a.position_ms>0) AS resume
+           coalesce(g.resuming OR g.started AND NOT g.finished,a.resuming) AS resume
       FROM activity a
       LEFT JOIN LATERAL (
           SELECT max(c.last_play) AS latest,sum(c.plays)::bigint AS plays,
                  bool_or(c.played OR c.finished OR coalesce(c.position_ms>0,false)) AS started,
-                 bool_and(c.finished) AS finished
+                 bool_and(c.finished) AS finished, bool_or(c.resuming) AS resuming
             FROM ferrex.catalog_placements p
             JOIN activity c ON c.id=p.child_id
            WHERE $3 IN ('albums','series','library','all')
@@ -176,25 +190,59 @@ WITH topic_matches AS MATERIALIZED (
            CASE WHEN $8 IN ('artist','album') THEN coalesce(m.disc,1) END AS disc,
            CASE WHEN $8 IN ('artist','album') THEN m.track END AS track
       FROM filtered i LEFT JOIN metadata m ON $14::boolean AND m.id=i.id
+), ordered AS NOT MATERIALIZED (
+    -- The picker and the requested IDs must walk exactly the same order.
+    SELECT id,CASE $8
+             WHEN 'title' THEN left(title,1)
+             WHEN 'artist' THEN coalesce(left(name,1),'Unknown')
+             WHEN 'album' THEN coalesce(left(name,1),'Unknown')
+             WHEN 'added' THEN coalesce(to_char(stamp AT TIME ZONE 'UTC','Mon YYYY'),'Unknown')
+             WHEN 'last_play' THEN coalesce(to_char(stamp AT TIME ZONE 'UTC','Mon YYYY'),'Never')
+             WHEN 'rating' THEN coalesce(nullif(number,0)::text,'Unrated')
+             WHEN 'duration' THEN CASE
+               WHEN number IS NULL THEN 'Unknown'
+               WHEN number<900000 THEN (number/60000)::text||' min'
+               WHEN number>=14400000 THEN '240+ min'
+               ELSE (number/900000*15)::text||'–'||(number/900000*15+14)::text||' min' END
+             ELSE coalesce(number::text,'Unknown') END AS unit
+      FROM ranked
+    ORDER BY CASE WHEN NOT $9::boolean THEN stamp END ASC NULLS LAST,
+             CASE WHEN $9 THEN stamp END DESC NULLS LAST,
+             CASE WHEN NOT $9 THEN number END ASC NULLS LAST,
+             CASE WHEN $9 THEN number END DESC NULLS LAST,
+             CASE WHEN NOT $9 THEN name END ASC NULLS LAST,
+             CASE WHEN $9 THEN name END DESC NULLS LAST,
+             release,edition,disc,track,
+             CASE WHEN $9 AND $8='title' THEN title END DESC,
+             CASE WHEN $9 AND $8='title' THEN id END DESC,
+             title,id
 ), selection AS MATERIALIZED (
-    SELECT (SELECT count(*) FROM filtered) AS total,
-           ARRAY(SELECT id FROM ranked
-                  ORDER BY CASE WHEN NOT $9::boolean THEN stamp END ASC NULLS LAST,
-                           CASE WHEN $9 THEN stamp END DESC NULLS LAST,
-                           CASE WHEN NOT $9 THEN number END ASC NULLS LAST,
-                           CASE WHEN $9 THEN number END DESC NULLS LAST,
-                           CASE WHEN NOT $9 THEN name END ASC NULLS LAST,
-                           CASE WHEN $9 THEN name END DESC NULLS LAST,
-                           release,edition,disc,track,
-                           CASE WHEN $9 AND $8='title' THEN title END DESC,
-                           CASE WHEN $9 AND $8='title' THEN id END DESC,
-                           title,id
-                  LIMIT $10 OFFSET $11) AS ids
+    -- When the picker is wanted, derive the count, first IDs and adjacent
+    -- runs in a single ordered walk. Never send every title to the player.
+    -- Keep separate runs for labels that recur under the database collation.
+    SELECT count(*) AS total,
+           array_agg(id) FILTER (WHERE n<=$10) AS ids,
+           (array_agg(unit) FILTER (WHERE boundary))[1:1025] AS labels,
+           (array_agg(n) FILTER (WHERE boundary))[1:1025] AS starts
+      FROM (SELECT id,unit,row_number() OVER () AS n,
+                   unit IS DISTINCT FROM lag(unit) OVER () AS boundary
+              FROM ordered WHERE $16::boolean) first_page
+    HAVING $16
+    UNION ALL
+    -- A pinned seek has no use for the runs. Preserve the indexed LIMIT
+    -- and avoid computing any group labels on subsequent windows.
+    SELECT (SELECT count(*) FROM filtered),
+           ARRAY(SELECT id FROM ordered LIMIT $10 OFFSET $11),
+           NULL::text[], NULL::bigint[]
+     WHERE NOT $16
 )
 -- The outer join preserves the count for empty windows and jumps past
 -- the last item. Availability, art, summaries and tag lists are page-local.
 SELECT s.total AS "total!",w.id AS "id?",e.kind AS "kind?",e.title AS "title?",
+       CASE WHEN w.ord=1 THEN s.labels END AS "labels?",
+       CASE WHEN w.ord=1 THEN s.starts END AS "starts?",
        e.revision AS "revision?",e.available AS "available?",art.revision AS "cover?",
+       shot.revision AS "still?",shot.width AS "sw?",shot.height AS "sh?",
        m.year AS "year?",m.artist AS "artist?",m.album AS "album?",m.disc AS "disc?",
        m.track AS "track?",coalesce(m.duration,part.duration) AS "duration?",
        n.notes#>>'{music,video}'='true' AS "video?",
@@ -215,6 +263,8 @@ SELECT s.total AS "total!",w.id AS "id?",e.kind AS "kind?",e.title AS "title?",
   LEFT JOIN LATERAL (SELECT * FROM metadata x WHERE x.id=w.id LIMIT 1) m ON true
   LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=$1 AND n.item_id=w.id
   LEFT JOIN ferrex.catalog_artwork art ON art.library_id=$1 AND art.item_id=w.id AND art.slot='cover'
+  LEFT JOIN ferrex.catalog_artwork shot ON $12 AND e.available AND e.kind='tv.episode'
+       AND shot.library_id=$1 AND shot.item_id=w.id AND shot.slot='thumbnail'
   LEFT JOIN LATERAL (
        SELECT coalesce(p.end_ms-p.start_ms,p.duration_ms) AS duration,
               coalesce(a.video_codec,a.audio_codec) AS codec

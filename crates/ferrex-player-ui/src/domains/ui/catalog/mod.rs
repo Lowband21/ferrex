@@ -1,21 +1,34 @@
 //! The shared picker and grid can host libraries outside the film index.
 //! Title, artwork and player state stay
 //! with the selected library's current grant.
+mod artwork;
+mod cover_editor;
+#[cfg(test)]
+mod desktop_tests;
 mod dock;
 pub(crate) mod downloads;
 mod feed;
+mod following;
 pub(crate) mod member;
+pub(crate) mod search;
 pub(crate) use dock::{bar, minimized};
-pub(crate) use feed::with_shelves;
+pub(crate) use feed::{
+    catalog_only_home, empty_home, home_card, home_mode, home_more, home_rows,
+    search_results, with_shelves,
+};
 mod exchange;
 mod lyrics;
 mod page;
 pub(crate) mod playback;
 mod playlists;
+mod poster;
+pub(crate) use poster::poster_message;
 mod sequence;
 pub use lyrics::LyricAction;
+pub(crate) mod desktop;
 mod view;
 mod viewing;
+mod watch;
 use super::{messages::UiMessage, types::ViewState};
 use super::{shell_ui::Scope, views::library_surface::ViewMode};
 use crate::domains::{
@@ -65,6 +78,9 @@ pub(crate) struct Controller {
     after_listening: Option<(Visit, Uuid, Instant, ListInput)>,
     docked: bool,
     feed: feed::Feed,
+    // Keep the login's existing rows and image handles during Search.
+    home: Option<Box<feed::Feed>>,
+    find: search::Selection,
     /// A library that was just added, until the server names it as one of
     /// this account. Then the first search for its videos begins.
     added: Option<String>,
@@ -74,6 +90,14 @@ impl fmt::Debug for Controller {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Catalog").finish_non_exhaustive()
     }
+}
+
+/// Ordinary song selections restart at the beginning. A card on a Resume
+/// shelf requests the bookmark returned by opening this exact rendition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenPlayback {
+    Play,
+    Resume,
 }
 
 struct Surface {
@@ -91,9 +115,12 @@ struct Surface {
     detail: Option<CatalogDetail>,
     inline: view::detail::Inline,
     covers: HashMap<String, image::Handle>,
+    pictures: artwork::Loader,
     mode: ViewMode,
     grid: super::views::library_surface::SurfaceState,
     grid_pages: Vec<CatalogCall>,
+    browser: desktop::Browser,
+    origin: Option<Box<feed::Origin>>,
     managing: bool,
     registering: bool,
     reviewing: bool,
@@ -116,7 +143,7 @@ struct Surface {
     /// The last request did more than read.
     changing: bool,
     replay: bool,
-    play_on_open: bool,
+    play_on_open: Option<OpenPlayback>,
     sequence: sequence::Program,
     audio_kbps: Option<u16>,
     playlist_output: bool,
@@ -125,6 +152,9 @@ struct Surface {
     room_replacement: Option<(MusicRoom, Option<MusicRoom>)>,
     lists: playlists::Panel,
     transfer: exchange::Panel,
+    editor: cover_editor::Panel,
+    watch: watch::Panel,
+    shortcut: Option<poster::Shortcut>,
     last_check: Instant,
 }
 
@@ -149,9 +179,12 @@ impl Surface {
             detail: None,
             inline: Default::default(),
             covers: HashMap::new(),
+            pictures: Default::default(),
             mode: ViewMode::Posters,
             grid: view::fresh_grid(),
             grid_pages: vec![],
+            browser: Default::default(),
+            origin: None,
             managing: false,
             registering: false,
             reviewing: false,
@@ -169,7 +202,7 @@ impl Surface {
             people: vec![],
             notice: None,
             replay: false,
-            play_on_open: false,
+            play_on_open: None,
             sequence: Default::default(),
             audio_kbps: None,
             playlist_output: false,
@@ -178,6 +211,9 @@ impl Surface {
             room_replacement: None,
             lists: Default::default(),
             transfer: Default::default(),
+            editor: Default::default(),
+            watch: Default::default(),
+            shortcut: None,
             busy: false,
             changing: false,
             last_check: Instant::now(),
@@ -240,6 +276,16 @@ impl Surface {
             _ => "Library",
         }
     }
+    /// Music and Anime have their own results. Keep the original desktop
+    /// sections for any other enabled public family in this directory.
+    fn has_indexed_libraries(&self) -> bool {
+        self.folders.iter().any(|folder| {
+            folder.enabled
+                && !folder.is_private
+                && !matches!(folder.family.as_str(), "music" | "mixed_video")
+        })
+    }
+
     fn is_collection(&self) -> bool {
         self.selected().is_some_and(|f| {
             matches!(f.family.as_str(), "music" | "mixed_video")
@@ -346,14 +392,22 @@ impl Surface {
         self.session.as_ref()
     }
     fn clear_page(&mut self) {
+        self.forget_windows();
         self.refining = false;
         self.room_controls = false;
         self.room_replacement = None;
         self.lists = Default::default();
         self.transfer = Default::default();
+        self.editor = Default::default();
+        self.watch = Default::default();
+        self.shortcut = None;
         self.page = None;
-        self.play_on_open = false;
-        self.covers.clear();
+        self.play_on_open = None;
+        self.browser.refresh_after_player = false;
+        if !self.is_collection() && !self.video_profile() {
+            self.covers.clear();
+            self.pictures = Default::default();
+        }
         self.detail = None;
         self.inline.clear();
         self.previous.clear();
@@ -367,6 +421,8 @@ impl Surface {
         self.clear_page();
         self.inline.forget();
         self.grid_pages.clear();
+        self.browser = Default::default();
+        self.origin = None;
         self.grid = view::fresh_grid();
         self.name.clear();
         self.parent.clear();
@@ -403,6 +459,18 @@ impl Surface {
             move |result| msg(Message::Reply(token, Box::new(result))),
         )
     }
+    // Passive reads never disable a control or move focus. A user
+    // request changes the visit, immediately retiring the old reply.
+    fn review(&mut self, call: CatalogCall) -> Task<DomainMessage> {
+        let token = self.token();
+        let connection = self.connection.clone();
+        self.reviewing = true;
+        self.last_check = Instant::now();
+        Task::perform(
+            async move { connection.exchange(&call).await },
+            move |result| msg(Message::Review(token, Box::new(result))),
+        )
+    }
     fn on_route(&mut self) -> Option<Task<DomainMessage>> {
         let call = match self.nav.visit().route {
             CatalogRoute::Libraries => {
@@ -423,7 +491,9 @@ impl Surface {
                 )
                 .ok()?,
             CatalogRoute::Titles { library } => {
-                if self.is_collection() {
+                if let Some(call) = desktop::first(self) {
+                    call
+                } else if self.is_collection() {
                     let view = if self.shelf == "library"
                         && !self.submitted.is_empty()
                     {
@@ -466,11 +536,17 @@ impl Surface {
         Some(self.request(call))
     }
     fn visit(&mut self, route: CatalogRoute) -> Option<Task<DomainMessage>> {
-        let from = self.nav.visit().route;
+        let caller = self.nav.visit();
+        let from = caller.route;
         let opens = matches!(route, CatalogRoute::Detail { .. });
-        let detail = opens && matches!(from, CatalogRoute::Titles { .. });
-        self.nav.push(self.nav.visit().serial, route)?;
-        if detail {
+        self.nav.push(caller.serial, route)?;
+        if opens && self.browser.enabled {
+            self.save_range(from.clone());
+        }
+        if opens
+            && !self.browser.enabled
+            && matches!(from, CatalogRoute::Titles { .. })
+        {
             self.grid_pages = std::mem::take(&mut self.previous);
         }
         view::detail::leaving(self, &from);
@@ -486,9 +562,13 @@ impl Surface {
     fn action(&mut self, command: Action) -> Option<Task<DomainMessage>> {
         use Action::*;
         let free = match command {
-            Name(_) | Username(_) | Back | Search(_) => true,
-            // The page itself may still be read again.
+            Name(_)
+            | Username(_)
+            | Back
+            | Search(_)
+            | Mark(watch::Input::Close) => true,
             Inline(ref input) => input.stays() || !self.occupied(),
+            Browse(_) | Shelf(_) if self.browser.enabled => !self.occupied(),
             // Whoever goes on need not wait for what is only being read.
             New | People(_) | Find => !self.occupied(),
             _ => !self.busy,
@@ -496,12 +576,45 @@ impl Surface {
         if self.registering || !free {
             return Some(Task::none());
         }
+        if self.watch.visible() && !matches!(command, Mark(_) | Back) {
+            return Some(Task::none());
+        }
+        if self.editor.visible && !matches!(command, EditCover(_) | Back) {
+            return Some(Task::none());
+        }
         let share_editor = matches!(command, People(_));
-        let play_on_open = matches!(command, PlayTitle(_));
+        let launch = match command {
+            ResumeTitle(_) => Some(OpenPlayback::Resume),
+            PlayTitle(_)
+                if self.browser.activity == Some("resume")
+                    || self.shelf == "resume" =>
+            {
+                Some(OpenPlayback::Resume)
+            }
+            PlayTitle(_) => Some(OpenPlayback::Play),
+            _ => None,
+        };
         let call = match command {
             Theme(_) | SaveCollection => return None,
             Inline(input) => return Some(view::detail::act(self, input)),
+            Browse(input) => return desktop::input(self, input),
             Transfer(input) => return exchange::act(self, input),
+            EditCover(input) => return Some(cover_editor::act(self, input)),
+            Mark(input) => return Some(watch::act(self, input)),
+            Back if self.watch.visible() => {
+                return Some(watch::act(self, watch::Input::Close));
+            }
+            Shortcut(item, next) => {
+                let task = self.action(Detail(item))?;
+                self.shortcut = Some(next);
+                return Some(task);
+            }
+            Back if self.editor.visible => {
+                return Some(cover_editor::act(
+                    self,
+                    cover_editor::Input::Cancel,
+                ));
+            }
             Back if self.transfer.visible => {
                 if self.busy {
                     return Some(Task::none());
@@ -541,6 +654,7 @@ impl Surface {
                 return playlists::act(self, ListInput::Back);
             }
             Back => {
+                self.browser.play_from_parent = false;
                 if self.managing
                     || self.creating()
                     || (self.video_profile()
@@ -556,6 +670,9 @@ impl Surface {
                 self.clear_page();
                 self.notice = None;
                 self.query.clear();
+                if let Some(task) = self.restore_range() {
+                    return Some(task);
+                }
                 if matches!(self.nav.visit().route, CatalogRoute::Titles { .. })
                     && !self.grid_pages.is_empty()
                 {
@@ -593,6 +710,7 @@ impl Surface {
                 }
                 let choosing = self.refining && topic;
                 self.shelf = view;
+                desktop::changed_section(self);
                 self.submitted = self.search.trim().to_owned();
                 self.clear_page();
                 self.refining = choosing;
@@ -743,6 +861,39 @@ impl Surface {
             {
                 self.session()?.resume_queue(&self.selected()?.id).ok()?
             }
+            PlaySuggested if self.local_video() => {
+                let detail = self.detail.as_ref()?;
+                let focus = detail.overview.as_ref()?.following.clone()?;
+                let call = self.session()?.episode_window(detail).ok()?;
+                return sequence::start_at(
+                    self,
+                    call,
+                    Some(sequence::Focus::Episode(focus)),
+                );
+            }
+            ResumeAlbum
+                if self.browser.enabled
+                    && self.selected()?.family == "music" =>
+            {
+                let detail = self.detail.as_ref()?;
+                if sequence::displayed(self, detail)?.0 != "album" {
+                    return None;
+                }
+                let track = detail.overview.as_ref()?.listening.clone()?;
+                let call = self.session()?.album_window(detail).ok()?;
+                return sequence::start_at(
+                    self,
+                    call,
+                    Some(sequence::Focus::Recording(track)),
+                );
+            }
+            ShuffleOrder(scheme) if self.is_collection() => {
+                return sequence::load_order(
+                    self,
+                    scheme,
+                    sequence::Order::Shuffle,
+                );
+            }
             PlayOrder(scheme) if self.is_collection() => {
                 return sequence::begin(self, scheme);
             }
@@ -790,21 +941,21 @@ impl Surface {
                     scheme: scheme.to_owned(),
                 });
             }
-            Detail(item) | PlayTitle(item) => {
+            Detail(item) | PlayTitle(item) | ResumeTitle(item) => {
                 self.sequence.reset_order();
-                if self.is_collection()
-                    && let Some(page) = &self.page
-                {
-                    self.sequence.start_at(
-                        page,
-                        &item,
-                        &self.nav.visit().route,
-                    );
+                self.page_with(&item)?;
+                if self.is_collection() {
+                    let mut sequence = std::mem::take(&mut self.sequence);
+                    let page = self.page_with(&item)?;
+                    sequence.start_at(page, &item, &self.nav.visit().route);
+                    if sequence.lineup.current().is_some() {
+                        sequence.following = self.following(page);
+                    }
+                    self.sequence = sequence;
                 }
                 let library = self.selected()?.id.clone();
                 let title = self
-                    .page
-                    .as_ref()?
+                    .page_with(&item)?
                     .titles
                     .iter()
                     .find(|t| t.target.item == item)?;
@@ -812,7 +963,8 @@ impl Surface {
                 let task =
                     self.visit(CatalogRoute::Detail { library, item })?;
                 seed.sow(self);
-                self.play_on_open = play_on_open;
+                self.browser.play_from_parent = launch.is_some();
+                self.play_on_open = launch;
                 return Some(task);
             }
             Next => {
@@ -994,44 +1146,6 @@ impl Surface {
             format!("{}/{name}", self.parent)
         }
     }
-
-    /// The titles whose covers are drawn, on a grid or on a page.
-    fn pictured(&self) -> Vec<&CatalogTitle> {
-        self.page
-            .iter()
-            .flat_map(|page| &page.titles)
-            .chain(self.detail.iter().map(|detail| &detail.summary))
-            .chain(self.inline.titles())
-            .collect()
-    }
-
-    fn art(&mut self) -> Task<DomainMessage> {
-        let Some(session) = self.session.clone() else {
-            return Task::none();
-        };
-        let titles: Vec<_> = self.pictured().into_iter().cloned().collect();
-        self.covers.retain(|k, _| {
-            titles.iter().any(|t| t.cover_path.as_ref() == Some(k))
-        });
-        let token = self.token();
-        Task::batch(titles.into_iter().filter_map(|title| {
-            let path = title.cover_path.clone()?;
-            if self.covers.contains_key(&path) {
-                return None;
-            }
-            let session = session.clone();
-            let connection = self.connection.clone();
-            Some(Task::perform(
-                async move {
-                    connection
-                        .cover(&session, &title)
-                        .await
-                        .map(image::Handle::from_bytes)
-                },
-                move |answer| msg(Message::Cover(token, path.clone(), answer)),
-            ))
-        }))
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1041,6 +1155,9 @@ pub struct Visit(Uuid, u64);
 pub enum Action {
     Profile(String),
     Transfer(exchange::Input),
+    EditCover(cover_editor::Input),
+    Mark(watch::Input),
+    Shortcut(String, poster::Shortcut),
     Back,
     Refresh,
     Layout(ViewMode),
@@ -1057,11 +1174,15 @@ pub enum Action {
     Detail(String),
     Search(String),
     Shelf(&'static str),
+    Browse(desktop::Input),
     Refine,
     ChooseTerm(usize),
     Lists(ListInput),
     Ordered(&'static str),
     PlayOrder(&'static str),
+    ShuffleOrder(&'static str),
+    PlaySuggested,
+    ResumeAlbum,
     ResumeQueue,
     MoveQueue,
     SelectRoom,
@@ -1086,6 +1207,7 @@ pub enum Action {
     /// Something inside the open page.
     Inline(view::detail::Input),
     PlayTitle(String),
+    ResumeTitle(String),
     Children,
     Next,
     Previous,
@@ -1102,12 +1224,25 @@ pub enum Message {
     SkipEpisodeMarker { attempt: u64, start: u64, end: u64 },
     Device(Uuid, downloads::Event),
     Transfer(Visit, Arc<exchange::Event>),
+    EditCover(Visit, Arc<cover_editor::Event>),
+    Marked(Visit, Box<Result<WatchChange, HistoryError>>),
     Feed(Uuid, feed::Event),
+    SearchTab(Uuid, Uuid, search::Tab),
+    SearchScroll(Uuid, Uuid, search::Tab, Uuid, bool, f32),
+    SearchCursor(Uuid, Uuid, search::Tab, Uuid, Option<usize>),
     Member(Box<member::Lookup>),
     Scrolled(Visit, iced::widget::scrollable::Viewport),
+    Jump(Visit, Uuid, ViewMode, usize, f32),
     Click(Visit, Action),
+    Window(Visit, Uuid, usize, Box<Result<CatalogAnswer, HistoryError>>),
+    Following(Uuid, Box<Result<CatalogAnswer, HistoryError>>),
+    Filter(Visit, Uuid, desktop::Filter),
+    Terms(Visit, Uuid, Box<Result<CatalogAnswer, HistoryError>>),
+    Collected(Visit, Box<playlists::group::Outcome>),
     Ordered(Visit, Option<Arc<CatalogLineup>>),
+    StartWindow(Visit, Option<Arc<sequence::FirstPage>>),
     Insert(Visit, Visit, bool, Option<Arc<CatalogLineup>>),
+    QueueTrack(Visit, Visit, usize, String, bool),
     Transport(Visit, Transport),
     TimingSaved(Visit, Uuid, Box<Result<CatalogAnswer, HistoryError>>),
     Reply(Visit, Box<Result<CatalogAnswer, HistoryError>>),
@@ -1148,6 +1283,12 @@ impl fmt::Debug for Message {
 impl fmt::Debug for viewing::Answer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CatalogViewing").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for sequence::FirstPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CatalogFirstPage").finish_non_exhaustive()
     }
 }
 
@@ -1364,7 +1505,11 @@ pub(crate) fn choose(
     ui.show_filter_panel = false;
     let s = state.catalog.surface.as_mut()?;
     s.reset();
-    s.mode = ui.library_surfaces.preferences.browse;
+    s.browser.enabled = !state.interface_mode.is_tenfoot() && remember;
+    s.mode = ui
+        .library_surfaces
+        .preferences
+        .mode(super::views::library_surface::SurfaceId::Library(id));
     Some(
         s.visit(CatalogRoute::Titles { library })
             .unwrap_or_default(),
@@ -1476,9 +1621,10 @@ pub(crate) fn whole_page(state: &State) -> bool {
     }
     visible(state)
         && active(state).is_some_and(|s| {
-            s.is_collection()
+            (s.is_collection() || s.video_profile() && s.browser.enabled)
                 && (s.detail.is_some()
                     || s.lists.visible
+                    || s.room_controls
                     || s.transfer.visible
                     || s.refining)
         })
@@ -1503,7 +1649,8 @@ pub(crate) fn handles_back(state: &State) -> bool {
             visible(state)
         }
         CatalogRoute::Titles { .. } => {
-            (s.video_profile() || whole_page(state)) && visible(state)
+            (s.video_profile() || whole_page(state) || desktop::can_back(s))
+                && visible(state)
         }
         CatalogRoute::Sharing { .. } => on_page(state),
         CatalogRoute::Create => on_page(state) && !s.registering,
@@ -1512,7 +1659,12 @@ pub(crate) fn handles_back(state: &State) -> bool {
 }
 
 pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
-    Task::batch([downloads::synchronize(state), synchronize_online(state)])
+    Task::batch([
+        downloads::synchronize(state),
+        synchronize_online(state),
+        desktop::demand(state),
+        following::prepare(state),
+    ])
 }
 
 fn synchronize_online(state: &mut State) -> Task<DomainMessage> {
@@ -1524,6 +1676,14 @@ fn synchronize_online(state: &mut State) -> Task<DomainMessage> {
     }
     if state.catalog.surface.is_none() {
         return discover(state);
+    }
+    if plays(state)
+        && !minimized(state)
+        && matches!(state.domains.ui.state.view, ViewState::Player)
+        && let Some(s) = &mut state.catalog.surface
+        && s.browser.enabled
+    {
+        s.browser.restore_after_player = true;
     }
     let status = playback::synchronize(state);
     let play = Task::batch([status, dock::advance(state), feed::sync(state)]);
@@ -1591,6 +1751,57 @@ fn synchronize_online(state: &mut State) -> Task<DomainMessage> {
             {
                 return Task::batch([play, next]);
             }
+            // Read the saved bookmark as soon as the server acknowledges it.
+            // The server also computes cut and watch status.
+            let play = if s.browser.refresh_after_player
+                && state.catalog.pending.is_none()
+                && s.sequence.next.is_none()
+                && !s.busy
+                && !s.reviewing
+                && !s.lists.visible
+                && !s.room_controls
+                && !s.transfer.visible
+                && !s.watch.visible()
+                && !s.editor.visible
+                && let CatalogRoute::Detail { library, item } =
+                    s.nav.visit().route
+                && let Some(read) = s.session().and_then(|v| {
+                    v.detail(&CatalogTarget { library, item }).ok()
+                }) {
+                s.browser.refresh_after_player = false;
+                s.inline.revalidate = true;
+                Task::batch([play, s.review(read)])
+            } else {
+                play
+            };
+            if s.sequence.next.is_none()
+                && !s.busy
+                && std::mem::take(&mut s.browser.restore_after_player)
+            {
+                let restore = if matches!(
+                    s.nav.visit().route,
+                    CatalogRoute::Detail { .. }
+                ) {
+                    if std::mem::take(&mut s.browser.play_from_parent)
+                        && !s.lists.visible
+                        && !s.transfer.visible
+                        && !s.room_controls
+                    {
+                        // Run the same token-checked Back as the header.
+                        Task::done(msg(Message::Click(s.token(), Action::Back)))
+                    } else {
+                        Task::batch([s.inline.restore_offset(), s.art()])
+                    }
+                } else if s.page.is_some() {
+                    Task::batch([
+                        s.restore_grid(),
+                        s.refresh_cards().unwrap_or_default(),
+                    ])
+                } else {
+                    Task::none()
+                };
+                return Task::batch([play, restore]);
+            }
             return play;
         }
         if let Some(task) = choose(state, id) {
@@ -1639,7 +1850,7 @@ fn failure(state: &mut State, error: HistoryError) -> DomainUpdateResult {
         return none();
     };
     s.busy = false;
-    s.play_on_open = false;
+    s.play_on_open = None;
     // Even an unreadable response may follow a committed creation. Never
     // replay the write. Verify the resulting library set on a fresh grant.
     let unconfirmed = s.registering
@@ -1747,6 +1958,9 @@ pub(crate) fn update(
         downloads::observe(state,&crate::domains::player::messages::PlayerMessage::PlaybackEventsReady);
         return none();
     }
+    if let Message::Following(id, result) = message {
+        return following::received(state, id, *result);
+    }
     if let Message::TimingSaved(visit, id, result) = message {
         return lyrics::saved(state, visit, id, *result);
     }
@@ -1767,14 +1981,9 @@ pub(crate) fn update(
             return done(playback::revoke(state));
         }
         match result {
-            Ok(handle)
-                if output
-                    .detail
-                    .as_ref()
-                    .and_then(|d| d.summary.cover_path.as_ref())
-                    == Some(path) =>
-            {
+            Ok(handle) if output.pictures.waiting_for(path) => {
                 if let Some(output) = state.catalog.listening.as_mut() {
+                    output.pictures.finished(path);
                     output.covers.insert(path.clone(), handle.clone());
                 }
             }
@@ -1788,12 +1997,27 @@ pub(crate) fn update(
             {
                 return done(playback::revoke(state));
             }
+            Err(_) => {
+                if let Some(output) = state.catalog.listening.as_mut() {
+                    output.pictures.failed(path);
+                }
+            }
             _ => {}
         }
         return none();
     }
     if let Message::Member(answer) = message {
         return member::complete(state, *answer);
+    }
+    if let Message::SearchCursor(id, session, tab, feed, index) = message {
+        return search::cursor(state, id, session, tab, feed, index);
+    }
+    if let Message::SearchTab(id, session, tab) = message {
+        return search::choose(state, id, session, tab);
+    }
+    if let Message::SearchScroll(id, session, tab, feed, detached, y) = message
+    {
+        return search::scrolled(state, id, session, tab, feed, detached, y);
     }
     if let Message::Feed(id, event) = message {
         return feed::update(state, id, event);
@@ -1847,13 +2071,44 @@ pub(crate) fn update(
             none()
         };
     }
+    // A successful viewer edit returns the new detail. Refresh any saved
+    // Home or Search row on return, even within its normal one-minute lease.
+    if s.occupied()
+        && let Message::Reply(visit, answer) = &message
+        && *visit == token
+        && matches!(
+            answer.as_ref(),
+            Ok(CatalogAnswer {
+                data: CatalogData::Detail(_),
+                ..
+            })
+        )
+    {
+        feed::invalidate(&mut state.catalog);
+    }
     let playing = plays(state) && !minimized(state);
     let s = state.catalog.surface.as_mut().expect("checked controller");
     match message {
+        Message::QueueTrack(visit, output, slot, item, next)
+            if visit == token && !playing =>
+        {
+            dock::queue_track(state, output, slot, &item, next);
+            none()
+        }
         Message::Insert(visit, output, next, rows) if visit == token => {
             s.busy = false;
             dock::insert(state, output, next, rows);
             none()
+        }
+        Message::Marked(visit, reply)
+            if visit == token && s.watch.visible() && s.busy =>
+        {
+            watch::received(state, *reply)
+        }
+        Message::EditCover(visit, event)
+            if visit == token && s.editor.visible && s.busy =>
+        {
+            cover_editor::received(state, &event)
         }
         Message::Transfer(visit, event)
             if visit == token && s.transfer.visible =>
@@ -1861,20 +2116,63 @@ pub(crate) fn update(
             exchange::received(s, &event);
             none()
         }
+        Message::StartWindow(visit, rows) if visit == token && !playing => {
+            s.busy = false;
+            done(sequence::started(s, rows))
+        }
+        Message::Collected(visit, result)
+            if visit == token && !playing && s.busy =>
+        {
+            playlists::group::received(state, *result)
+        }
         Message::Ordered(visit, rows) if visit == token && !playing => {
             s.busy = false;
             done(sequence::loaded(s, rows).unwrap_or_default())
         }
+        Message::Window(visit, id, offset, result)
+            if visit == token && !playing =>
+        {
+            desktop::received(state, id, offset, *result)
+        }
+        Message::Filter(visit, id, change) if visit == token && !playing => {
+            desktop::edit_filters(state, id, change)
+        }
+        Message::Terms(visit, id, result) if visit == token && !playing => {
+            desktop::terms(state, id, *result)
+        }
         Message::Scrolled(visit, viewport)
             if visit == token && s.page.is_some() =>
         {
-            s.grid.scrolled(viewport);
+            desktop::scrolled(state, viewport);
             none()
         }
+        Message::Jump(visit, id, mode, stop, height)
+            if visit == token && !playing =>
+        {
+            done(desktop::seek(state, id, mode, stop, height))
+        }
         Message::Click(visit, command) if visit == token && !playing => {
+            if s.watch.visible()
+                && !matches!(command, Action::Mark(_) | Action::Back)
+            {
+                return none();
+            }
+            let menu = state
+                .domains
+                .ui
+                .state
+                .library_surfaces
+                .browse_controls
+                .menu
+                .take();
+            if let Some(result) = desktop::intercept(state, &command) {
+                return result;
+            }
             let s = state.catalog.surface.as_ref().expect("checked controller");
             if let Action::Lists(
-                next @ (ListInput::Play(None) | ListInput::Solo),
+                next @ (ListInput::Play(None)
+                | ListInput::Solo
+                | ListInput::SoloFromStart),
             ) = &command
                 && let Some(station) = playlist_station(state, visit)
             {
@@ -1883,7 +2181,10 @@ pub(crate) fn update(
                     return none();
                 }
                 let together = matches!(next, ListInput::Play(None));
-                if !together && s.lists.picked.is_none() {
+                if matches!(next, ListInput::Solo) && s.lists.picked.is_none()
+                    || matches!(next, ListInput::SoloFromStart)
+                        && !s.lists.can_play_alone()
+                {
                     return none();
                 }
                 if minimized(state) {
@@ -1938,8 +2239,18 @@ pub(crate) fn update(
                 if hide {
                     return none();
                 }
-                s.mode =
-                    state.domains.ui.state.library_surfaces.preferences.browse;
+                s.browser.enabled = !state.interface_mode.is_tenfoot();
+                let ui = &state.domains.ui.state;
+                s.mode = ui.scope.lib_id().map_or(
+                    ui.library_surfaces.preferences.browse,
+                    |id| {
+                        ui.library_surfaces.preferences.mode(
+                            super::views::library_surface::SurfaceId::Library(
+                                id,
+                            ),
+                        )
+                    },
+                );
                 return done(
                     s.visit(CatalogRoute::Titles { library })
                         .unwrap_or_default(),
@@ -2031,6 +2342,11 @@ pub(crate) fn update(
                     dock::request_insert(state, next).unwrap_or_default(),
                 );
             }
+            if matches!(command, Action::ShuffleOrder(_) | Action::ResumeAlbum)
+                && (!playback::can_start(state) || !playback::supported(state))
+            {
+                return none();
+            }
             if let Action::Play(replay) = command {
                 if s.busy
                     || !playback::can_start(state)
@@ -2054,7 +2370,32 @@ pub(crate) fn update(
                 state.catalog.surface.as_mut().unwrap().replay = replay;
             }
             let s = state.catalog.surface.as_mut().unwrap();
+            let returning = matches!(command, Action::Back)
+                && matches!(s.nav.visit().route, CatalogRoute::Detail { .. });
+            let focus_opener = matches!(
+                command,
+                Action::Shelf(_)
+                    | Action::Browse(
+                        desktop::Input::Sort(..) | desktop::Input::Activity(_)
+                    )
+            );
             if let Some(task) = s.action(command) {
+                if returning
+                    && s.origin.as_ref().is_some_and(|o| o.direct)
+                    && matches!(
+                        s.nav.visit().route,
+                        CatalogRoute::Titles { .. }
+                    )
+                    && let Some(origin) = s.origin.take()
+                {
+                    return done(origin.restore(state));
+                }
+                if focus_opener && let Some(menu) = menu {
+                    return done(Task::batch([
+                        task,
+                        crate::common::input_focus::main(menu.opener()),
+                    ]));
+                }
                 return done(task);
             }
             s.notice = Some(
@@ -2066,11 +2407,12 @@ pub(crate) fn update(
             if visit == token && (s.busy || s.reviewing) =>
         {
             let checking = s.reviewing;
+            let shortcut = s.shortcut.take();
             s.reviewing = false;
             s.busy = false;
             let answer = match *result {
                 Ok(answer) => answer,
-                Err(error) => return failure(state, error),
+                Err(error) => return desktop::request_failed(state, error),
             };
             match answer.data {
                 CatalogData::Directory(session) => {
@@ -2112,14 +2454,13 @@ pub(crate) fn update(
                         );
                         return none();
                     };
-                    s.next = answer.next;
-                    s.page = Some(page);
-                    return done(Task::batch([s.art(), s.restore_grid()]));
+                    return done(desktop::accept(s, page, answer.next));
+                }
+                CatalogData::Page(page) if checking && page.grid.is_some() => {
+                    return done(desktop::refreshed(s, page));
                 }
                 CatalogData::Page(page) => {
-                    s.next = answer.next;
-                    s.page = Some(page);
-                    return done(Task::batch([s.art(), s.restore_grid()]));
+                    return done(desktop::accept(s, page, answer.next));
                 }
                 CatalogData::Changes(changes) => {
                     if changes.reset
@@ -2127,18 +2468,67 @@ pub(crate) fn update(
                             .as_ref()
                             .is_none_or(|p| p.revision != changes.head)
                     {
+                        if s.page.as_ref().is_some_and(|p| p.grid.is_some()) {
+                            return done(s.refresh_cards().unwrap_or_default());
+                        }
                         return done(s.on_route().unwrap_or_default());
                     }
                 }
                 CatalogData::Detail(detail) => {
                     if checking {
                         if s.detail.as_ref() == Some(&detail) {
-                            return none();
+                            return if s.inline.revalidate {
+                                done(view::detail::opened(s))
+                            } else {
+                                none()
+                            };
+                        }
+                        if s.local_video()
+                            && s.detail.as_ref().is_some_and(|d| {
+                                watch::status_changed(d, &detail)
+                            })
+                        {
+                            s.inline.revalidate = true;
                         }
                         s.nav.refresh();
                     }
-                    let start = std::mem::take(&mut s.play_on_open)
-                        && detail.summary.available
+                    let launch = s.play_on_open.take();
+                    let requested =
+                        launch.is_some() && detail.summary.available;
+                    if requested
+                        && s.is_collection()
+                        && detail.choices.is_empty()
+                        && let Some((scheme, _)) = sequence::preferred(&detail)
+                    {
+                        s.detail = Some(detail);
+                        let queue = if s.browser.enabled
+                            && scheme == "album"
+                            && launch == Some(OpenPlayback::Resume)
+                            && s.detail
+                                .as_ref()
+                                .and_then(|d| {
+                                    d.overview.as_ref()?.listening.as_ref()
+                                })
+                                .is_some()
+                        {
+                            s.action(Action::ResumeAlbum)
+                        } else if s.browser.enabled
+                            && s.local_video()
+                            && s.detail
+                                .as_ref()
+                                .and_then(|d| {
+                                    d.overview.as_ref()?.following.as_ref()
+                                })
+                                .is_some_and(|n| n.scheme == scheme)
+                        {
+                            s.action(Action::PlaySuggested)
+                        } else {
+                            sequence::begin(s, scheme)
+                        }
+                        .unwrap_or_default();
+                        return done(Task::batch([queue, s.art()]));
+                    }
+                    let start = requested
                         && (matches!(
                             detail.summary.kind.as_str(),
                             "personal.video" | "music.recording"
@@ -2148,7 +2538,8 @@ pub(crate) fn update(
                                 "film.movie" | "tv.episode"
                             )))
                         && detail.choices.iter().any(|choice| choice.playable);
-                    let audio = detail.summary.kind == "music.recording"
+                    let restart_song = launch == Some(OpenPlayback::Play)
+                        && detail.summary.kind == "music.recording"
                         && detail.media.as_ref().is_some_and(|m| !m.video);
                     s.detail = Some(detail);
                     let art = if state.interface_mode.is_tenfoot() {
@@ -2157,11 +2548,17 @@ pub(crate) fn update(
                         let inside = view::detail::opened(s);
                         Task::batch([s.art(), inside])
                     };
+                    if let Some(action) = shortcut.and_then(|op| op.action(s)) {
+                        let visit = s.token();
+                        let follow =
+                            update(state, Message::Click(visit, action));
+                        return done(Task::batch([art, follow.task]));
+                    }
                     if start {
                         let visit = s.token();
                         let play = update(
                             state,
-                            Message::Click(visit, Action::Play(audio)),
+                            Message::Click(visit, Action::Play(restart_song)),
                         );
                         return done(Task::batch([art, play.task]));
                     }
@@ -2296,7 +2693,10 @@ pub(crate) fn update(
             }
             none()
         }
-        Message::Cover(visit, path, Ok(handle)) if visit == token => {
+        Message::Cover(visit, path, Ok(handle))
+            if visit == token && s.pictures.waiting_for(&path) =>
+        {
+            s.pictures.finished(&path);
             s.covers.insert(path, handle);
             none()
         }
@@ -2310,6 +2710,10 @@ pub(crate) fn update(
                 ) =>
         {
             failure(state, err)
+        }
+        Message::Cover(visit, path, Err(_)) if visit == token => {
+            s.pictures.failed(&path);
+            none()
         }
         Message::Viewing(visit, answer) if visit == token && s.busy => {
             viewing::finish(state, *answer)
@@ -2336,9 +2740,17 @@ pub(crate) fn update(
             if !s.busy
                 && !s.lists.visible
                 && !s.transfer.visible
+                && !s.editor.visible
+                && !s.watch.visible()
                 && !s.reviewing
+                && !s.refreshing_grid()
                 && s.last_check.elapsed() >= CHECK_EVERY =>
         {
+            if s.retry_grid()
+                && let Some(read) = s.refresh_cards()
+            {
+                return done(read);
+            }
             s.last_check = Instant::now();
             let call = match s.nav.visit().route {
                 CatalogRoute::Titles { .. } if s.managing => {
@@ -2349,7 +2761,15 @@ pub(crate) fn update(
                     .session()
                     .zip(s.page.as_ref())
                     .and_then(|(session, page)| {
-                        session.changes(&library, page.revision).ok()
+                        session
+                            .page_changes(
+                                &library,
+                                page.revision,
+                                page.grid
+                                    .as_ref()
+                                    .and_then(|g| g.viewer_revision),
+                            )
+                            .ok()
                     }),
                 CatalogRoute::Detail { library, item } => {
                     s.session().and_then(|session| {
@@ -2375,14 +2795,7 @@ pub(crate) fn update(
                 _ => None,
             };
             let Some(call) = call else { return none() };
-            let connection = s.connection.clone();
-            // Passive reads never disable a control or move focus. A user
-            // request changes the visit, immediately retiring the old reply.
-            s.reviewing = true;
-            done(Task::perform(
-                async move { connection.exchange(&call).await },
-                move |result| msg(Message::Review(token, Box::new(result))),
-            ))
+            done(s.review(call))
         }
         _ => none(),
     }
@@ -2395,7 +2808,8 @@ pub(super) fn sharing_playlist(
     state: &State,
 ) -> Option<ferrex_player_api::sharing::SharingTarget> {
     let s = active(state)?;
-    if !visible(state) || !s.lists.visible || s.busy {
+    if !visible(state) || !s.lists.visible || s.busy || s.lists.moving.is_some()
+    {
         return None;
     }
     let list = s.lists.selected.as_ref()?;
@@ -2436,7 +2850,12 @@ pub(super) fn playlist_changed(
 
 pub(crate) fn playlist_station(state: &State, visit: Visit) -> Option<Uuid> {
     let s = active(state)?;
-    if !visible(state) || s.busy || s.token() != visit || !s.lists.visible {
+    if !visible(state)
+        || s.busy
+        || s.token() != visit
+        || !s.lists.visible
+        || s.lists.moving.is_some()
+    {
         return None;
     }
     let list = s

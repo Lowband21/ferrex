@@ -469,6 +469,7 @@ async fn folders_go_to_other_libraries_and_come_back(
             watches: false,
             anime: None,
             lookup: None,
+            music_lookup: None,
             regular: false,
             every_minutes: 60,
             seen: None,

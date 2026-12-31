@@ -289,6 +289,16 @@ impl PostgresCatalogRepository {
         request: &Request,
     ) -> Result<Page> {
         self.require_family(LibraryFamily::Music)?;
+        // Validate before a combined decision and page read. The filter only
+        // applies to cached comparisons and is never used for a provider call.
+        if request.query.as_ref().is_some_and(|q| {
+            q.len() > 256
+                || q.trim().is_empty()
+                || q.chars().any(char::is_control)
+        }) {
+            return Err(invalid());
+        }
+        let query = request.query.as_deref().map(str::trim);
         let library = LibraryId(request.library);
         let mut tx = self.authorized(corpus, library).await?;
         let name=sqlx::query_scalar!("SELECT name FROM ferrex.libraries
@@ -303,8 +313,12 @@ impl PostgresCatalogRepository {
         let rows=sqlx::query!(r#"SELECT comparison AS "comparison!",revision AS "revision!",
               chosen AS "chosen?",skipped AS "skipped!"
             FROM ferrex.catalog_music_review WHERE library_id=$1 AND ($2::uuid IS NULL OR album_id>$2)
-              AND (chosen IS NOT NULL OR skipped)=$3 ORDER BY album_id LIMIT 6"#,
-            library.0,request.after,request.decided).fetch_all(&mut *tx).await?;
+              AND (chosen IS NOT NULL OR skipped)=$3
+              AND ($4::text IS NULL
+                   OR strpos(lower(comparison->>'title'),lower($4))>0
+                   OR strpos(lower(comparison->>'artist'),lower($4))>0)
+            ORDER BY album_id LIMIT 6"#,
+            library.0,request.after,request.decided,query).fetch_all(&mut *tx).await?;
         tx.commit().await?;
         let mut page = Page {
             items: vec![],

@@ -5,6 +5,7 @@ mod card;
 use super::search_input_scope::{
     ABOUT_DRAFT, considered_id, result_id, tab_id,
 };
+use crate::domains::ui::catalog::search as catalog_search;
 use crate::domains::ui::views::components::metadata::{fact, facts};
 use crate::{
     common::messages::DomainMessage as Message,
@@ -319,8 +320,12 @@ fn summary<'a>(
             None => picks.into(),
         });
     }
-    let keys = (room >= kit.px(670.0)).then(|| -> Element<'a, Message> {
-        let words = "Switches between movies and series";
+    let tabs = catalog_search::tabs(state);
+    let can_switch = tabs.is_none_or(|t| t.indexed || t.extra().count() > 1);
+    let keys = (can_switch
+        && room >= kit.px(if tabs.is_some() { 860. } else { 670. }))
+    .then(|| -> Element<'a, Message> {
+        let words = "Switch between result tabs";
         tip(kit, key_cap(kit, "Ctrl Tab"), words).into()
     });
     let trail = Row::new()
@@ -331,26 +336,56 @@ fn summary<'a>(
     Some(kinds(state, kit).trail(Element::from(trail)).into())
 }
 
-/// The two kinds of titles, and how many there are of each.
+/// The available kinds of titles, and how many there are of each.
 fn kinds<'a>(state: &'a State, kit: &Kit) -> bar::Tabs<'a, Message> {
     let search = &state.domains.search.state;
     let draft = &state.domains.ui.state.exploration;
-    let cells = [SearchMediaTab::Movies, SearchMediaTab::Series].map(|tab| {
-        let count = if builder(state) {
-            Some(draft.alternative_count(tab))
-        } else {
-            search.tab_result_count(tab)
-        };
-        let one = cell(kit, tab.label())
-            .selected(search.media_tab == tab)
-            .id(tab_id(tab))
-            .on_press(Message::Search(SearchMessage::SetMediaTab(tab)));
-        match count {
-            Some(count) => one.note(count.to_string(), Ink::Dim),
-            None => one,
-        }
+    let more = catalog_search::tabs(state);
+    let separate = more.is_some_and(|tabs| tabs.shows_results());
+    let cells = [SearchMediaTab::Movies, SearchMediaTab::Series]
+        .into_iter()
+        .filter(|_| more.is_none_or(|t| t.indexed))
+        .map(|tab| {
+            let count = if builder(state) {
+                Some(draft.alternative_count(tab))
+            } else {
+                search.tab_result_count(tab)
+            };
+            let one = cell(kit, tab.label())
+                .selected(!separate && search.media_tab == tab)
+                .id(tab_id(tab))
+                .on_press(match more {
+                    Some(all) if separate => {
+                        all.select(catalog_search::Tab::Indexed(tab))
+                    }
+                    _ => Message::Search(SearchMessage::SetMediaTab(tab)),
+                });
+            match count {
+                Some(count) => one.note(count.to_string(), Ink::Dim),
+                None => one,
+            }
+        });
+    let extra = more.into_iter().flat_map(|all| {
+        all.extra().map(move |tab| {
+            let cell = cell(kit, tab.label())
+                .selected(all.selected == tab)
+                .id(tab.id())
+                .on_press(all.select(tab));
+            if let Some(count) = all.count(state, tab) {
+                cell.note(
+                    if count == 24 {
+                        "24+".to_owned()
+                    } else {
+                        count.to_string()
+                    },
+                    Ink::Dim,
+                )
+            } else {
+                cell
+            }
+        })
     });
-    tabs(kit, cells)
+    tabs(kit, cells.chain(extra))
 }
 
 /// What is going on, or how much of all there is can be seen.
@@ -364,6 +399,9 @@ fn status<'a>(
     let words = |words: Cow<'a, str>| {
         label(kit, words).size(Type::Small).ink(Ink::Soft)
     };
+    if catalog_search::selected(state).is_some() {
+        return None;
+    }
     let waits = if ui.search_sessions.detail_request.is_some() {
         Some("Loading title…")
     } else if builder(state) && ui.exploration.pending().is_some() {
@@ -442,6 +480,9 @@ pub(crate) fn problem(
 ) -> Option<crate::domains::ui::feedback_ui::alerts::Alert> {
     use crate::domains::ui::feedback_ui::alerts::Alert;
     let search = &state.domains.search.state;
+    if catalog_search::selected(state).is_some() {
+        return None;
+    }
     let why = search.error.as_deref()?;
     let (what, again) = match search.failed {
         Attempt::Open(title) => {
@@ -586,12 +627,20 @@ fn titles<'a>(
     // episodes, and picks their reasons.
     let broad = has_draft(state) || search.media_tab == SearchMediaTab::Series;
     let grid = &Grid::new(kit, room, broad);
-    let content = column![
-        container(about(state, kit, grid)).id(ABOUT_DRAFT),
-        grid.part(found(state, kit, grid)),
-        considered(state, kit, grid),
-        grid.part(rest(state, kit)),
-    ]
+    let other = catalog_search::selected(state);
+    let feed = catalog_search::feed_id(state);
+    let content = if let Some(matches) =
+        crate::domains::ui::catalog::search_results(state)
+    {
+        column![matches]
+    } else {
+        column![
+            container(about(state, kit, grid)).id(ABOUT_DRAFT),
+            grid.part(found(state, kit, grid)),
+            considered(state, kit, grid),
+            grid.part(rest(state, kit)),
+        ]
+    }
     .padding(Padding {
         top: grid.gap,
         right: kit.px(BESIDE),
@@ -600,7 +649,12 @@ fn titles<'a>(
     });
     scroll(kit, content)
         .id(viewport::results_id(state, detached))
-        .on_scroll(move |viewport| results_scrolled(search, viewport))
+        .on_scroll(move |viewport| match other {
+            Some(tab) => {
+                tab.scroll(feed, detached, viewport.absolute_offset().y)
+            }
+            None => results_scrolled(search, viewport),
+        })
         .into()
 }
 

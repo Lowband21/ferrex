@@ -25,6 +25,9 @@ pub struct DetailPageModel {
     pub metadata: Vec<DetailMetadataPill>,
     pub actions: Vec<DetailAction>,
     pub action_context: Option<DetailActionContext>,
+    /// A display-only heading when playback uses a catalog reference and
+    /// has no ordinary MediaID or precomputed start request.
+    pub(crate) action_heading: Option<String>,
     pub sections: Vec<DetailSection>,
     pub(crate) credits:
         Option<crate::domains::ui::connections::credits::Desktop>,
@@ -58,6 +61,7 @@ impl DetailPageModel {
             metadata: Vec::new(),
             actions: Vec::new(),
             action_context: None,
+            action_heading: None,
             sections: Vec::new(),
             credits: None,
             backdrop_controls: Vec::new(),

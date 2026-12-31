@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT parent_id FROM ferrex.catalog_placements\n                    WHERE library_id=$1 AND child_id=$2 AND scheme='albums' AND local_sort IS NOT NULL\n                    ORDER BY parent_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "parent_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c0f4c28f0c4bd7a5ea9998777343107cfb121a145928e3f2081389051059f7cf"
+}

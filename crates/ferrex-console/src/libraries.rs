@@ -37,6 +37,9 @@ pub struct Libraries {
     /// Titles can come from elsewhere, so a library can do without a folder.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_sources: bool,
+    /// This server accepts MusicBrainz lookups for a new Music library.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub music_lookup: bool,
     /// The libraries, by name.
     pub all: Vec<Library>,
     /// The disks with their files.
@@ -62,6 +65,9 @@ pub struct Library {
     /// Only shown for an Anime library on servers offering this choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lookup: Option<AnimeLookup>,
+    /// Per-library MusicBrainz search. An older server omits this setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_lookup: Option<bool>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes, if it is.
@@ -234,6 +240,9 @@ pub struct Wanted {
     /// Only shown for an Anime library on servers offering this choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lookup: Option<AnimeLookup>,
+    /// Per-library MusicBrainz search. An older server omits this setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_lookup: Option<bool>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes.
@@ -277,6 +286,9 @@ pub struct Seen {
     /// Only shown for an Anime library on servers offering this choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lookup: Option<AnimeLookup>,
+    /// Per-library MusicBrainz search. An older server omits this setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_lookup: Option<bool>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes.
@@ -482,6 +494,7 @@ impl Library {
             watches: self.watches,
             anime: self.anime,
             lookup: self.lookup,
+            music_lookup: self.music_lookup,
             regular: self.regular,
             every_minutes: self.every_minutes,
         }
@@ -796,6 +809,8 @@ pub struct Draft {
     pub anime: Option<bool>,
     /// Only shown for an Anime library on servers offering this choice.
     pub lookup: Option<AnimeLookup>,
+    /// Per-library MusicBrainz search when available.
+    pub music_lookup: Option<bool>,
     /// Whether it is looked through again and again.
     pub regular: bool,
     /// How often, in minutes, as somebody types it.
@@ -835,6 +850,8 @@ pub enum Edit {
     Anime(bool),
     /// Enable TMDB in Review for this Anime library.
     Tmdb(bool),
+    /// Allow artist and album searches during Music scans.
+    MusicBrainz(bool),
     /// Verify new Anime releases with TMDB during scans.
     Verify(bool),
     /// Fetch posters and backdrops for a verified title.
@@ -860,9 +877,17 @@ pub struct LookupControl {
 }
 
 impl Draft {
-    /// Available TMDB settings. Turning off lookups also hides the
-    /// scan and image options so they cannot be enabled in isolation.
+    /// Display only the lookups offered for this library family.
     pub fn lookup_controls(&self) -> Vec<LookupControl> {
+        if let Some(on) = self.music_lookup.filter(|_| self.kind == Kind::Music)
+        {
+            return vec![LookupControl {
+                name: "Match albums with MusicBrainz during scans",
+                help: "Send the release ID or the artist and album names to MusicBrainz. Ferrex compares tracks and durations locally. Uncertain matches go to Review.",
+                on,
+                edit: Edit::MusicBrainz,
+            }];
+        }
         let Some(choice) = self.lookup.filter(|_| self.kind == Kind::Anime)
         else {
             return Vec::new();
@@ -898,16 +923,27 @@ impl Draft {
             watches: true,
             anime: None,
             lookup: None,
+            music_lookup: None,
             regular: true,
             every_minutes: 60,
         };
         Self::begin(kind, began)
     }
 
-    /// Offer the matching switch before the first scan only when
-    /// the operator enabled Anime and the server advertises that preset.
+    /// Only offer matching before the first scan when the operator
+    /// enabled the family and the server advertises the setting.
     pub(crate) fn presets(mut self, all: Option<&Libraries>) -> Self {
         self.from_sources = all.is_some_and(|list| list.from_sources);
+        if self.id.is_none()
+            && all.is_some_and(|list| {
+                list.music_lookup && list.presets.contains(&Kind::Music)
+            })
+        {
+            self.began.music_lookup = Some(false);
+            if self.kind == Kind::Music {
+                self.music_lookup = Some(false);
+            }
+        }
         if self.id.is_none()
             && all.is_some_and(|list| list.presets.contains(&Kind::Anime))
         {
@@ -957,6 +993,7 @@ impl Draft {
             watches: began.watches,
             anime: began.anime,
             lookup: began.lookup,
+            music_lookup: began.music_lookup,
             regular: began.regular,
             every_minutes: began.every_minutes.to_string(),
             now: true,
@@ -990,6 +1027,8 @@ impl Draft {
             || self.watches != was.watches
             || self.anime != was.anime
             || self.kind == Kind::Anime && self.lookup != was.lookup
+            || self.kind == Kind::Music
+                && self.music_lookup != was.music_lookup
             || self.regular != was.regular
             || self.every_minutes != was.every_minutes.to_string()
             || self.may_wait() && !self.now;
@@ -1041,6 +1080,11 @@ impl Draft {
         } else {
             follow(&mut self.anime, &was.anime, now.anime);
         }
+        if now.music_lookup.is_none() {
+            self.music_lookup = None;
+        } else {
+            follow(&mut self.music_lookup, &was.music_lookup, now.music_lookup);
+        }
         if now.lookup.is_none() {
             self.lookup = None;
         } else {
@@ -1067,6 +1111,11 @@ impl Draft {
             Edit::Kind(kind) => {
                 if self.id.is_none() {
                     self.kind = kind;
+                    self.music_lookup = if kind == Kind::Music {
+                        self.music_lookup.or(self.began.music_lookup)
+                    } else {
+                        None
+                    };
                     self.lookup = if kind == Kind::Anime {
                         self.lookup.or(self.began.lookup)
                     } else {
@@ -1089,6 +1138,10 @@ impl Draft {
             Edit::On(on) => self.on = on,
             Edit::Watches(watches) => self.watches = watches,
             Edit::Anime(on) => self.anime = self.anime.map(|_| on),
+            Edit::MusicBrainz(on) if self.kind == Kind::Music => {
+                self.music_lookup = self.music_lookup.map(|_| on);
+            }
+            Edit::MusicBrainz(_) => {}
             Edit::Tmdb(on) => {
                 self.lookup = self.lookup.map(|v| match (on, v.enabled()) {
                     (false, _) => AnimeLookup::Local,
@@ -1196,6 +1249,9 @@ impl Draft {
             watches: self.watches,
             anime: self.anime.filter(|&on| self.id.is_some() || on),
             lookup: self.lookup.filter(|_| self.kind == Kind::Anime),
+            music_lookup: self
+                .music_lookup
+                .filter(|_| self.kind == Kind::Music),
             regular: self.regular,
             every_minutes,
             seen: self.id.map(|_| self.began.clone()),
@@ -1230,6 +1286,7 @@ mod tests {
             watches: true,
             anime: None,
             lookup: None,
+            music_lookup: None,
             regular: true,
             every_minutes: 60,
             folders: vec![Folder {
@@ -1362,6 +1419,45 @@ mod tests {
     }
 
     #[test]
+    fn album_search_is_off_initially_and_does_not_follow_a_change_of_kind() {
+        let mut shelves = Libraries {
+            presets: vec![Kind::Music],
+            // A source provider is independent of album identification.
+            from_sources: true,
+            ..Default::default()
+        };
+        let mut old = Draft::new().presets(Some(&shelves));
+        old.edit(Edit::Kind(Kind::Music));
+        old.edit(Edit::MusicBrainz(true));
+        assert!(old.lookup_controls().is_empty());
+        assert_eq!(old.music_lookup, None);
+        shelves.music_lookup = true;
+        let mut draft = Draft::new().presets(Some(&shelves));
+        draft.edit(Edit::Take("/music".into()));
+        draft.edit(Edit::Kind(Kind::Music));
+        let controls = draft.lookup_controls();
+        assert_eq!(controls.len(), 1);
+        assert!(!controls[0].on);
+        draft.edit((controls[0].edit)(true));
+        assert_eq!(draft.wanted().unwrap().music_lookup, Some(true));
+        draft.edit(Edit::Kind(Kind::Series));
+        assert!(draft.lookup_controls().is_empty());
+        assert_eq!(draft.wanted().unwrap().music_lookup, None);
+        draft.edit(Edit::Kind(Kind::Music));
+        assert_eq!(draft.wanted().unwrap().music_lookup, Some(false));
+        let mut music = library();
+        music.kind = Kind::Music;
+        music.music_lookup = Some(false);
+        let mut form = Draft::of(&music);
+        assert!(form.unsaved().is_none());
+        form.edit(Edit::MusicBrainz(true));
+        assert!(form.unsaved().is_some());
+        let edit = form.wanted().unwrap();
+        assert_eq!(edit.seen.unwrap().music_lookup, Some(false));
+        assert_eq!(edit.music_lookup, Some(true));
+    }
+
+    #[test]
     fn catalog_review_lookup_is_an_explicit_choice_per_library() {
         let mut shelves = Libraries {
             presets: vec![Kind::Anime],
@@ -1457,6 +1553,7 @@ mod tests {
             watches: false,
             anime: None,
             lookup: None,
+            music_lookup: None,
             regular: true,
             every_minutes: 90,
             seen: Some(all.all[0].seen()),

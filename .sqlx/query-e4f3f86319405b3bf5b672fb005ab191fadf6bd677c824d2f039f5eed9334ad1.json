@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_items SET title=title\n                  WHERE library_id=$1 AND id=$2 AND revision=$3 RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e4f3f86319405b3bf5b672fb005ab191fadf6bd677c824d2f039f5eed9334ad1"
+}

@@ -12,6 +12,7 @@ pub(crate) enum PosterOwner {
     Home,
     Browse,
     Collection,
+    Catalog,
 }
 
 /// Uniquely identifies a poster widget instance in the UI.

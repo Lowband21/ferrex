@@ -1869,6 +1869,7 @@ async fn correcting_a_season_keeps_the_episode_and_position_and_includes_the_fil
         .discover(
             &corpus,
             &CatalogDiscoveryRequest {
+                recording_shelves: false,
                 expected: Scope {
                     server_id: corpus.server_id(),
                     account_id: viewer,

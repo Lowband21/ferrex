@@ -35,14 +35,14 @@ pub(super) const MIN_ROOM: f32 =
 const BODY: &str = "browse-filter-body";
 
 #[derive(Clone, Copy)]
-struct Layout {
+pub(crate) struct Layout {
     stacked: bool,
     tight: bool,
     pin_header: bool,
 }
 
 impl Layout {
-    fn new(kit: &Kit, size: Size) -> Self {
+    pub(crate) fn new(kit: &Kit, size: Size) -> Self {
         Self {
             stacked: size.width < kit.px(320.),
             tight: size.width < kit.px(215.),
@@ -128,14 +128,7 @@ impl Editor {
                 if self.expanded.is_some() {
                     let above =
                         GROUPS.iter().take_while(|&&one| one != group).count();
-                    let layout = Layout::new(kit, size);
-                    let top = if layout.pin_header {
-                        0.
-                    } else {
-                        kit.px(height::BAR)
-                    };
-                    let y = top + above as f32 * kit.px(layout.row_height());
-                    return scroll_to(BODY, AbsoluteOffset { x: 0.0, y });
+                    return reveal_group(kit, size, above);
                 }
             }
             Edit::Genre(genre) => change(&mut draft.genres, genre),
@@ -160,6 +153,21 @@ fn change<T: PartialEq>(values: &mut Vec<T>, value: T) {
     }
 }
 
+pub(crate) fn reveal_group(
+    kit: &Kit,
+    size: Size,
+    above: usize,
+) -> Task<DomainMessage> {
+    let layout = Layout::new(kit, size);
+    let top = if layout.pin_header {
+        0.
+    } else {
+        kit.px(height::BAR)
+    };
+    let y = top + above as f32 * kit.px(layout.row_height());
+    scroll_to(BODY, AbsoluteOffset { x: 0., y })
+}
+
 fn edit(action: Edit) -> UiMessage {
     message(Message::EditFilters(action))
 }
@@ -177,6 +185,34 @@ pub(super) fn view<'a>(
         + usize::from(draft.resolution != UiResolution::Any)
         + usize::from(draft.watch_status != UiWatchStatus::Any);
 
+    let body = Column::with_children(GROUPS.map(|group| {
+        let expanded = editor.expanded == Some(group);
+        let line = group.line(kit, draft, expanded, layout);
+        // Keep one column per group so inserting choices never moves the
+        // keyboard to a different group.
+        let choices = expanded.then(|| group.choices(kit, state, draft));
+        Column::new().push(line).push(choices).into()
+    }));
+    frame(
+        state,
+        count,
+        edit(Edit::Clear),
+        message(Message::ApplyFilters),
+        body,
+    )
+}
+
+/// Common anchored editor. Each source owns a separate draft and controls
+/// the query submitted when Apply is pressed.
+pub(crate) fn frame<'a>(
+    state: &'a State,
+    count: usize,
+    clear: UiMessage,
+    apply: UiMessage,
+    body: Column<'a, UiMessage>,
+) -> Element<'a, UiMessage> {
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let layout = Layout::new(kit, state.window_size);
     let mut heading = bar(kit, "Filters");
     if count != 0 {
         heading = heading.note(format!("{count} selected"));
@@ -185,7 +221,7 @@ pub(super) fn view<'a>(
         .bare()
         .id("browse-filter-clear")
         .disabled(count == 0)
-        .on_press(edit(Edit::Clear));
+        .on_press(clear);
     let actions = [
         action(kit, "Cancel")
             .id("browse-filter-close")
@@ -193,7 +229,7 @@ pub(super) fn view<'a>(
         action(kit, "Apply")
             .lead()
             .id("browse-filter-apply")
-            .on_press(message(Message::ApplyFilters)),
+            .on_press(apply),
     ];
     let (clear, actions) = if layout.tight {
         let [cancel, apply] = actions;
@@ -205,14 +241,6 @@ pub(super) fn view<'a>(
         (clear, actions)
     };
     let header = heading.action(clear);
-    let body = Column::with_children(GROUPS.map(|group| {
-        let expanded = editor.expanded == Some(group);
-        let line = group.line(kit, draft, expanded, layout);
-        // Keep one column per group so inserting choices never moves the
-        // keyboard to a different group.
-        let choices = expanded.then(|| group.choices(kit, state, draft));
-        Column::new().push(line).push(choices).into()
-    }));
     let panel = |body| {
         PinnedPanel::new(
             scroll(kit, body).id(BODY).height(Length::Shrink),
@@ -229,6 +257,66 @@ pub(super) fn view<'a>(
     container(menu::panel(kit, 388.0, panel))
         .id("browse-filter-panel")
         .into()
+}
+
+pub(crate) fn group_line<'a>(
+    kit: &Kit,
+    layout: Layout,
+    id: &'static str,
+    title: &'static str,
+    sign: Icon,
+    expanded: bool,
+    summary: Option<String>,
+    first: bool,
+    press: UiMessage,
+) -> Element<'a, UiMessage> {
+    let lit = kit.lit(expanded);
+    let title = label(&lit, title).medium();
+    let color = if summary.is_some() {
+        Ink::Live
+    } else {
+        Ink::Dim
+    };
+    let summary = label(&lit, summary.unwrap_or_else(|| "Any".into()))
+        .size(Type::Small)
+        .ink(color)
+        .fill();
+    let words: Element<'a, UiMessage> = if layout.stacked {
+        column![title, summary].into()
+    } else {
+        row![title, summary.right()]
+            .spacing(kit.px(space::GAP))
+            .align_y(Alignment::Center)
+            .into()
+    };
+    let arrow = if expanded {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let content = Row::new()
+        .push(
+            (!layout.tight).then(|| icon(&lit, sign).size(17.0).ink(Ink::Soft)),
+        )
+        .push(words)
+        .push(icon(&lit, arrow).size(16.0).ink(Ink::Soft))
+        .align_y(Alignment::Center)
+        .spacing(kit.px(space::GAP));
+    let line = ruled(kit, content)
+        .height(layout.row_height())
+        .selected(expanded)
+        .id(id)
+        .on_press(press);
+    let line = if layout.tight {
+        line.padding(kit.pad(0., space::SMALL))
+    } else {
+        line
+    };
+    if first {
+        line.first().into()
+    } else {
+        line.into()
+    }
 }
 
 impl Group {
@@ -250,55 +338,17 @@ impl Group {
             }
             Self::WatchStatus => ("browse-watched", "Watch status", Icon::Eye),
         };
-        let lit = kit.lit(expanded);
-        let title = label(&lit, title).medium();
-        let summary = self.summary(draft);
-        let color = if summary.is_some() {
-            Ink::Live
-        } else {
-            Ink::Dim
-        };
-        let summary = label(&lit, summary.unwrap_or_else(|| "Any".into()))
-            .size(Type::Small)
-            .ink(color)
-            .fill();
-        let words: Element<'a, UiMessage> = if layout.stacked {
-            column![title, summary].into()
-        } else {
-            row![title, summary.right()]
-                .spacing(kit.px(space::GAP))
-                .align_y(Alignment::Center)
-                .into()
-        };
-        let arrow = if expanded {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        };
-        let content = Row::new()
-            .push(
-                (!layout.tight)
-                    .then(|| icon(&lit, sign).size(17.0).ink(Ink::Soft)),
-            )
-            .push(words)
-            .push(icon(&lit, arrow).size(16.0).ink(Ink::Soft))
-            .align_y(Alignment::Center)
-            .spacing(kit.px(space::GAP));
-        let line = ruled(kit, content)
-            .height(layout.row_height())
-            .selected(expanded)
-            .id(id)
-            .on_press(edit(Edit::Expand(self)));
-        let line = if layout.tight {
-            line.padding(kit.pad(0., space::SMALL))
-        } else {
-            line
-        };
-        if self == Self::Genres {
-            line.first().into()
-        } else {
-            line.into()
-        }
+        group_line(
+            kit,
+            layout,
+            id,
+            title,
+            sign,
+            expanded,
+            self.summary(draft),
+            self == Self::Genres,
+            edit(Edit::Expand(self)),
+        )
     }
 
     fn summary(self, draft: &FilterDraft) -> Option<String> {

@@ -73,6 +73,15 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         LibraryUiMessage::HomeRows(Message::RetryLayout).into();
     let layout = &state.domains.ui.state.scaled_layout;
     let specs = runtime::specs(state);
+    if specs.is_empty()
+        && let Some(blank) = super::super::catalog::empty_home(state)
+    {
+        return container(blank)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .padding(inset)
+            .into();
+    }
     let sections = geometry::sections(state, &specs);
     let viewport = runtime::vertical(state);
     let measurement = runtime::layout::desktop_measurement(state);
@@ -84,14 +93,9 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
     let mut channels = Vec::new();
     let mut media = Vec::new();
     let mut rails = Vec::new();
-    let mut rows = snapshot
-        .wire()
-        .rows
-        .iter()
-        .filter(|row| !row.hidden)
-        .collect::<Vec<_>>();
-    rows.sort_by_key(|row| row.position);
-    for (section, measured) in rows.into_iter().zip(sections) {
+    let rows = runtime::service_rows(state, snapshot);
+    let service_count = rows.len();
+    for (section, measured) in rows.into_iter().zip(&sections) {
         let geometry = row_geometry(state, section.kind);
         if measured.top + measured.height < viewport.start - measured.height
             || measured.top > viewport.end + measured.height
@@ -269,6 +273,58 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                 .padding([0.0, inset])
                 .height(measured.height),
         );
+    }
+    let mut appended = sections.iter().zip(&specs).skip(service_count);
+    for (index, shelf) in
+        super::super::catalog::home_rows(state).iter().enumerate()
+    {
+        if shelf.titles.is_empty() {
+            continue;
+        }
+        let Some((measured, spec)) = appended.next() else {
+            break;
+        };
+        let key = &spec.key.carousel;
+        let Some(carousel) = state.domains.ui.state.carousel_registry.get(key)
+        else {
+            content = content.push(Space::new().height(measured.height));
+            continue;
+        };
+        if measured.top + measured.height < viewport.start - measured.height
+            || measured.top > viewport.end + measured.height
+        {
+            content = content.push(Space::new().height(measured.height));
+            continue;
+        }
+        rails.push(carousel);
+        let mut layout = *layout;
+        layout.row_height = spec.geometry.card_height;
+        let source = key.clone();
+        let carousel = virtual_carousel::view::virtual_carousel_with_header(
+            key.clone(),
+            &shelf.label,
+            shelf.titles.len(),
+            carousel,
+            move |slot| {
+                super::super::catalog::home_card(
+                    state,
+                    index,
+                    slot,
+                    source.clone(),
+                )
+            },
+            geometry::carousel_active(state, key, std::time::Instant::now()),
+            &sizes.font,
+            &layout,
+            virtual_carousel::view::HomeHeader {
+                sizes,
+                page_inset: inset,
+                info: None,
+                see_all: super::super::catalog::home_more(state, index),
+                disclosure: None,
+            },
+        );
+        content = content.push(container(carousel).height(measured.height));
     }
     let scroll_id = match state.tab_manager.get_tab(TabId::Home) {
         Some(TabState::Home(home)) => home.focus.scrollable_id.clone(),

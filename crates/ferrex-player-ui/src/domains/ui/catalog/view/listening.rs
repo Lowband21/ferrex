@@ -1,4 +1,4 @@
-//! Desktop Music subpages. The TV keeps its measured navigation targets.
+//! Desktop playlist and listening pages. The TV keeps its measured navigation targets.
 use super::*;
 use ListInput as Input;
 use ferrex_player_kit::{
@@ -27,16 +27,17 @@ pub(super) fn view<'a>(
     } else {
         list.map_or("Playlists", |l| l.name.as_str())
     };
-    let header = row![
-        action(kit, "Back")
-            .bare()
-            .only_icon(Icon::ArrowLeft)
-            .disabled(s.occupied() || s.transfer.visible && s.busy)
-            .on_press(s.click(Action::Back)),
-        label(kit, title).size(Type::Statement).strong().fill(),
-    ]
-    .align_y(Alignment::Center)
-    .spacing(kit.px(8.));
+    let hero = list.is_some()
+        && !panel.form
+        && panel.picked.is_none()
+        && panel.page.is_some();
+    let header = (!hero).then(|| {
+        label(kit, title)
+            .size(Type::Statement)
+            .strong()
+            .lines(2)
+            .fill()
+    });
     let content = if s.transfer.visible {
         exchange::view(kit, s)
     } else if s.room_controls {
@@ -57,11 +58,12 @@ pub(super) fn view<'a>(
         // A page change should never strand focus at the bottom of the next page.
         keyed(
             format!(
-                "playlist-{}-{}-{}-{}",
+                "playlist-{}-{}-{}-{}-{}",
                 list.is_some(),
                 panel.start(),
                 panel.form,
-                panel.picked.is_some()
+                panel.picked.is_some(),
+                panel.moving.is_some()
             ),
             scroll(
                 kit,
@@ -75,10 +77,57 @@ pub(super) fn view<'a>(
     if let Some(note) = &s.notice {
         page = page.push(attention(kit, note.as_str(), ""));
     }
-    container(page.push(content).height(Length::Fill))
-        .padding(horizontal)
+    let cover = list
+        .and_then(|_| panel.page.as_ref())
+        .and_then(|p| p.entries.first())
+        .and_then(|e| e.title.cover_path.as_ref())
+        .and_then(|path| s.covers.get(path));
+    let background = artwork::wash(cover);
+    let panel = container(page.push(content).height(Length::Fill))
+        .width(Length::Fill)
+        .max_width(kit.px(1220.));
+    container(panel)
+        .padding(horizontal.top(kit.px(24.)).bottom(kit.px(12.)))
+        .center_x(Length::Fill)
         .height(Length::Fill)
+        .style(move |_| container::Style::default().background(background))
         .into()
+}
+
+/// The preview follows the current page of the published order. Keep its
+/// bounds while the cover requests finish and on a page with no pictures.
+fn preview(s: &Surface, side: f32) -> Option<Element<'static, UiMessage>> {
+    let page = s.lists.page.as_ref()?;
+    let mut paths = std::collections::HashSet::new();
+    let titles = page
+        .entries
+        .iter()
+        .map(|entry| &entry.title)
+        .filter(|t| {
+            t.cover_path.as_ref().is_some_and(|path| paths.insert(path))
+        })
+        .take(4)
+        .collect::<Vec<_>>();
+    let one = |title: &CatalogTitle, edge: f32| {
+        s.art_view(title, Size::new(edge, edge))
+    };
+    if let [a, b, c, d] = titles.as_slice() {
+        let edge = (side - 2.) / 2.;
+        Some(
+            column![
+                row![one(a, edge), one(b, edge)].spacing(2.),
+                row![one(c, edge), one(d, edge)].spacing(2.)
+            ]
+            .spacing(2.)
+            .into(),
+        )
+    } else {
+        let title = titles
+            .first()
+            .copied()
+            .or_else(|| page.entries.first().map(|e| &e.title))?;
+        Some(one(title, side))
+    }
 }
 
 fn choice<'a>(
@@ -116,8 +165,10 @@ fn choice<'a>(
         action(k, "Play on my own")
             .icon(Icon::Play)
             .lead()
+            .id("playlist-solo-choice")
             .on_press(send(Input::Solo)),
         action(k, join)
+            .id("playlist-join")
             .icon(Icon::Users)
             .on_press(send(Input::Play(None))),
         action(k, "Cancel").bare().on_press(send(Input::Back))
@@ -141,7 +192,7 @@ fn editor<'a>(
             attention(
                 k,
                 "Delete this playlist?",
-                "The tracks stay in your library."
+                "The media stays in your library."
             ),
             row![
                 action(k, "Cancel").on_press(send(Input::Back)),
@@ -159,6 +210,8 @@ fn editor<'a>(
     let rename = p.selected.is_some();
     let (title, submit) = if rename {
         ("Rename", Input::Rename)
+    } else if p.draft.is_some() {
+        ("Save smart playlist", Input::Smart)
     } else {
         ("Create playlist", Input::New)
     };
@@ -172,9 +225,36 @@ fn editor<'a>(
             .locked(s.busy)
     ]
     .spacing(k.px(12.));
-    let mut actions =
-        row![action(k, title).lead().busy(s.busy).on_press(send(submit))]
-            .spacing(k.px(8.));
+    if !rename && p.group.is_none() {
+        let modes = ferrex_player_kit::segments(
+            k,
+            [(false, "Manual"), (true, "Smart playlist")],
+            &p.draft.is_some(),
+            move |on| s.click(Action::Lists(Input::Mode(on))),
+        )
+        .id("playlist-mode")
+        .disabled(s.busy);
+        form = form.push(modes);
+    }
+    if let Some(rule) = p.draft.as_ref() {
+        if p.from_browse {
+            let note = if s.local_video() {
+                "Only the rules below apply. The playlist includes films or episodes, even when you start from a series."
+            } else {
+                "Only the rules below apply. The playlist includes songs or videos, even when you start from an album."
+            };
+            form = form.push(prose(k, note, Type::Small, Ink::Soft));
+        }
+        form = form.push(builder(k, s, rule));
+    }
+    let mut actions = row![
+        action(k, title)
+            .lead()
+            .id("playlist-submit")
+            .busy(s.busy)
+            .on_press(send(submit))
+    ]
+    .spacing(k.px(8.));
     if rename {
         actions = actions.push(
             action(k, "Delete playlist…")
@@ -182,18 +262,15 @@ fn editor<'a>(
                 .disabled(s.busy)
                 .on_press(send(Input::Delete)),
         );
-    } else {
-        if let Some(d) = s.detail.as_ref().filter(|d| !d.choices.is_empty()) {
-            form = form.push(prose(
-                k,
-                format!("Create a playlist with “{}”.", d.summary.title),
-                Type::Body,
-                Ink::Soft,
-            ));
+    } else if p.draft.is_none() {
+        if let Some(summary) = playlists::group::summary(s) {
+            form = form.push(prose(k, summary, Type::Body, Ink::Soft));
         }
-        if let Some(input) = playlists::docked(state, s)
-            .map(Input::SaveDocked)
-            .or_else(|| s.sequence.lineup.current().map(|_| Input::SaveQueue))
+        if p.group.is_none()
+            && let Some(input) =
+                playlists::docked(state, s).map(Input::SaveDocked).or_else(
+                    || s.sequence.lineup.current().map(|_| Input::SaveQueue),
+                )
         {
             actions = actions.push(
                 action(k, "Save queue")
@@ -213,36 +290,102 @@ fn editor<'a>(
             )
             .wrap(),
     );
-    if !rename {
-        let view = match s.shelf {
-            "library" | "albums" | "artists" | "folders" => "songs",
-            other => other,
-        };
-        let query = s.search.trim();
-        let suffix = if query.is_empty() {
-            String::new()
-        } else {
-            format!(" matching “{query}”")
-        };
-        form = form
-            .push(rule(tone::seam()))
-            .push(label(k, "Smart playlist").strong())
-            .push(prose(
-                k,
-                format!(
-                    "Keep {view}{suffix} up to date as the library changes."
-                ),
-                Type::Body,
-                Ink::Soft,
-            ))
-            .push(
-                action(k, "Save smart playlist")
-                    .icon(Icon::ListFilter)
-                    .disabled(s.busy)
-                    .on_press(send(Input::Smart)),
-            );
-    }
     container(form).max_width(k.px(640.)).into()
+}
+
+fn builder<'a>(
+    k: &Kit,
+    s: &'a Surface,
+    rule: &'a CatalogRule,
+) -> Element<'a, UiMessage> {
+    use ferrex_player_kit::{choice, toggle};
+    let token = s.token();
+    let send = move |input| {
+        UiMessage::Catalog(Message::Click(token, Action::Lists(input)))
+    };
+    let selected = s
+        .rule_sources()
+        .find(|(key, _)| *key == rule.view)
+        .map(|(key, _)| key);
+    let source = choice(k, s.rule_sources(), selected.as_ref(), move |key| {
+        send(Input::Source(key))
+    })
+    .id("playlist-source")
+    .width(Length::Fill)
+    .disabled(s.busy);
+    let tag = s.is_tag(&rule.view);
+    let prompt = if tag {
+        "Filter value"
+    } else {
+        "Title, alias or credit (optional)"
+    };
+    let search = field::text(k, rule.query.as_str())
+        .id("playlist-term")
+        .placeholder(if tag {
+            "Enter a tag or year"
+        } else {
+            "Any title"
+        })
+        .on_input(move |v| send(Input::Match(v)))
+        .on_submit(send(Input::Smart))
+        .locked(s.busy);
+    let stars = choice(
+        k,
+        [
+            (0u8, "Any rating"),
+            (1, "1 star or more"),
+            (2, "2 stars or more"),
+            (3, "3 stars or more"),
+            (4, "4 stars or more"),
+            (5, "5 stars"),
+        ],
+        Some(&rule.minimum_rating),
+        move |n| send(Input::Minimum(n)),
+    )
+    .id("playlist-stars")
+    .disabled(s.busy);
+    let filters = row![
+        stars,
+        toggle(
+            k,
+            "Favorites only",
+            rule.favorites_only,
+            send(Input::Favorites)
+        )
+        .id("playlist-favorites")
+        .on_press_maybe((!s.busy).then(|| send(Input::Favorites))),
+        toggle(
+            k,
+            "Unplayed only",
+            rule.unplayed_only,
+            send(Input::Unplayed)
+        )
+        .id("playlist-unplayed")
+        .on_press_maybe(
+            (!s.busy
+                && !matches!(rule.view.as_str(), "recent" | "resume" | "top"))
+            .then(|| send(Input::Unplayed))
+        )
+    ]
+    .spacing(k.px(8.))
+    .align_y(Alignment::Center)
+    .wrap();
+    let note = if s.local_video() {
+        "These rules update the playlist as the library changes."
+    } else {
+        "Each group session uses your current matches. Sharing can reveal changes in what you listen to."
+    };
+    column![
+        ferrex_player_kit::rule(tone::seam()),
+        label(k, "Source").strong(),
+        source,
+        label(k, prompt).strong(),
+        search,
+        filters,
+        prose(k, note, Type::Small, Ink::Soft)
+    ]
+    .spacing(k.px(10.))
+    .into()
 }
 
 fn description(list: &CatalogPlaylist) -> String {
@@ -285,7 +428,7 @@ fn directory<'a>(
 ) -> Element<'a, UiMessage> {
     let send = |input| s.click(Action::Lists(input));
     let p = &s.lists;
-    let add = s.detail.as_ref().filter(|d| !d.choices.is_empty());
+    let add = playlists::group::summary(s);
     let mut body = column![].spacing(k.px(12.));
     let mut actions = row![].spacing(k.px(6.)).align_y(Alignment::Center);
     let can_play = playback::supported(state)
@@ -294,9 +437,43 @@ fn directory<'a>(
                 && p.selected
                     .as_ref()
                     .is_some_and(CatalogPlaylist::supports_group));
-    if let Some(list) = &p.selected {
+    if let Some(row) = &p.moving {
+        let noun = if s.local_video() { "title" } else { "track" };
+        body=body.push(label(k,format!("Move {noun} {} · {}",row.number,row.title))
+            .size(Type::Statement).strong().lines(2).fill())
+            .push(prose(k,"Choose the entry to place it before. Only the saved order changes.",Type::Body,Ink::Soft));
+        if !row.last {
+            actions = actions.push(
+                action(k, "Move to end")
+                    .id("playlist-to-end")
+                    .icon(Icon::ArrowDown)
+                    .disabled(s.busy)
+                    .on_press(send(Input::PlaceBefore(None))),
+            );
+        }
+        body = body.push(
+            actions
+                .push(
+                    action(k, "Cancel")
+                        .id("playlist-cancel-move")
+                        .quiet()
+                        .on_press(send(Input::Back)),
+                )
+                .wrap(),
+        );
+    } else if let Some(list) = &p.selected {
         use ferrex_player_api::sharing::SharingVisibility;
-        body = body.push(prose(k, description(list), Type::Body, Ink::Soft));
+        let subtitle = description(list);
+        let mut intro = column![
+            label(k, list.name.as_str())
+                .size(Type::Statement)
+                .strong()
+                .lines(2)
+                .fill(),
+            prose(k, subtitle, Type::Body, Ink::Soft),
+        ]
+        .spacing(k.px(10.))
+        .width(Length::Fill);
         let group = list.supports_group();
         let tracks = p.page.as_ref().is_some_and(|v| !v.entries.is_empty());
         let play = match list.access.as_ref() {
@@ -306,11 +483,21 @@ fn directory<'a>(
         };
         actions = actions.push(
             action(k, play)
+                .id("playlist-start")
                 .icon(if group { Icon::Users } else { Icon::Play })
                 .lead()
                 .disabled(s.busy || !can_play || !group && !tracks)
                 .on_press(send(Input::Play(None))),
         );
+        if p.can_play_alone() {
+            actions = actions.push(
+                action(k, "Play on my own")
+                    .icon(Icon::Play)
+                    .id("playlist-solo-start")
+                    .disabled(s.busy || !can_play)
+                    .on_press(send(Input::SoloFromStart)),
+            );
+        }
         if let Some(access) = &list.access {
             let visibility = match access.visibility.as_str() {
                 "public" => SharingVisibility::Public,
@@ -333,7 +520,7 @@ fn directory<'a>(
                 } else {
                     "The owner’s filters set the order when the group starts."
                 };
-                body = body.push(prose(k, note, Type::Small, Ink::Soft));
+                intro = intro.push(prose(k, note, Type::Small, Ink::Soft));
             }
         }
         if s.controls.offline_days > 0 && tracks {
@@ -354,18 +541,36 @@ fn directory<'a>(
                     .on_press(send(Input::Edit)),
             );
         }
+        let wide = state.window_size.width >= k.px(740.);
+        let art = wide.then(|| preview(s, k.px(144.))).flatten();
+        let heading = row![]
+            .push(art)
+            .push(intro.push(actions.wrap()))
+            .align_y(Alignment::Center)
+            .spacing(k.px(26.));
+        body = body.push(heading);
+        if let Some(page) = p.page.as_ref().filter(|p| !p.entries.is_empty()) {
+            let plural = if s.local_video() { "Titles" } else { "Tracks" };
+            let heading = if p.next.is_none() && p.start() == 0 {
+                format!("{plural} · {}", page.entries.len())
+            } else {
+                plural.into()
+            };
+            body = body.push(
+                container(label(k, heading).size(Type::Heading).medium())
+                    .padding(iced::Padding::ZERO.top(k.px(14.))),
+            );
+        }
     } else {
-        if let Some(d) = add {
-            body = body.push(prose(
-                k,
-                format!("Add “{}” to a playlist", d.summary.title),
-                Type::Heading,
-                Ink::Soft,
-            ));
+        if let Some(summary) = &add {
+            body = body
+                .push(label(k, "Add to playlist").size(Type::Heading).medium())
+                .push(prose(k, summary.clone(), Type::Body, Ink::Soft));
         }
         actions = actions
             .push(
                 action(k, "New playlist")
+                    .id("playlist-new")
                     .icon(Icon::Plus)
                     .lead()
                     .disabled(s.busy)
@@ -378,9 +583,9 @@ fn directory<'a>(
                     .disabled(s.busy)
                     .on_press(send(Input::Index)),
             );
+        body = body.push(actions.wrap());
     }
-    body = body.push(actions.wrap());
-    if !can_play && !s.busy && p.selected.is_some() {
+    if !can_play && !s.busy && p.selected.is_some() && p.moving.is_none() {
         body = body.push(prose(
             k,
             if playback::supported(state) {
@@ -415,9 +620,14 @@ fn directory<'a>(
             Some(l) if l.supports_group() => {
                 ("No saved tracks", "You can still join a group in progress.")
             }
-            Some(_) => {
-                ("This playlist is empty", "Add a track from its details.")
-            }
+            Some(_) => (
+                "This playlist is empty",
+                if s.local_video() {
+                    "Add a film or episode from its details."
+                } else {
+                    "Add a track from its details."
+                },
+            ),
             None => (
                 "No playlists yet",
                 "Create a playlist or save your current queue.",
@@ -448,9 +658,14 @@ fn directory<'a>(
     if paged {
         body = body.push(page_actions());
     }
-    body.push(rows(k, s, page, can_play, add.is_some()))
-        .push(paged.then(page_actions))
-        .into()
+    let lines = container(rows(k, s, page, can_play, add.is_some()))
+        .width(Length::Fill)
+        .padding(k.pad(4., 10.))
+        .style(|_| {
+            container::Style::default()
+                .background(tone::panel().scale_alpha(0.89))
+        });
+    body.push(lines).push(paged.then(page_actions)).into()
 }
 
 fn rows<'a>(
@@ -470,7 +685,7 @@ fn rows<'a>(
             let detail = if !t.available {
                 "Unavailable"
             } else {
-                t.byline.as_deref().unwrap_or("Recording")
+                t.byline.as_deref().unwrap_or_else(|| kind(&t.kind))
             };
             let mut cell = entry(k, t.title.as_str())
                 .lead(
@@ -494,17 +709,42 @@ fn rows<'a>(
                     },
                 )
                 .id(format!("playlist-track-{number}"));
-            if can_play && t.available {
+            if can_play && t.available && p.moving.is_none() {
                 cell = cell.on_press(send(Input::Play(Some(i))));
             }
             let mut line = row![cell].align_y(Alignment::Center);
-            if list.editable() && list.rule.is_none() {
+            let noun = if s.local_video() { "title" } else { "track" };
+            if let Some(source) = &p.moving {
+                if number == source.number {
+                    line = line.push(label(k, "Moving").ink(Ink::Soft));
+                } else {
+                    line =
+                        line.push(
+                            action(k, "Place before")
+                                .id(format!("playlist-before-{number}"))
+                                .named(format!("Place before {noun} {number}"))
+                                .on_press_maybe(source.changes(number).then(
+                                    || send(Input::PlaceBefore(Some(i))),
+                                )),
+                        );
+                }
+            } else if list.editable() && list.rule.is_none() {
+                if page.entries.len() > 1 || p.next.is_some() || p.start() > 0 {
+                    line = line.push(
+                        action(k, "Move to…")
+                            .only_icon(Icon::ArrowUpDown)
+                            .quiet()
+                            .id(format!("playlist-move-{number}"))
+                            .named(format!("Move {noun} {number} to…"))
+                            .on_press(send(Input::Arrange(i))),
+                    );
+                }
                 line = line
                     .push(
                         action(k, "Move up")
                             .only_icon(Icon::ArrowUp)
                             .quiet()
-                            .named(format!("Move track {number} up"))
+                            .named(format!("Move {noun} {number} up"))
                             .on_press_maybe(
                                 (number > 1).then(|| send(Input::Earlier(i))),
                             ),
@@ -513,7 +753,7 @@ fn rows<'a>(
                         action(k, "Remove")
                             .only_icon(Icon::Minus)
                             .quiet()
-                            .named(format!("Remove track {number}"))
+                            .named(format!("Remove {noun} {number}"))
                             .on_press(send(Input::Remove(i))),
                     );
             }
@@ -532,6 +772,7 @@ fn rows<'a>(
             if add && list.editable() && list.rule.is_none() {
                 line = line.push(
                     action(k, "Add")
+                        .id(format!("playlist-add-{i}"))
                         .icon(Icon::Plus)
                         .bare()
                         .named(format!("Add to {}", list.name))

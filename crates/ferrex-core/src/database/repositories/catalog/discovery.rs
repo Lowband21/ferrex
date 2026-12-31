@@ -96,13 +96,20 @@ impl PostgresCatalogRepository {
                   LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=i.library_id AND n.item_id=i.id
                  WHERE $3 IS NULL AND v.account_id=$1 AND v.library_id=ANY($2)
                    AND v.position_ms>0 AND NOT v.finished AND v.last_play IS NOT NULL
+                   AND NOT EXISTS (SELECT FROM activity done
+                       WHERE done.library_id=v.library_id AND done.chapter=v.chapter
+                         AND done.finished AND done.last_play>=v.last_play)
                    AND CASE WHEN i.family='music' THEN coalesce(n.notes#>>'{music,video}','false')='false'
                             ELSE i.kind IN ('tv.episode','film.movie') END
                 UNION ALL
                 SELECT r.library_id, next_item.child_id,'next',r.last_play,0
                   FROM recent r JOIN LATERAL (
                      SELECT p.child_id FROM ferrex.catalog_play_order p
-                       JOIN ferrex.catalog_entries e ON e.library_id=p.library_id AND e.id=p.child_id AND e.available
+                       CROSS JOIN LATERAL (
+                          SELECT FROM ferrex.catalog_entries
+                           WHERE library_id=p.library_id AND id=p.child_id AND available
+                           LIMIT 1
+                       ) ready
                       WHERE p.library_id=r.library_id AND p.parent_id=r.parent_id
                         AND p.scheme=r.scheme AND p.position>r.position
                         AND NOT EXISTS (SELECT FROM completions g
@@ -126,29 +133,80 @@ impl PostgresCatalogRepository {
                   FROM ferrex.catalog_local_matches($2,$3) m
                   JOIN ferrex.catalog_items i ON i.library_id=m.library_id AND i.id=m.item_id
                  WHERE $3 IS NOT NULL AND i.library_id=ANY($2) AND i.kind<>'tv.season' 
+            ), recordings AS MATERIALIZED (
+                -- Keep album songs on the album shelf. Include videos even
+                -- when the viewer can also reach one from its audio release.
+                SELECT i.library_id,i.id,i.created_at,lower(i.title) AS sort,
+                       CASE WHEN video.item_id IS NULL THEN 'songs' ELSE 'videos' END AS section
+                  FROM ferrex.catalog_items i
+                  LEFT JOIN ferrex.catalog_media_notes video
+                    ON video.library_id=i.library_id AND video.item_id=i.id
+                   AND video.notes#>>'{music,video}'='true'
+                  LEFT JOIN ferrex.catalog_placements p ON video.item_id IS NULL
+                    AND p.library_id=i.library_id AND p.child_id=i.id AND p.scheme='album'
+                 WHERE $5::boolean AND $3 IS NULL AND i.library_id=ANY($2)
+                   AND i.kind='music.recording' AND p.child_id IS NULL
+                   -- Skip recording walks on unmounted shares. This is only
+                   -- a prefilter. Each result still has to pass catalog_entries.
+                   AND i.library_id IN (
+                       SELECT l.id FROM ferrex.libraries l WHERE l.id=ANY($2)
+                         AND EXISTS(SELECT FROM ferrex.catalog_assets a
+                             WHERE a.library_id=l.id AND a.available AND a.root_path=ANY(l.paths)
+                               AND a.content IN ('audio','audio_video'))
+                   )
             ), eligible AS (
                 SELECT DISTINCT ON (c.section,c.library_id,c.id) c.*,e.title,e.kind,e.revision,
                     a.revision AS cover
-                  FROM candidates c JOIN ferrex.catalog_entries e
-                    ON e.library_id=c.library_id AND e.id=c.id AND e.available
+                  FROM candidates c CROSS JOIN LATERAL (
+                    -- Check the requested key only. A hash join over the
+                    -- whole view opens each song's manifest to find albums.
+                    SELECT library_id,id,title,kind,revision FROM ferrex.catalog_entries
+                     WHERE library_id=c.library_id AND id=c.id AND available
+                     LIMIT 1
+                  ) e
                   LEFT JOIN ferrex.catalog_artwork a ON a.library_id=e.library_id AND a.item_id=e.id AND a.slot='cover'
                  ORDER BY c.section,c.library_id,c.id,c.activity DESC
+            ), presented AS (
+                SELECT * FROM eligible
+                UNION ALL
+                -- Walk newest first. Check rendition availability until the
+                -- shelf is full instead of opening every song in the library.
+                SELECT item.library_id,item.id,shelf.section,item.created_at,0,
+                       item.title,item.kind,item.revision,a.revision
+                  FROM (VALUES ('songs'),('videos')) AS shelf(section)
+                  CROSS JOIN LATERAL (
+                      SELECT r.*,e.title,e.kind,e.revision
+                        FROM (
+                            SELECT * FROM recordings WHERE section=shelf.section
+                             ORDER BY created_at DESC,sort,library_id,id OFFSET 0
+                        ) r
+                        CROSS JOIN LATERAL (
+                            SELECT title,kind,revision FROM ferrex.catalog_entries e
+                             WHERE e.library_id=r.library_id AND e.id=r.id AND e.available
+                             LIMIT 1
+                        ) e
+                       ORDER BY r.created_at DESC,r.sort,r.library_id,r.id LIMIT 10
+                  ) item
+                  LEFT JOIN ferrex.catalog_artwork a
+                    ON a.library_id=item.library_id AND a.item_id=item.id AND a.slot='cover'
+                 WHERE $5 AND $3 IS NULL
             ), ranked AS (
                 SELECT *,row_number() OVER (PARTITION BY section
                     ORDER BY weight,activity DESC,lower(title),library_id,id) AS rank
-                  FROM eligible
+                  FROM presented
             )
             SELECT section AS "section!",library_id AS "library_id!",id AS "id!",title AS "title!",
                    kind AS "kind!",revision AS "revision!",cover AS "cover?",
                    CASE WHEN section='next' AND kind='tv.episode' THEN ferrex.catalog_gap_from(library_id,id) END AS "gap_from?"
               FROM ranked WHERE rank <= CASE WHEN $3 IS NULL THEN 10 ELSE 24 END
              ORDER BY rank,section LIMIT $4"#,
-            corpus.account_id(),&ids,query,DISCOVERY_LIMIT as i64
+            corpus.account_id(),&ids,query,DISCOVERY_LIMIT as i64,request.recording_shelves
         ).fetch_all(&mut *tx).await?;
         let mut entries = rows
             .into_iter()
             .map(|r| CatalogDiscoveryEntry {
                 section: r.section,
+                card: None,
                 entry: Summary {
                     target: ItemRef {
                         library: LibraryId(r.library_id),
@@ -169,12 +227,22 @@ impl PostgresCatalogRepository {
             entries.iter_mut().map(|s| &mut s.entry),
         )
         .await?;
-        Self::hide_titles_on(
+        let hidden = Self::redact_titles_on(
             &mut tx,
             corpus.account_id(),
             entries.iter_mut().map(|s| &mut s.entry),
         )
         .await?;
+        let cards = Self::cards_on(
+            &mut tx,
+            corpus.account_id(),
+            &hidden,
+            entries.iter().map(|e| (&e.entry, None)),
+        )
+        .await?;
+        for (row, card) in entries.iter_mut().zip(cards) {
+            row.card = Some(card);
+        }
         tx.commit().await?;
         Ok(entries)
     }

@@ -18,6 +18,9 @@ pub use playlists::*;
 mod tests;
 mod view;
 pub use ferrex_api_types::api::types::catalog::{
+    CatalogAlbumResume, CatalogEpisode, CatalogOverview, CatalogSiblingWindow,
+};
+pub use ferrex_api_types::api::types::catalog::{
     CatalogCard, CatalogGrid, CatalogGridQuery, Credit, CueTrack, LyricLine,
     LyricTrack, LyricWord, Lyrics, Marker, MarkerKind, MusicRoom, Outputs,
     PersonalPlaylist, Presentation, RoomAction, ScanReport, UploadInfo,
@@ -91,7 +94,7 @@ enum Subject {
     Discover(CatalogDiscoveryRequest, Vec<(LibraryId, LibraryFamily)>),
     Page(PageRequest),
     Grid(GridRequest),
-    Changes(ChangesRequest),
+    Changes(ChangesRequest, Option<i64>),
     Children(ChildrenRequest),
     Detail(ItemRef),
     Selection(VideoSelection, Vec<LibraryId>),
@@ -190,7 +193,7 @@ impl CatalogCall {
             Subject::Discover(p, _) => read(route::DISCOVERY).with_body(p),
             Subject::Page(p) => read(route::PAGE).with_body(p),
             Subject::Grid(p) => read(route::GRID).with_body(p),
-            Subject::Changes(p) => read(route::CHANGES).with_body(p),
+            Subject::Changes(p, _) => read(route::CHANGES).with_body(p),
             Subject::Children(p) => read(route::CHILDREN).with_body(p),
             Subject::Detail(target) => read(route::DETAIL).with_body(target),
             Subject::CollectionVideo(target, _) => {
@@ -340,6 +343,11 @@ impl CatalogSession {
         let request = CatalogDiscoveryRequest {
             expected: self.authority.scope.clone(),
             libraries: families.iter().map(|(id, _)| *id).collect(),
+            recording_shelves: query.is_none()
+                && self.controls.as_ref().is_some_and(|c| c.recording_shelves)
+                && families
+                    .iter()
+                    .any(|(_, family)| *family == LibraryFamily::Music),
             query: query.map(|q| q.trim().to_owned()),
         };
         if !request.valid() {
@@ -426,17 +434,31 @@ impl CatalogSession {
         library: &str,
         after: i64,
     ) -> Result<CatalogCall, Refusal> {
-        if after < 0 {
+        self.page_changes(library, after, None)
+    }
+
+    /// Like changes(), with an optional personal revision from an open grid.
+    /// The previous revision stays local so older servers see the same request.
+    pub fn page_changes(
+        &self,
+        library: &str,
+        after: i64,
+        viewer_revision: Option<i64>,
+    ) -> Result<CatalogCall, Refusal> {
+        if after < 0 || viewer_revision.is_some_and(|v| v < 0) {
             return Err(Refusal::Invalid);
         }
         let library = LibraryId(id(library)?);
         self.call(
             library,
-            Subject::Changes(ChangesRequest {
-                library,
-                after,
-                limit: PAGE_LIMIT,
-            }),
+            Subject::Changes(
+                ChangesRequest {
+                    library,
+                    after,
+                    limit: PAGE_LIMIT,
+                },
+                viewer_revision,
+            ),
         )
     }
     /// Begin an ordered traversal, preserving repeated children.
@@ -462,6 +484,107 @@ impl CatalogSession {
         }
         self.call(parent.library, Subject::Children(p))
     }
+    /// Start a checked server order at the exact occurrence shown in a series header.
+    /// The opener verifies the first item as well, including at position zero.
+    pub fn episode_window(
+        &self,
+        detail: &CatalogDetail,
+    ) -> Result<CatalogCall, Refusal> {
+        let following = detail
+            .overview
+            .as_ref()
+            .and_then(|o| o.following.as_ref())
+            .ok_or(Refusal::Invalid)?;
+        self.order_window(
+            detail,
+            &following.scheme,
+            following.revision,
+            following.position,
+        )
+    }
+
+    /// Resume a specific occurrence on this album, including one on a later disc.
+    pub fn album_window(
+        &self,
+        detail: &CatalogDetail,
+    ) -> Result<CatalogCall, Refusal> {
+        let track = detail
+            .overview
+            .as_ref()
+            .and_then(|o| o.listening.as_ref())
+            .ok_or(Refusal::Invalid)?;
+        if detail.summary.kind != "music.release" {
+            return Err(Refusal::Invalid);
+        }
+        self.order_window(detail, "album", track.revision, track.position)
+    }
+
+    /// One short row around an episode or song. Details for a later disc
+    /// should never have to read all of the preceding recordings first.
+    pub fn sibling_window(
+        &self,
+        detail: &CatalogDetail,
+    ) -> Result<CatalogCall, Refusal> {
+        let overview = detail.overview.as_ref().ok_or(Refusal::Invalid)?;
+        let place = overview.siblings.ok_or(Refusal::Invalid)?;
+        let (scheme, kind) = match detail.summary.kind.as_str() {
+            "tv.episode" => ("episode", "tv.season"),
+            "music.recording" => ("album", "music.release"),
+            _ => return Err(Refusal::Invalid),
+        };
+        let mut links = overview.parents.iter().filter(|p| p.kind == kind);
+        let parent = links.next().ok_or(Refusal::Invalid)?.target;
+        if links.next().is_some()
+            || place.parent != parent.item
+            || parent.library != detail.summary.target.reference()?.library
+        {
+            return Err(Refusal::Invalid);
+        }
+        let request = ChildrenRequest {
+            parent,
+            scheme: scheme.into(),
+            limit: 6,
+            cursor: place.position.checked_sub(3).map(|after| OrderCursor {
+                parent,
+                scheme: scheme.into(),
+                revision: place.revision,
+                after,
+            }),
+        };
+        if !request.valid() {
+            return Err(Refusal::Invalid);
+        }
+        self.call(parent.library, Subject::Children(request))
+    }
+
+    fn order_window(
+        &self,
+        detail: &CatalogDetail,
+        scheme: &str,
+        revision: i64,
+        position: u32,
+    ) -> Result<CatalogCall, Refusal> {
+        let parent = detail.summary.target.reference()?;
+        if !detail.orderings.iter().any(|s| s == scheme) {
+            return Err(Refusal::Invalid);
+        }
+        let request = ChildrenRequest {
+            parent,
+            scheme: scheme.to_owned(),
+            limit: PAGE_LIMIT,
+            cursor: position.checked_sub(1).map(|after| OrderCursor {
+                parent,
+                scheme: scheme.to_owned(),
+                revision,
+                after,
+            }),
+        };
+        if !request.valid() {
+            return Err(Refusal::Invalid);
+        }
+        self.call(parent.library, Subject::Children(request))
+    }
+
     fn video_libraries(&self) -> Result<Vec<LibraryId>, Refusal> {
         let libraries = self
             .libraries

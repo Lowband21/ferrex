@@ -138,12 +138,8 @@ fn may_play(state: &State) -> bool {
     playback::supported(state) && playback::can_start(state)
 }
 
-fn plays_here(title: &CatalogTitle) -> bool {
-    title.available
-        && matches!(
-            title.kind.as_str(),
-            "music.recording" | "tv.episode" | "film.movie"
-        )
+pub(super) fn plays_here(title: &CatalogTitle) -> bool {
+    title.available && plays_like_a_line(title)
 }
 
 /// Whether this is what the device plays now, on the page or in the dock.
@@ -166,6 +162,31 @@ fn badge(title: &CatalogTitle) -> Option<String> {
     }
 }
 
+fn episode_caption(title: &CatalogTitle, card: &CatalogCard) -> String {
+    let mut summary = Vec::new();
+    if let Some(n) = &card.episode {
+        let label = card.season.map_or_else(
+            || format!("Episode {n}"),
+            |season| format!("S{season} E{n}"),
+        );
+        if !title.title.ends_with(&label)
+            && !title.title.ends_with(&format!(" E{n}"))
+        {
+            summary.push(label);
+        }
+    }
+    summary.extend(card.duration_ms.filter(|v| *v > 0).map(clock));
+    if card.finished {
+        summary.push("Watched".into());
+    }
+    summary.join(" · ")
+}
+
+fn watched(card: &CatalogCard) -> Option<f32> {
+    let (ms, total) = card.position_ms.zip(card.duration_ms)?;
+    (ms > 0 && total > 0).then(|| (ms as f32 / total as f32).min(1.0))
+}
+
 /// Covers next to each other, as on the pages of films and series.
 struct Rail<'a> {
     id: &'static str,
@@ -175,33 +196,52 @@ struct Rail<'a> {
     /// Whether its titles start in this order from here.
     plays: bool,
     titles: &'a [CatalogTitle],
+    cards: &'a [CatalogCard],
 }
 
 impl Rail<'_> {
     fn view(self, state: &State, s: &Surface, plan: &DetailLayoutPlan) -> Part {
         let sizes = &state.domains.ui.state.size_provider;
-        let may_play = self.plays && may_play(state);
+        let may_play = self.plays
+            && may_play(state)
+            && (!s.video_profile() || viewing::ready(state));
         let music = self.titles.iter().all(|t| t.kind.starts_with("music."));
         let items = self.titles.iter().enumerate().map(|(at, title)| {
             let item = title.target.item.clone();
-            let line = title.byline.clone();
+            let card = self.cards.get(at);
+            let here = s
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.summary.target == title.target);
+            let subtitle = if self.stills {
+                card.map(|info| episode_caption(title, info))
+                    .filter(|words| !words.is_empty())
+            } else {
+                Some(
+                    title
+                        .byline
+                        .clone()
+                        .unwrap_or_else(|| kind(&title.kind).to_owned()),
+                )
+            };
             DetailRailItem {
                 on_play: (may_play && plays_here(title)).then(|| {
                     let input = Input::Play(at, item.clone());
                     (format!("Play {}", title.title), send(s, input))
                 }),
-                badge: badge(title),
-                progress: None,
-                selected: sounds(state, title),
+                badge: badge(title).or_else(|| here.then(|| "Current".into())),
+                progress: if music { None } else { card.and_then(watched) },
+                selected: here || sounds(state, title),
                 // An order may hold a title more than once.
                 id: format!("{at}-{item}"),
                 title: title.title.clone(),
-                subtitle: Some(
-                    line.unwrap_or_else(|| kind(&title.kind).to_owned()),
-                )
-                .filter(|_| !self.stills),
-                artwork: picture_of(s, title),
-                on_press: Some(send(s, Input::Open(item))),
+                subtitle,
+                artwork: picture_with_still(
+                    s,
+                    title,
+                    card.filter(|_| self.stills),
+                ),
+                on_press: (!here).then(|| send(s, Input::Open(item))),
             }
         });
         let rail = DetailRelationshipRail {
@@ -235,18 +275,26 @@ fn line(
 ) -> Part {
     let item = title.target.item.clone();
     let album = s.inline.rows.scheme == "album";
-    let read = title.byline.as_deref().map(Line::read).unwrap_or_default();
-    let ready = may_play(state) && plays_here(title);
+    let card = s.inline.rows.cards.get(at);
+    let read = if card.is_none() {
+        title.byline.as_deref().map(Line::read).unwrap_or_default()
+    } else {
+        Line::default()
+    };
+    let ready = may_play(state)
+        && plays_here(title)
+        && (!s.video_profile() || viewing::ready(state));
     let play = action(kit, format!("Play {}", title.title))
         .only_icon(Icon::Play)
         .quiet()
         .id(format!("catalog-line-play-{at}"))
         .on_press_maybe(ready.then(|| send(s, Input::Play(at, item.clone()))));
     let lead: Part = if album || !title.kind.starts_with("music.") {
-        let number = match read.track.filter(|_| album) {
-            Some(track) => usize::from(track),
-            None => at + 1,
-        };
+        let number = card
+            .and_then(|info| info.track)
+            .or(read.track.map(u32::from))
+            .filter(|n| album && *n > 0)
+            .map_or(at + 1, |n| n as usize);
         label(kit, number.to_string())
             .ink(Ink::Dim)
             .width(kit.px(36.0))
@@ -267,11 +315,37 @@ fn line(
     let words = if title.kind == "music.recording" {
         let page = &detail.summary;
         let (on, by) = if album {
-            (page.title.as_str(), artists.as_str())
+            (
+                detail
+                    .album
+                    .as_deref()
+                    .filter(|_| page.kind == "music.recording")
+                    .unwrap_or(&page.title),
+                artists.as_str(),
+            )
         } else {
             ("", page.title.as_str())
         };
-        read.beside(on, by).to_owned()
+        if let Some(info) = card {
+            info.artist
+                .iter()
+                .filter(|v| v.as_str() != by)
+                .chain(info.album.iter().filter(|v| v.as_str() != on))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" · ")
+        } else {
+            read.beside(on, by).to_owned()
+        }
+    } else if let Some(info) = card.filter(|_| title.kind == "tv.episode") {
+        let mut text = episode_caption(title, info);
+        if let Some(fraction) = watched(info) {
+            if !text.is_empty() {
+                text.push_str(" · ");
+            }
+            text.push_str(&format!("{:.0}% watched", fraction * 100.));
+        }
+        text
     } else if title.byline.is_some() {
         title.byline.clone().unwrap_or_default()
     } else if title.kind == "film.movie" {
@@ -291,26 +365,32 @@ fn line(
                 label(kit, words).size(Type::Small).ink(Ink::Dim).fill()
             }))
             .width(Length::Fill);
-    let video = read
-        .video
+    let video = card
+        .map_or(read.video, |info| info.video)
         .then(|| ferrex_player_kit::icon(kit, Icon::Video).ink(Ink::Dim));
-    let length = read.length.map(|length| {
-        label(kit, length.to_owned())
-            .size(Type::Small)
-            .ink(Ink::Dim)
-            .right()
+    let length = card
+        .filter(|_| title.kind != "tv.episode")
+        .and_then(|info| info.duration_ms)
+        .filter(|v| *v > 0)
+        .map(clock)
+        .or_else(|| read.length.map(str::to_string));
+    let length = length.map(|length| {
+        label(kit, length).size(Type::Small).ink(Ink::Dim).right()
     });
     let content = row![lead, names]
         .push(video)
         .push(length)
         .spacing(kit.px(14.0))
         .align_y(iced::Alignment::Center);
+    let here = detail.summary.target == title.target;
     let entry = ruled(kit, content)
         .measured()
-        .selected(sounds(state, title))
+        .selected(here || sounds(state, title))
         .id(format!("catalog-line-{at}"))
-        .on_press(send(s, Input::Open(item)));
-    row![play, container(entry).width(Length::Fill)]
+        .on_press_maybe((!here).then(|| send(s, Input::Open(item))));
+    let actions =
+        dock::row_actions(state, s, title, at).unwrap_or_else(|| play.into());
+    row![actions, container(entry).width(Length::Fill)]
         .spacing(kit.px(4.0))
         .align_y(iced::Alignment::Center)
         .into()
@@ -318,19 +398,25 @@ fn line(
 
 fn list(state: &State, s: &Surface, kit: &Kit, detail: &CatalogDetail) -> Part {
     let rows = &s.inline.rows;
-    let disc_of = |title: &CatalogTitle| {
-        title
-            .byline
-            .as_deref()
-            .and_then(|line| Line::read(line).disc)
+    let disc_of = |(i, title): (usize, &CatalogTitle)| {
+        rows.cards.get(i).map_or_else(
+            || {
+                title
+                    .byline
+                    .as_deref()
+                    .and_then(|v| Line::read(v).disc.map(u32::from))
+            },
+            |card| card.disc,
+        )
     };
-    let mut discs: Vec<_> = rows.titles.iter().filter_map(disc_of).collect();
+    let mut discs: Vec<_> =
+        rows.titles.iter().enumerate().filter_map(disc_of).collect();
     discs.dedup();
     let several = rows.scheme == "album" && discs.len() > 1;
     let mut lines = column![].width(Length::Fill);
     let mut last = None;
     for (at, title) in rows.titles.iter().enumerate() {
-        let disc = disc_of(title).filter(|_| several);
+        let disc = disc_of((at, title)).filter(|_| several);
         if disc.is_some() && disc != last {
             last = disc;
             let name = format!("Disc {}", disc.unwrap_or_default());
@@ -348,12 +434,13 @@ fn choices<'a>(
     all: impl Iterator<Item = (String, String, bool, UiMessage)> + 'a,
 ) -> Part {
     row(all.map(|(id, name, on, message)| {
-        action(kit, name)
-            .quiet()
-            .on(on)
-            .id(id)
-            .on_press(message)
-            .into()
+        let button = action(kit, name).quiet();
+        let button = if id == "catalog-season-page" {
+            button.icon(Icon::Info)
+        } else {
+            button
+        };
+        button.on(on).id(id).on_press(message).into()
     }))
     .spacing(kit.px(4.0))
     .wrap()
@@ -376,7 +463,64 @@ pub(super) fn program(
         .filter_map(|order| ordering_label(order))
         .collect();
     if orders.is_empty() {
-        return None;
+        let anchor = detail.overview.as_ref()?.siblings?;
+        let parent = detail
+            .overview
+            .as_ref()?
+            .parents
+            .iter()
+            .find(|p| p.target.item == anchor.parent)?;
+        let rows = &inline.rows;
+        let episodes = detail.summary.kind == "tv.episode";
+        let heading = if episodes {
+            "This season"
+        } else {
+            "On this album"
+        };
+        if rows.reading == Reading::Failed {
+            return Some(panel(heading, failed(s, kit), plan, sizes));
+        }
+        if rows.titles.is_empty() && rows.waits() {
+            let height = if episodes {
+                plan.rail.variant_metrics.still_wide.scroll_height
+            } else {
+                kit.px(206.)
+            };
+            return Some(panel(heading, waiting(kit, height), plan, sizes));
+        }
+        if rows.titles.len() < 2
+            || !rows
+                .titles
+                .iter()
+                .any(|t| t.target == detail.summary.target)
+        {
+            return None;
+        }
+        let content = if episodes {
+            Rail {
+                id: "catalog-siblings",
+                heading: heading.into(),
+                kind: DetailRailKind::EpisodeSiblings,
+                stills: true,
+                plays: true,
+                titles: &rows.titles,
+                cards: &rows.cards,
+            }
+            .view(state, s, plan)
+        } else {
+            panel(heading, list(state, s, kit, detail), plan, sizes)
+        };
+        let full = action(
+            kit,
+            if episodes {
+                "View season"
+            } else {
+                "View album"
+            },
+        )
+        .id("catalog-siblings-page")
+        .on_press(send(s, Input::Open(parent.target.item.0.to_string())));
+        return Some(column![content, full].spacing(sizes.spacing.sm).into());
     }
     let mut body = column![].spacing(sizes.spacing.sm).width(Length::Fill);
     if orders.len() > 1 {
@@ -388,19 +532,32 @@ pub(super) fn program(
         body = body.push(choices(kit, tabs));
     }
     let by_season = inline.order == "season";
-    if by_season && inline.seasons.titles.len() > 1 {
-        let seasons = inline.seasons.titles.iter().map(|season| {
-            let item = &season.target.item;
-            let on = inline.season.as_ref() == Some(item);
-            let message = send(s, Input::Season(item.clone()));
-            let id = format!("catalog-season-{item}");
-            (id, season.title.clone(), on, message)
-        });
-        body = body.push(choices(kit, seasons));
-    }
     let season = inline.seasons.titles.iter().find(|season| {
         by_season && inline.season.as_ref() == Some(&season.target.item)
     });
+    if by_season && !inline.seasons.titles.is_empty() {
+        let seasons = inline
+            .seasons
+            .titles
+            .iter()
+            .filter(|_| inline.seasons.titles.len() > 1)
+            .map(|season| {
+                let item = &season.target.item;
+                let on = inline.season.as_ref() == Some(item);
+                let message = send(s, Input::Season(item.clone()));
+                let id = format!("catalog-season-{item}");
+                (id, season.title.clone(), on, message)
+            });
+        let open = season.filter(|t| t.kind == "tv.season").map(|t| {
+            (
+                "catalog-season-page".into(),
+                "Season details".into(),
+                false,
+                send(s, Input::SeasonDetails(t.target.item.clone())),
+            )
+        });
+        body = body.push(choices(kit, seasons.chain(open)));
+    }
     let heading = season.map_or_else(
         || {
             let mut names = orders.iter();
@@ -427,20 +584,23 @@ pub(super) fn program(
             soft(kit, "Nothing here yet.")
         };
         body = body.push(panel(&heading, words, plan, sizes));
-    } else if rows.scheme == "episode"
+    } else if rows.titles.iter().all(|title| title.kind == "tv.episode")
         || rows.titles.iter().any(|title| !plays_like_a_line(title))
     {
+        let episodes =
+            rows.titles.iter().all(|title| title.kind == "tv.episode");
         let rail = Rail {
             id: "catalog-children",
             heading,
-            kind: if rows.scheme == "episode" {
+            kind: if episodes {
                 DetailRailKind::Episodes
             } else {
                 DetailRailKind::Related
             },
-            stills: rows.scheme == "episode",
+            stills: episodes,
             plays: true,
             titles: &rows.titles,
+            cards: &rows.cards,
         };
         body = body.push(rail.view(state, s, plan));
     } else {
@@ -611,6 +771,7 @@ pub(super) fn explore(
             stills: false,
             plays: false,
             titles: &titles,
+            cards: &[],
         }
         .view(state, s, plan)
     } else if window.waits() {

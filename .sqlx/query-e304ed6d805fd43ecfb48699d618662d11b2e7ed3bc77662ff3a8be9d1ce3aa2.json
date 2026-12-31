@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(a.jpeg,p.jpeg) AS \"jpeg!\",i.kind='tv.episode' AS \"episode!\"\n                 FROM ferrex.catalog_artwork a\n               JOIN ferrex.catalog_items i ON i.library_id=a.library_id AND i.id=a.item_id\n               JOIN ferrex.libraries l ON l.id=a.library_id AND l.enabled\n               LEFT JOIN ferrex.catalog_pictures p ON p.library_id=a.library_id AND p.fingerprint=a.picture\n              WHERE a.library_id=$1 AND a.item_id=$2 AND a.slot=$3 AND a.revision=$4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "jpeg!",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 1,
+        "name": "episode!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "e304ed6d805fd43ecfb48699d618662d11b2e7ed3bc77662ff3a8be9d1ce3aa2"
+}

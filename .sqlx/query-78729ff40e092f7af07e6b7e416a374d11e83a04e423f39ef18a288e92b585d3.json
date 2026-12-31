@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, name, library_type, paths, enabled, watch_for_changes,\n                    auto_scan, scan_interval_minutes,anime_lookup FROM ferrex.libraries\n             WHERE library_type IN ('music', 'mixed_video')\n               AND ferrex.content_account_can_read_library($1, id)\n             ORDER BY lower(name), id",
+  "query": "SELECT id, name, library_type, paths, enabled, watch_for_changes,\n                    auto_scan, scan_interval_minutes,anime_lookup,music_lookup FROM ferrex.libraries\n             WHERE library_type IN ('music', 'mixed_video')\n               AND ferrex.content_account_can_read_library($1, id)\n             ORDER BY lower(name), id",
   "describe": {
     "columns": [
       {
@@ -47,6 +47,11 @@
         "ordinal": 8,
         "name": "anime_lookup",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "music_lookup",
+        "type_info": "Bool"
       }
     ],
     "parameters": {
@@ -63,8 +68,9 @@
       false,
       false,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "68d624a43d165c845121f6eb62794197dd889c2bd8c738a0410bd74d2017779d"
+  "hash": "78729ff40e092f7af07e6b7e416a374d11e83a04e423f39ef18a288e92b585d3"
 }

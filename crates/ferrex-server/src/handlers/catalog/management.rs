@@ -132,6 +132,11 @@ pub(super) async fn controls(
     let offline_days = offline::days(state, session, permissions);
     Ok(LibraryControls {
         video_watch: catalog_features(state.config()).anime,
+        recording_shelves: catalog_features(state.config()).music,
+        artwork_filter: catalog_features(state.config()).music
+            || catalog_features(state.config()).anime,
+        edit_music_covers: catalog_features(state.config()).music
+            && require(permissions, permissions::LIBRARIES_UPDATE).is_ok(),
         anime_profiles: Vec::new(),
         offline_days,
         profile_downloads: offline_days > 0

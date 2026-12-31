@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.revision,a.provenance AS \"provenance?\",a.pinned AS \"pinned?\"\n                 FROM ferrex.catalog_items i LEFT JOIN ferrex.catalog_artwork a\n                  ON a.library_id=i.library_id AND a.item_id=i.id AND a.slot='cover'\n                WHERE i.library_id=$1 AND i.id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "provenance?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "pinned?",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "09eca2c8951708863a09b4ed06af84df7a44e78c5c91eafe87c3a644674a538f"
+}

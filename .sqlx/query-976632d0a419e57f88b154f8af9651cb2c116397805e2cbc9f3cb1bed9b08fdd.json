@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_artwork\n                    WHERE library_id=$1 AND item_id=$2 AND slot='cover' AND pinned\n                      AND provenance='manual:music'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "976632d0a419e57f88b154f8af9651cb2c116397805e2cbc9f3cb1bed9b08fdd"
+}

@@ -127,6 +127,12 @@ fn prepare_menu(state: &mut State, key: &PosterInstanceKey) -> bool {
                         == ViewMode::Posters
             })
         }
+        PosterOwner::Catalog => super::super::catalog::poster_message(
+            state,
+            key,
+            MenuButton::Details,
+        )
+        .is_some(),
         PosterOwner::Local => true,
     }
 }
@@ -163,6 +169,18 @@ fn handle_button_click(
             .or_insert_with(|| PosterMenuState::new(now));
         entry.force_to(now, PosterFace::Front);
         finish_transition(state, now);
+    }
+
+    if owner == PosterOwner::Catalog {
+        return super::super::catalog::poster_message(
+            state,
+            &instance_key,
+            button,
+        )
+        .map_or_else(
+            || DomainUpdateResult::task(Task::none()),
+            |message| crate::domains::ui::update::update_ui(state, message),
+        );
     }
 
     if owner == PosterOwner::Home {

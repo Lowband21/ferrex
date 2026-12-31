@@ -40,6 +40,7 @@ pub struct LibrarySetup {
     pub watch: bool,
     pub schedule: CatalogSchedule,
     pub anime_lookup: Option<AnimeLookup>,
+    pub music_lookup: bool,
 }
 
 impl LibrarySetup {
@@ -58,6 +59,7 @@ impl LibrarySetup {
             "watch_for_changes": self.watch, "enabled": self.schedule.enabled,
             "auto_scan": self.schedule.regular, "scan_interval_minutes": self.schedule.minutes,
             "anime_lookup":self.anime_lookup,
+            "music_lookup":self.music_lookup,
         })
     }
 }
@@ -69,7 +71,7 @@ impl PostgresCatalogRepository {
     ) -> Result<Vec<LibrarySetup>> {
         let rows = sqlx::query!(
             "SELECT id, name, library_type, paths, enabled, watch_for_changes,
-                    auto_scan, scan_interval_minutes,anime_lookup FROM ferrex.libraries
+                    auto_scan, scan_interval_minutes,anime_lookup,music_lookup FROM ferrex.libraries
              WHERE library_type IN ('music', 'mixed_video')
                AND ferrex.content_account_can_read_library($1, id)
              ORDER BY lower(name), id",
@@ -90,6 +92,7 @@ impl PostgresCatalogRepository {
                 name: row.name,
                 paths: row.paths,
                 watch: row.watch_for_changes,
+                music_lookup: row.music_lookup,
                 anime_lookup: row
                     .anime_lookup
                     .as_deref()
@@ -118,6 +121,7 @@ impl PostgresCatalogRepository {
             LibraryFamily::Music | LibraryFamily::MixedVideo
         ) || was.id != now.id
             || was.family != now.family
+            || (now.music_lookup && now.family != LibraryFamily::Music)
             || (now.anime_lookup.is_some()
                 && now.family != LibraryFamily::MixedVideo)
             || now.name.trim().is_empty()
@@ -133,16 +137,17 @@ impl PostgresCatalogRepository {
         let mut tx = self.pool.begin().await?;
         let changed = sqlx::query!(
             "UPDATE ferrex.libraries SET name=$1, paths=$2, enabled=$3,
-                    watch_for_changes=$4, auto_scan=$5, scan_interval_minutes=$6,anime_lookup=$16, updated_at=now()
+                    watch_for_changes=$4, auto_scan=$5, scan_interval_minutes=$6,anime_lookup=$16, music_lookup=$18, updated_at=now()
              WHERE id=$7 AND library_type=$8 AND name=$9 AND paths=$10 AND enabled=$11
                AND watch_for_changes=$12 AND auto_scan=$13 AND scan_interval_minutes=$14
                AND ferrex.content_account_can_read_library($15, id)
-               AND anime_lookup IS NOT DISTINCT FROM $17",
+               AND anime_lookup IS NOT DISTINCT FROM $17 AND music_lookup=$19",
             &now.name, &now.paths, now.schedule.enabled, now.watch,
             now.schedule.regular, now.schedule.interval()?, was.id.0, was.family.code(),
             &was.name, &was.paths, was.schedule.enabled, was.watch,
             was.schedule.regular, was.schedule.interval()?, corpus.account_id(),
-            now.anime_lookup.map(AnimeLookup::code),was.anime_lookup.map(AnimeLookup::code)
+            now.anime_lookup.map(AnimeLookup::code),was.anime_lookup.map(AnimeLookup::code),
+            now.music_lookup,was.music_lookup
         ).execute(&mut *tx).await.map_err(|error| {
             match error.as_database_error().and_then(|e| e.constraint()) {
                 Some("catalog_library_roots" | "libraries_name_key") => conflict(),

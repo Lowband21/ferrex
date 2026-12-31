@@ -66,11 +66,11 @@ pub fn sections(state: &State, specs: &[RowSpec]) -> Vec<Section> {
                 }
             };
             let height = if ready {
-                super::view::row_geometry(state, spec.kind).card_height
+                spec.geometry.card_height
                     + (vcl::HEADER_HEIGHT_EST + vcl::HEADER_SCROLL_SPACING)
                         * scale
             } else if spec.kind
-                == ferrex_core::api::types::home::HomeRowKind::ContinueWatching
+                == Some(ferrex_core::api::types::home::HomeRowKind::ContinueWatching)
             {
                 164.0 * scale
             } else {

@@ -38,13 +38,17 @@ pub enum Menu {
     Library,
     Sort,
     Filters,
+    Section,
+    Tools,
 }
 impl Menu {
-    fn opener(self) -> &'static str {
+    pub(crate) fn opener(self) -> &'static str {
         match self {
             Self::Library => "browse-library-open",
             Self::Sort => "browse-sort-open",
             Self::Filters => "browse-filter-open",
+            Self::Section => "browse-catalog-section",
+            Self::Tools => "browse-catalog-tools",
         }
     }
 }
@@ -69,6 +73,7 @@ pub(super) fn message(m: Message) -> UiMessage {
 }
 pub fn active(state: &State) -> bool {
     !state.interface_mode.is_tenfoot()
+        && !catalog::desktop::contextual(state)
         && matches!(state.domains.ui.state.view, ViewState::Library)
         && matches!(
             state.domains.ui.state.scope,
@@ -79,11 +84,17 @@ pub fn synchronize(state: &mut State) {
     let content_start = active(state).then(|| header::actual_height(state));
     let bar = &library_surface::retained(state).browse_controls;
     let dismiss = content_start.is_none()
+        || (bar.menu == Some(Menu::Filters)
+            && bar.filters.is_none()
+            && !catalog::desktop::active_editor(state))
         || bar.filters.as_ref().is_some_and(|editor| {
             !editor.current(state)
                 || catalog::visible(state)
                 || destinations::awaiting_choice(state)
         });
+    if dismiss || bar.menu != Some(Menu::Filters) {
+        catalog::desktop::begin_filters(state, false);
+    }
     let ui = &mut state.domains.ui.state;
     let bar = &mut ui.library_surfaces.browse_controls;
     if dismiss {
@@ -106,14 +117,15 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
     if !active(state) {
         return DomainUpdateResult::task(Task::none());
     }
-    if (catalog::visible(state) || destinations::awaiting_choice(state))
-        && matches!(
+    let catalog_grid = catalog::desktop::toolbar(state).is_some();
+    if ((catalog::visible(state) || destinations::awaiting_choice(state))
+        && (matches!(
             m,
-            Message::Toggle(Menu::Filters | Menu::Sort)
-                | Message::EditFilters(_)
-                | Message::ApplyFilters
-                | Message::Pick(_)
-        )
+            Message::Pick(_) | Message::ApplyFilters | Message::EditFilters(_)
+        ) || !catalog_grid
+            && matches!(m, Message::Toggle(Menu::Filters | Menu::Sort))))
+        || (!catalog_grid
+            && matches!(m, Message::Toggle(Menu::Section | Menu::Tools)))
     {
         return DomainUpdateResult::task(Task::none());
     }
@@ -126,8 +138,12 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
         Message::Toggle(menu) => {
             let open = library_surface::retained(state).browse_controls.menu
                 != Some(menu);
-            let filters =
-                (open && menu == Menu::Filters).then(|| Editor::new(state));
+            catalog::desktop::begin_filters(
+                state,
+                open && catalog_grid && menu == Menu::Filters,
+            );
+            let filters = (open && !catalog_grid && menu == Menu::Filters)
+                .then(|| Editor::new(state));
             let bar = &mut library_surface::retained_mut(state).browse_controls;
             bar.menu = open.then_some(menu);
             bar.filters = filters;
@@ -161,7 +177,9 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
                 return DomainUpdateResult::task(Task::none());
             }
             let opener = bar.menu.take().map(Menu::opener);
-            let mut result = match (m, bar.filters.take()) {
+            let filters = bar.filters.take();
+            catalog::desktop::begin_filters(state, false);
+            let mut result = match (m, filters) {
                 (Message::ApplyFilters, Some(editor))
                     if editor.current(state) =>
                 {
@@ -184,6 +202,9 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
     }
 }
 pub(super) fn result_count(state: &State) -> String {
+    if let Some(count) = catalog::desktop::count(state) {
+        return count;
+    }
     if let Some(label) = catalog::visible_library_label(state) {
         return label.to_owned();
     }
@@ -317,7 +338,12 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         let tools: Element<'_, UiMessage> = tools;
         let strip = native::row(
             navigation,
-            browse_group(state, compact),
+            browse_group(
+                state,
+                compact
+                    || catalog::desktop::toolbar(state).is_some()
+                        && bounds.width < 1130.0 * scale,
+            ),
             tools,
             bounds.width,
             scale,
@@ -343,7 +369,11 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     match open {
         Some(Menu::Filters) => bar
             .below(Menu::Filters.opener())
-            .initial_focus(library_filter_panel::FIRST)
+            .initial_focus(if catalog::desktop::active_editor(state) {
+                catalog::desktop::FIRST_FILTER
+            } else {
+                library_filter_panel::FIRST
+            })
             .min_room(library_filter_panel::MIN_ROOM)
             .into(),
         Some(open) => bar.below(open.opener()).into(),
@@ -391,11 +421,20 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
     let mode = catalog::mode(state).unwrap_or_else(|| {
         library_surface::retained(state).preferences.mode(id)
     });
-    let summary = crate::domains::ui::widgets::sort_option::sort_summary_label(
-        state.domains.ui.state.sort_by,
-        state.domains.ui.state.sort_order,
-    );
-    let n = filters_in_use(state);
+    let library = catalog::desktop::toolbar(state);
+    let summary =
+        library
+            .as_ref()
+            .map(|bar| bar.sort.clone())
+            .unwrap_or_else(|| {
+                crate::domains::ui::widgets::sort_option::sort_summary_label(
+                    state.domains.ui.state.sort_by,
+                    state.domains.ui.state.sort_order,
+                )
+            });
+    let n = library
+        .as_ref()
+        .map_or_else(|| filters_in_use(state), |bar| bar.filters);
     let control_label = |label, detail: String| {
         row![
             text(label).size(14.0 * scale),
@@ -453,14 +492,14 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
         scale,
         48.0 * scale,
     );
+    let (sign, caption) = if let Some(bar) = &library {
+        (bar.icon, bar.mode)
+    } else {
+        (Icon::Columns2, "Posters")
+    };
     let layout: [Element<'_, UiMessage>; 2] = [
         (ViewMode::Wide, Icon::Rows2, "Wide", "browse-wide"),
-        (
-            ViewMode::Posters,
-            Icon::Columns2,
-            "Posters",
-            "browse-posters",
-        ),
+        (ViewMode::Posters, sign, caption, "browse-posters"),
     ]
     .map(|(choice, sign, word, control)| {
         let sign =
@@ -504,12 +543,86 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
         .into()
     });
     let mut group = row![library_picker(state, compact)];
+    if let Some(bar) = &library
+        && let Some(section) = bar.section
+    {
+        let label = row![
+            text(section).size(14.0 * scale),
+            crate::common::ui_utils::icon_text_with_size(
+                Icon::ChevronDown,
+                14.0 * scale
+            ),
+        ]
+        .align_y(iced::Alignment::Center)
+        .spacing(6.0 * scale);
+        group = group.push(action(
+            label.into(),
+            Menu::Section.opener(),
+            message(Message::Toggle(Menu::Section)),
+            scale,
+        ));
+    }
     let count = count_label(state, 14.0 * scale);
     if destinations::awaiting_choice(state) {
         group = group.push(count);
     } else {
         // Its line parts the first of the two from the room before them.
         group = group.push(header::cell_frame(count, false, false));
+        let icon = |symbol, name: &'static str, id: &'static str, event| {
+            let label = crate::common::ui_utils::icon_text_with_size(
+                symbol,
+                19.0 * scale,
+            );
+            let cell = action(label.into(), id, event, scale);
+            Element::from(primitives::hint_tooltip(
+                cell,
+                name,
+                tooltip::Position::Bottom,
+                scale,
+            ))
+        };
+        if let Some(bar) = &library {
+            if let Some(back) = &bar.back {
+                group = group.push(icon(
+                    Icon::ArrowLeft,
+                    "Back",
+                    "catalog-back",
+                    back.clone(),
+                ));
+            }
+            if let Some(lists) = &bar.playlists {
+                let label: Element<UiMessage> = if compact {
+                    let symbol = if bar.music {
+                        Icon::ListMusic
+                    } else {
+                        Icon::ListVideo
+                    };
+                    crate::common::ui_utils::icon_text_with_size(
+                        symbol,
+                        20.0 * scale,
+                    )
+                    .into()
+                } else {
+                    text("Playlists").size(14.0 * scale).into()
+                };
+                let lists =
+                    action(label, "catalog-playlists", lists.clone(), scale);
+                group = group.push(primitives::hint_tooltip(
+                    lists,
+                    "Playlists",
+                    tooltip::Position::Bottom,
+                    scale,
+                ));
+            }
+            if let Some(find) = &bar.find {
+                group = group.push(icon(
+                    Icon::Search,
+                    "Search this library",
+                    "catalog-find",
+                    find.clone(),
+                ));
+            }
+        }
         group = group.push(row(layout));
         if let Some((label, message)) = catalog::profile_toggle(state) {
             group = group.push(action(
@@ -519,7 +632,28 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
                 scale,
             ));
         }
-        if !catalog::visible(state) {
+        if let Some(bar) = library {
+            if !compact && let Some(draft) = bar.draft {
+                group = group.push(icon(
+                    Icon::BookmarkPlus,
+                    "New smart playlist",
+                    "catalog-new-smart",
+                    draft,
+                ));
+            }
+            if !bar.sort.is_empty() {
+                group = group.push(sort);
+            }
+            if bar.section.is_some() {
+                group = group.push(filter);
+            }
+            group = group.push(icon(
+                Icon::Ellipsis,
+                "Library actions",
+                Menu::Tools.opener(),
+                message(Message::Toggle(Menu::Tools)),
+            ));
+        } else if !catalog::visible(state) {
             group = group.push(save).push(sort).push(filter);
         }
     }
@@ -584,7 +718,14 @@ fn library_picker(state: &State, compact: bool) -> Element<'_, UiMessage> {
     } else {
         label
     };
-    let cap = if compact { 100.0 } else { 240.0 } * scale;
+    let cap = if !compact {
+        240.0
+    } else if state.window_size.width >= 820.0 * scale {
+        160.0
+    } else {
+        100.0
+    };
+    let cap = cap * scale;
     let chrome = 32.0 + 20.0 * scale;
     let width = (header::picker_text_width(display, 14.0 * scale) + chrome)
         .min(cap)
@@ -618,10 +759,14 @@ fn library_picker(state: &State, compact: bool) -> Element<'_, UiMessage> {
 }
 
 fn lines(state: &State, open: Menu) -> Option<Element<'_, UiMessage>> {
+    if open != Menu::Library && catalog::desktop::toolbar(state).is_some() {
+        return catalog::desktop::lines(state, open);
+    }
     let kit = &state.domains.ui.state.size_provider.kit();
     let ui = &state.domains.ui.state;
     let pick = |pick| message(Message::Pick(Box::new(pick)));
     let list = match open {
+        Menu::Section | Menu::Tools => return None,
         Menu::Library => {
             let libraries = destinations::browse_libraries(state).enumerate();
             menu(

@@ -243,7 +243,7 @@ async fn playlist_group_desktop() {
         receiver(&mut wire, &mut state).await;
         return;
     }
-    list(&mut state, ListInput::Index).await;
+    click(&mut state, "catalog-playlists").await;
     click(&mut state, "playlist-open-0").await;
     let page = surface(&state)
         .lists
@@ -260,7 +260,15 @@ async fn playlist_group_desktop() {
         assert_eq!(surface(&state).lists.picked, Some(1));
         assert!(!party::active(&state) && state.catalog.pending.is_none());
     }
-    list(&mut state, ListInput::Play(None)).await;
+    click(
+        &mut state,
+        if host {
+            "playlist-start"
+        } else {
+            "playlist-join"
+        },
+    )
+    .await;
     wire.until(&mut state, "both listeners on first occurrence", |s| {
         selected(s) == Some(first)
             && room(s).is_some_and(|r| r.members.len() == 2)

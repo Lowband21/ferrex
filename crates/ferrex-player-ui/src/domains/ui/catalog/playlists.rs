@@ -1,10 +1,13 @@
 //! A playlist editor on the active library surface. It shares the connection,
 //! navigation token, content scope and playback owner with normal browsing.
 use super::*;
+pub(super) mod group;
 
 #[derive(Clone)]
 pub enum ListInput {
     Index,
+    Draft,
+    Group,
     Back,
     Name(String),
     New,
@@ -13,6 +16,12 @@ pub enum ListInput {
     Edit,
     Previous,
     Smart,
+    Mode(bool),
+    Source(&'static str),
+    Match(String),
+    Minimum(u8),
+    Favorites,
+    Unplayed,
     Open(usize),
     Add(usize),
     More,
@@ -20,24 +29,55 @@ pub enum ListInput {
     Delete,
     Remove(usize),
     Earlier(usize),
+    Arrange(usize),
+    PlaceBefore(Option<usize>),
     Play(Option<usize>),
     Solo,
+    SoloFromStart,
 }
 
 #[derive(Default)]
 pub(super) struct Panel {
     pub visible: bool,
+    pub group: Option<group::Selection>,
     pub name: String,
     pub page: Option<CatalogPlaylists>,
     pub selected: Option<CatalogPlaylist>,
     pub next: Option<CatalogCall>,
     pub confirming: bool,
     pub picked: Option<usize>,
+    pub moving: Option<Moving>,
     pub form: bool,
+    pub from_browse: bool,
+    pub draft: Option<CatalogRule>,
     editing: bool,
     // Retain checked continuations, never entire pages of titles and art.
     pages: Vec<Page>,
     pending: Option<Page>,
+}
+
+/// A playlist may contain several copies of the same recording. Keep
+/// the chosen occurrence across pages of this exact saved revision.
+pub(super) struct Moving {
+    source: CatalogPlaylist,
+    entry: String,
+    pub title: String,
+    pub number: usize,
+    pub last: bool,
+}
+
+impl Moving {
+    fn matches(&self, list: &CatalogPlaylist) -> bool {
+        list.editable()
+            && list.rule.is_none()
+            && self.source.id == list.id
+            && self.source.library == list.library
+            && self.source.revision == list.revision
+    }
+
+    pub fn changes(&self, number: usize) -> bool {
+        number != self.number && number != self.number + 1
+    }
 }
 
 #[derive(Clone)]
@@ -47,9 +87,59 @@ struct Page {
     before: Option<String>,
 }
 
+impl Surface {
+    pub(super) fn rule_sources(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let kind = if self.local_video() {
+            [
+                ("all", "Films and episodes"),
+                ("films", "Films"),
+                ("episodes", "Episodes"),
+            ]
+        } else {
+            [
+                ("all", "Songs and music videos"),
+                ("songs", "Songs"),
+                ("videos", "Music videos"),
+            ]
+        };
+        kind.into_iter()
+            .chain([
+                ("top", "Most played"),
+                ("recent", "Recently played"),
+                ("resume", "In progress"),
+                ("genres", "Genre"),
+            ])
+            .chain(
+                self.refinements()
+                    .iter()
+                    .copied()
+                    .filter(|(k, _)| *k != "genres"),
+            )
+    }
+
+    pub(super) fn is_tag(&self, view: &str) -> bool {
+        view == "genres"
+            || self.refinements().iter().any(|(key, _)| *key == view)
+    }
+}
+
 impl Panel {
     pub fn start(&self) -> usize {
         self.pages.last().map_or(0, |p| p.start)
+    }
+
+    pub fn can_play_alone(&self) -> bool {
+        self.visible
+            && !self.form
+            && self.picked.is_none()
+            && self.moving.is_none()
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(CatalogPlaylist::supports_group)
+            && self.page.as_ref().is_some_and(|p| !p.entries.is_empty())
     }
 
     fn previous_entry(&self) -> Option<String> {
@@ -150,6 +240,7 @@ fn ask(
         );
         return Some(Task::none());
     };
+    s.lists.moving = None;
     s.lists.editing = editing;
     s.lists.visible = true;
     s.notice = None;
@@ -170,21 +261,17 @@ fn ask(
     })
 }
 
-fn current(s: &Surface) -> Vec<CatalogTarget> {
-    s.detail
-        .as_ref()
-        .filter(|d| !d.choices.is_empty())
-        .map(|d| d.summary.target.clone())
-        .into_iter()
-        .collect()
-}
-
 pub(super) fn act(
     s: &mut Surface,
     input: ListInput,
 ) -> Option<Task<DomainMessage>> {
     use CatalogListAction as A;
     use ListInput as I;
+    if s.lists.moving.is_some()
+        && !matches!(input, I::Back | I::PlaceBefore(_) | I::More | I::Previous)
+    {
+        return None;
+    }
     let selected = || s.lists.selected.clone();
     let entry = |i: usize| {
         s.lists
@@ -201,14 +288,102 @@ pub(super) fn act(
         return Some(Task::none());
     }
     let action = match input {
+        I::Draft => {
+            if s.busy || !s.can_draft_from_browse() {
+                return None;
+            }
+            s.lists = Panel {
+                visible: true,
+                form: true,
+                from_browse: true,
+                draft: Some(s.smart_defaults()),
+                ..Default::default()
+            };
+            s.notice = None;
+            s.reviewing = false;
+            s.nav.refresh();
+            return Some(crate::common::input_focus::main("playlist-name"));
+        }
+        I::Group => return group::read(s),
+        I::Smart | I::Mode(_) | I::SaveDocked(_) | I::SaveQueue
+            if s.lists.group.is_some() =>
+        {
+            return None;
+        }
+        I::Mode(_)
+        | I::Match(_)
+        | I::Source(_)
+        | I::Minimum(_)
+        | I::Favorites
+        | I::Unplayed => {
+            if !s.lists.visible
+                || !s.lists.form
+                || s.lists.selected.is_some()
+                || s.busy
+            {
+                return Some(Task::none());
+            }
+            if let I::Mode(on) = input {
+                s.lists.draft = on.then(|| s.smart_defaults());
+                s.notice = None;
+                return Some(Task::none());
+            }
+            let mut draft = s.lists.draft.clone()?;
+            match input {
+                I::Source(source)
+                    if s.rule_sources().any(|(k, _)| k == source) =>
+                {
+                    if s.is_tag(&draft.view) != s.is_tag(source)
+                        || s.is_tag(source) && draft.view != source
+                    {
+                        draft.query.clear();
+                    }
+                    draft.view = source.into();
+                    if matches!(source, "top" | "recent" | "resume") {
+                        draft.unplayed_only = false;
+                    }
+                }
+                I::Minimum(n) if n <= 5 => draft.minimum_rating = n,
+                I::Match(text)
+                    if text.len() <= 256
+                        && !text.chars().any(char::is_control) =>
+                {
+                    draft.query = text
+                }
+                I::Favorites => draft.favorites_only = !draft.favorites_only,
+                I::Unplayed
+                    if !matches!(
+                        draft.view.as_str(),
+                        "top" | "recent" | "resume"
+                    ) =>
+                {
+                    draft.unplayed_only = !draft.unplayed_only
+                }
+                _ => return Some(Task::none()),
+            }
+            s.lists.draft = Some(draft);
+            s.notice = None;
+            return Some(Task::none());
+        }
         I::Back if s.occupied() => return Some(Task::none()),
+        I::Back if s.lists.moving.is_some() => {
+            s.nav.refresh();
+            s.busy = false;
+            s.lists.moving = None;
+            s.lists.pending = None;
+            s.notice = None;
+            return Some(s.art());
+        }
         I::Back if s.lists.confirming => {
             s.lists.confirming = false;
             return Some(Task::none());
         }
-        I::Back if s.lists.form => return act(s, I::Edit),
+        I::Back if s.lists.form && !s.lists.from_browse => {
+            return act(s, I::Edit);
+        }
         I::Edit => {
             s.lists.form = !s.lists.form;
+            s.lists.draft = None;
             s.lists.name = selected().map_or_else(String::new, |l| l.name);
             s.lists.confirming = false;
             s.notice = None;
@@ -230,10 +405,18 @@ pub(super) fn act(
             s.busy = false;
             s.lists = Default::default();
             s.notice = None;
-            return Some(Task::none());
+            return Some(if s.browser.enabled && s.page.is_some() {
+                s.restore_grid()
+            } else {
+                Task::none()
+            });
         }
         I::Index | I::Back => {
-            s.lists = Default::default();
+            let group = s.lists.group.take();
+            s.lists = Panel {
+                group,
+                ..Default::default()
+            };
             A::Index
         }
         I::Name(text) => {
@@ -283,24 +466,27 @@ pub(super) fn act(
         }
         I::New | I::Smart => {
             let smart = matches!(input, I::Smart);
-            let items = if smart { Vec::new() } else { current(s) };
-            let rule = smart.then(|| CatalogRule {
-                view: match s.shelf {
-                    "favorites" | "top" | "videos" | "unplayed" | "recent"
-                    | "resume" | "rated" | "episodes" | "films" | "songs" => {
-                        s.shelf
-                    }
-                    "genres" => s.shelf,
-                    _ if s.refinement().is_some() => s.shelf,
-                    _ if s.local_video() => "all",
-                    _ => "songs",
+            let items = if smart {
+                Vec::new()
+            } else if s.lists.group.is_some() {
+                group::targets(s)?
+            } else {
+                group::targets(s).unwrap_or_default()
+            };
+            let rule = if smart {
+                let mut rule =
+                    s.lists.draft.clone().or_else(|| {
+                        (!s.lists.form).then(|| s.smart_defaults())
+                    })?;
+                rule.query = rule.query.trim().to_owned();
+                if s.is_tag(&rule.view) && rule.query.is_empty() {
+                    s.notice = Some("Enter a value for this filter.".into());
+                    return Some(Task::none());
                 }
-                .into(),
-                query: s.search.clone(),
-                minimum_rating: 0,
-                favorites_only: false,
-                unplayed_only: false,
-            });
+                Some(rule)
+            } else {
+                None
+            };
             A::Create { name, items, rule }
         }
         I::Rename => A::Rename {
@@ -314,12 +500,62 @@ pub(super) fn act(
         I::Delete => A::Delete { list: selected()? },
         I::Add(i) => A::Append {
             list: list(i)?,
-            items: current(s),
+            items: group::targets(s)?,
         },
         I::Remove(i) => A::Remove {
             list: selected()?,
             entry: entry(i)?,
         },
+        I::Arrange(i) => {
+            let list = selected()?;
+            if !s.lists.visible
+                || s.lists.form
+                || s.lists.picked.is_some()
+                || s.busy
+                || !list.editable()
+                || list.rule.is_some()
+            {
+                return None;
+            }
+            let row = s.lists.page.as_ref()?.entries.get(i)?;
+            s.lists.moving = Some(Moving {
+                source: list,
+                entry: row.id.clone(),
+                title: row.title.title.clone(),
+                number: s.lists.start() + i + 1,
+                last: s.lists.next.is_none()
+                    && i + 1 == s.lists.page.as_ref()?.entries.len(),
+            });
+            s.notice = None;
+            s.nav.refresh();
+            return Some(s.art());
+        }
+        I::PlaceBefore(destination) => {
+            let moving = s.lists.moving.as_ref()?;
+            let list = selected()?;
+            if s.busy || !moving.matches(&list) {
+                return None;
+            }
+            let before = if let Some(index) = destination {
+                let target = entry(index)?;
+                if target == moving.entry
+                    || !moving.changes(s.lists.start() + index + 1)
+                {
+                    return None;
+                }
+                Some(target)
+            } else {
+                if moving.last {
+                    return None;
+                }
+                None
+            };
+            A::Move {
+                list,
+                entry: moving.entry.clone(),
+                before,
+            }
+        }
         I::Earlier(i) => A::Move {
             list: selected()?,
             entry: entry(i)?,
@@ -343,8 +579,9 @@ pub(super) fn act(
         I::Play(None) if selected()?.supports_group() => {
             return Some(Task::none());
         }
-        I::Play(_) | I::Solo => {
+        I::Play(_) | I::Solo | I::SoloFromStart => {
             let index = match input {
+                I::SoloFromStart if s.lists.can_play_alone() => None,
                 I::Solo if selected()?.supports_group() => {
                     Some(s.lists.picked?)
                 }
@@ -370,7 +607,10 @@ pub(super) fn received(
     next: Option<CatalogCall>,
 ) -> Task<DomainMessage> {
     s.lists.form = false;
+    s.lists.from_browse = false;
+    s.lists.draft = None;
     if std::mem::take(&mut s.lists.editing) {
+        s.lists.group = None;
         if let Some(list) = page.lists.into_iter().next() {
             s.lists.selected = Some(list.clone());
             s.lists.name.clone_from(&list.name);
@@ -382,6 +622,18 @@ pub(super) fn received(
     }
     if s.lists.selected.is_some() {
         s.lists.selected = page.lists.first().cloned();
+    }
+    if let Some(moving) = &s.lists.moving
+        && !s
+            .lists
+            .selected
+            .as_ref()
+            .is_some_and(|list| moving.matches(list))
+    {
+        s.lists.moving = None;
+        s.notice = Some(
+            "The playlist changed. Choose the entry to move again.".into(),
+        );
     }
     s.lists.picked = None;
     s.lists.next = next;
@@ -396,7 +648,7 @@ pub(super) fn received(
         // Sharing changes refresh the first page with a new revision.
         s.lists.pages.clear();
     }
-    if s.selected().is_some_and(|folder| folder.family == "music") {
+    if s.is_collection() {
         s.art()
     } else {
         Task::none()

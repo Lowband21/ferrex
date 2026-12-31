@@ -295,12 +295,25 @@ async fn musicbrainz_scans_are_local_and_release_choices_are_reversible(
     let mut request = Request {
         library: source.id.0,
         after: None,
+        query: None,
         decided: false,
         decision: None,
     };
     let pending = repo.review_music(&corpus, &request).await?;
     assert_eq!(pending.items.len(), 1);
     assert_eq!(pending.items[0].tracks.len(), 2);
+    for term in ["aiR", " dUo "] {
+        request.query = Some(term.into());
+        assert_eq!(repo.review_music(&corpus, &request).await?, pending);
+        request.after = Some(work.album);
+        assert!(repo.review_music(&corpus, &request).await?.items.is_empty());
+        request.after = None;
+    }
+    for term in ["%", "_", "Song 1", "No local match"] {
+        request.query = Some(term.into());
+        assert!(repo.review_music(&corpus, &request).await?.items.is_empty());
+    }
+    request.query = None;
     let decide = |revision, action| {
         Some(Decision {
             album: work.album,
@@ -313,7 +326,13 @@ async fn musicbrainz_scans_are_local_and_release_choices_are_reversible(
     assert!(repo.review_music(&corpus, &request).await.is_err());
     request.decision = decide(revision, Action::Choose(id));
     request.decided = true;
+    for invalid in [" ".into(), "two\nlines".into(), "語".repeat(86)] {
+        request.query = Some(invalid);
+        assert!(repo.review_music(&corpus, &request).await.is_err());
+    }
+    request.query = Some("PAIR".into());
     let chosen = repo.review_music(&corpus, &request).await?;
+    request.query = None;
     assert_eq!(chosen.items[0].chosen, Some(id));
     assert!(repo.review_music(&corpus, &request).await.is_err());
     assert_eq!(covers(&pool).await?, [id]);

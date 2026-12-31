@@ -1,0 +1,229 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- $1 library, $2 account, $3 view, $4 literal search, $5 activity,\n-- $6/$7 axes and labels, $8 sort, $9 descending, $10 limit, $11 offset,\n-- $12 Anime, $13 needs viewer facts before paging, $14 needs tags before paging,\n-- $15 cover presence, $16 include edge picker runs on the first page.\n-- A custom plan folds away unused filters, joins and sort keys. Keep the\n-- common title walk on catalog_items_by_kind_title and catalog_video_recordings.\nWITH topic_matches AS MATERIALIZED (\n    SELECT t.item_id\n      FROM unnest($6::text[], $7::text[]) f(axis,label)\n      JOIN ferrex.catalog_visible_topics t\n        ON t.library_id=$1 AND t.axis=f.axis AND lower(t.label)=lower(f.label)\n     GROUP BY t.item_id HAVING count(DISTINCT t.axis)=cardinality($6)\n), related AS MATERIALIZED (\n    -- A single recording must match every filter before its album, artist\n    -- or folder qualifies. Episode filters use the owning series' terms.\n    SELECT item_id FROM topic_matches\n    UNION\n    SELECT p.parent_id FROM topic_matches t\n      JOIN ferrex.catalog_placements p ON p.library_id=$1 AND p.child_id=t.item_id\n     WHERE NOT $12::boolean AND $3::text NOT IN ('songs','videos')\n    UNION\n    SELECT p.child_id FROM topic_matches t\n      JOIN ferrex.catalog_items i ON i.library_id=$1 AND i.id=t.item_id AND i.kind='tv.series'\n      JOIN ferrex.catalog_placements p ON p.library_id=$1 AND p.parent_id=t.item_id\n      JOIN ferrex.catalog_items e ON e.library_id=$1 AND e.id=p.child_id AND e.kind='tv.episode'\n     WHERE $12 AND $3 IN ('episodes','all','library')\n    UNION\n    SELECT f.parent_id FROM topic_matches t\n      JOIN ferrex.catalog_placements p ON p.library_id=$1 AND p.parent_id=t.item_id\n      JOIN ferrex.catalog_placements f ON f.library_id=$1 AND f.child_id=p.child_id\n      JOIN ferrex.catalog_items i ON i.library_id=$1 AND i.id=f.parent_id AND i.kind='tv.franchise'\n     WHERE $12 AND $3 IN ('franchises','all')\n), visible AS NOT MATERIALIZED (\n    SELECT i.id,i.kind,i.title,i.created_at\n      FROM ferrex.catalog_items i\n     WHERE i.library_id=$1\n       AND ($4::text='' OR i.id IN (\n           SELECT m.item_id FROM ferrex.catalog_local_matches(ARRAY[$1]::uuid[],$4) m\n            WHERE m.library_id=$1))\n       AND (cardinality($6)=0 OR i.id IN (SELECT item_id FROM related))\n       AND ($15::text IS NULL OR ($15='present')=EXISTS(\n            SELECT FROM ferrex.catalog_artwork art\n             WHERE art.library_id=$1 AND art.item_id=i.id AND art.slot='cover'))\n       AND NOT EXISTS (SELECT FROM ferrex.catalog_inactive_ranges s\n                        WHERE s.library_id=$1 AND s.item_id=i.id)\n       AND (NOT EXISTS (SELECT FROM ferrex.catalog_groups g\n                         WHERE g.library_id=$1 AND g.item_id=i.id)\n            OR EXISTS (SELECT FROM ferrex.catalog_placements p\n                        WHERE p.library_id=$1 AND p.parent_id=i.id))\n       AND (NOT $12 OR $4<>'' OR ($3<>'episodes' AND $5::text<>'unplayed')\n            OR NOT EXISTS (SELECT FROM ferrex.catalog_episode_cuts c\n                WHERE c.library_id=$1 AND c.item_id=i.id\n                  AND c.primary_item<>c.item_id AND c.variants<=17))\n       AND CASE $3\n         WHEN 'all' THEN i.kind<>'music.folder'\n         WHEN 'library' THEN ($4<>'' AND i.kind NOT IN ('tv.season','music.folder'))\n           OR i.kind NOT IN ('tv.episode','tv.season','tv.franchise','music.artist','music.genre','music.folder')\n              AND (i.kind<>'music.recording' OR NOT EXISTS (\n                   SELECT FROM ferrex.catalog_placements p\n                    WHERE p.library_id=$1 AND p.child_id=i.id AND p.scheme IN ('album','videos')))\n         WHEN 'albums' THEN i.kind='music.release'\n         WHEN 'artists' THEN i.kind='music.artist'\n         WHEN 'genres' THEN i.kind='music.genre'\n         WHEN 'folders' THEN i.kind='music.folder' AND ($4<>'' OR EXISTS (\n              SELECT FROM ferrex.catalog_groups g WHERE g.library_id=$1\n                AND g.item_id=i.id AND g.folder_depth=0))\n         WHEN 'songs' THEN i.kind='music.recording' AND NOT EXISTS (\n              SELECT FROM ferrex.catalog_media_notes n WHERE n.library_id=$1\n                AND n.item_id=i.id AND n.notes#>>'{music,video}'='true')\n         WHEN 'videos' THEN i.kind='music.recording' AND EXISTS (\n              SELECT FROM ferrex.catalog_media_notes n WHERE n.library_id=$1\n                AND n.item_id=i.id AND n.notes#>>'{music,video}'='true')\n         WHEN 'series' THEN i.kind='tv.series'\n         WHEN 'franchises' THEN i.kind='tv.franchise'\n         WHEN 'films' THEN i.kind='film.movie'\n         WHEN 'episodes' THEN i.kind='tv.episode'\n         ELSE false END\n), shared AS MATERIALIZED (\n    SELECT item_id,is_watched,completion_count\n      FROM ferrex.shared_catalog_completions\n     WHERE $12 AND account_id=$2 AND library_id=$1\n), marked AS MATERIALIZED (\n    -- Only the Resume filter needs the date of the most recent explicit\n    -- decision. A later partial replay remains resumable on a watched work.\n    SELECT DISTINCT ON (p.item_id) p.item_id,d.created_at,d.watched\n      FROM ferrex.catalog_video_decisions d JOIN ferrex.catalog_watch_peers p\n        ON p.library_id=d.library_id AND p.peer_id=d.item_id\n     WHERE $12 AND $5='resume' AND d.account_id=$2 AND d.library_id=$1\n     ORDER BY p.item_id,d.event_order DESC\n), versions AS MATERIALIZED (\n    -- As in viewer_on, share earned plays and completion across confirmed\n    -- versions, never a bookmark or a rating.\n    SELECT n.notes#>>'{anime,episode_key}' AS work,\n           sum(v.plays)::bigint AS plays,bool_or(v.finished) AS finished\n      FROM ferrex.catalog_viewers v\n      JOIN ferrex.catalog_items i ON i.library_id=$1 AND i.id=v.item_id AND i.kind='tv.episode'\n      JOIN ferrex.catalog_media_notes n ON n.library_id=$1 AND n.item_id=v.item_id\n     WHERE $12 AND v.account_id=$2 AND v.library_id=$1\n       AND n.notes#>>'{anime,episode_key}' IS NOT NULL\n     GROUP BY 1\n), activity AS NOT MATERIALIZED (\n    SELECT i.id,i.kind,v.last_play,v.position_ms,coalesce(v.rating,0) AS rating,\n           coalesce(v.favorite,false) AS favorite,\n           coalesce(s.completion_count,k.plays,v.plays,0) AS plays,\n           coalesce(s.is_watched,k.finished,v.finished,false) AS finished,\n           coalesce(s.is_watched,k.plays>0,v.plays>0,false) AS played,\n           v.last_play IS NOT NULL AND NOT v.finished AND v.position_ms>0\n             AND NOT coalesce(s.is_watched AND mark.watched AND mark.created_at>=v.last_play,false) AS resuming\n      FROM ferrex.catalog_items i\n      LEFT JOIN ferrex.catalog_viewers v ON v.library_id=$1 AND v.account_id=$2 AND v.item_id=i.id\n      LEFT JOIN shared s ON s.item_id=i.id\n      LEFT JOIN marked mark ON mark.item_id=i.id\n      LEFT JOIN ferrex.catalog_media_notes n ON $12 AND i.kind='tv.episode'\n        AND n.library_id=$1 AND n.item_id=i.id\n      LEFT JOIN versions k ON k.work=n.notes#>>'{anime,episode_key}'\n     WHERE i.library_id=$1\n), progress AS NOT MATERIALIZED (\n    SELECT a.id,a.rating,a.favorite,a.position_ms,\n           coalesce(g.latest,a.last_play) AS last_play,\n           coalesce(g.plays,a.plays) AS plays,\n           coalesce(g.finished,a.finished) AS finished,\n           coalesce(g.started,a.played) AS played,\n           coalesce(g.resuming OR g.started AND NOT g.finished,a.resuming) AS resume\n      FROM activity a\n      LEFT JOIN LATERAL (\n          SELECT max(c.last_play) AS latest,sum(c.plays)::bigint AS plays,\n                 bool_or(c.played OR c.finished OR coalesce(c.position_ms>0,false)) AS started,\n                 bool_and(c.finished) AS finished, bool_or(c.resuming) AS resuming\n            FROM ferrex.catalog_placements p\n            JOIN activity c ON c.id=p.child_id\n           WHERE $3 IN ('albums','series','library','all')\n             AND a.kind IN ('music.release','tv.series')\n             AND p.library_id=$1 AND p.parent_id=a.id\n             AND p.scheme=CASE WHEN $12 THEN 'story' ELSE 'album' END\n             AND NOT EXISTS (SELECT FROM ferrex.catalog_inactive_ranges r\n                              WHERE r.library_id=$1 AND r.item_id=c.id)\n      ) g ON true\n), filtered AS NOT MATERIALIZED (\n    SELECT i.*,v.plays,v.rating,v.last_play\n      FROM visible i\n      LEFT JOIN progress v ON $13::boolean AND v.id=i.id\n     WHERE CASE $5\n         WHEN '' THEN true\n         WHEN 'favorites' THEN v.favorite\n         WHEN 'rated' THEN v.rating>0\n         WHEN 'recent' THEN v.last_play IS NOT NULL\n         WHEN 'top' THEN v.plays>0\n         WHEN 'unplayed' THEN i.kind IN ('music.release','tv.series','music.recording','film.movie','tv.episode')\n                              AND NOT v.played\n         WHEN 'resume' THEN v.resume\n         ELSE false END\n), metadata AS NOT MATERIALIZED (\n    SELECT i.id,\n           coalesce(n.notes#>>'{music,year}',n.notes#>>'{anime,year}',\n                    n.notes#>>'{music,original_year}',left(n.notes#>>'{anime,released}',4),\n                    extract(year FROM i.published_on)::text)::integer AS year,\n           coalesce(CASE WHEN i.kind='music.release' THEN n.notes#>>'{music,album_artists,0}'\n                         WHEN i.kind='music.artist' THEN i.title END,\n                    n.notes#>>'{music,artists,0}',n.notes#>>'{music,album_artists,0}') AS artist,\n           coalesce(n.notes#>>'{music,album}',CASE WHEN i.kind='music.release' THEN i.title END) AS album,\n           coalesce(n.notes#>>'{music,release_id}',n.notes#>>'{music,album_artists,0}') AS edition,\n           (n.notes#>>'{music,disc}')::integer AS disc,\n           (n.notes#>>'{music,track}')::integer AS track,\n           coalesce(c.duration_ms,(n.notes#>>'{music,duration_ms}')::bigint,a.duration_ms,\n               CASE WHEN i.kind='music.release' THEN (\n                   SELECT sum((song.notes#>>'{music,duration_ms}')::bigint)::bigint\n                     FROM ferrex.catalog_placements tracks\n                     JOIN ferrex.catalog_media_notes song ON song.library_id=$1 AND song.item_id=tracks.child_id\n                    WHERE tracks.library_id=$1 AND tracks.parent_id=i.id AND tracks.scheme='album')\n               WHEN i.kind IN ('music.recording','tv.episode','film.movie') AND $8::text='duration' THEN (\n                   SELECT coalesce(mp.end_ms-mp.start_ms,mp.duration_ms)\n                     FROM ferrex.catalog_manifest_parts mp\n                    WHERE mp.library_id=$1 AND mp.item_id=i.id AND mp.position=0 AND NOT mp.film_file\n                    ORDER BY mp.preference,mp.edition_id,mp.rendition_id LIMIT 1)\n               END) AS duration\n      FROM ferrex.catalog_items i\n      LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=$1 AND n.item_id=i.id\n      LEFT JOIN ferrex.catalog_cue_tracks c ON c.library_id=$1 AND c.item_id=i.id AND c.active\n      LEFT JOIN ferrex.catalog_local_bindings b ON b.library_id=$1 AND b.item_id=i.id\n      LEFT JOIN ferrex.catalog_assets a ON a.library_id=$1 AND a.id=b.asset_id\n     WHERE i.library_id=$1\n), ranked AS NOT MATERIALIZED (\n    SELECT i.id,lower(i.title) AS title,\n           CASE $8::text WHEN 'added' THEN i.created_at WHEN 'last_play' THEN i.last_play END AS stamp,\n           CASE $8 WHEN 'year' THEN m.year WHEN 'duration' THEN m.duration\n                   WHEN 'plays' THEN i.plays WHEN 'rating' THEN i.rating END AS number,\n           CASE $8 WHEN 'artist' THEN lower(m.artist) WHEN 'album' THEN lower(m.album) END AS name,\n           CASE WHEN $8='artist' THEN lower(m.album) END AS release,\n           CASE WHEN $8 IN ('artist','album') THEN lower(m.edition) END AS edition,\n           CASE WHEN $8 IN ('artist','album') THEN coalesce(m.disc,1) END AS disc,\n           CASE WHEN $8 IN ('artist','album') THEN m.track END AS track\n      FROM filtered i LEFT JOIN metadata m ON $14::boolean AND m.id=i.id\n), ordered AS NOT MATERIALIZED (\n    -- The picker and the requested IDs must walk exactly the same order.\n    SELECT id,CASE $8\n             WHEN 'title' THEN left(title,1)\n             WHEN 'artist' THEN coalesce(left(name,1),'Unknown')\n             WHEN 'album' THEN coalesce(left(name,1),'Unknown')\n             WHEN 'added' THEN coalesce(to_char(stamp AT TIME ZONE 'UTC','Mon YYYY'),'Unknown')\n             WHEN 'last_play' THEN coalesce(to_char(stamp AT TIME ZONE 'UTC','Mon YYYY'),'Never')\n             WHEN 'rating' THEN coalesce(nullif(number,0)::text,'Unrated')\n             WHEN 'duration' THEN CASE\n               WHEN number IS NULL THEN 'Unknown'\n               WHEN number<900000 THEN (number/60000)::text||' min'\n               WHEN number>=14400000 THEN '240+ min'\n               ELSE (number/900000*15)::text||'–'||(number/900000*15+14)::text||' min' END\n             ELSE coalesce(number::text,'Unknown') END AS unit\n      FROM ranked\n    ORDER BY CASE WHEN NOT $9::boolean THEN stamp END ASC NULLS LAST,\n             CASE WHEN $9 THEN stamp END DESC NULLS LAST,\n             CASE WHEN NOT $9 THEN number END ASC NULLS LAST,\n             CASE WHEN $9 THEN number END DESC NULLS LAST,\n             CASE WHEN NOT $9 THEN name END ASC NULLS LAST,\n             CASE WHEN $9 THEN name END DESC NULLS LAST,\n             release,edition,disc,track,\n             CASE WHEN $9 AND $8='title' THEN title END DESC,\n             CASE WHEN $9 AND $8='title' THEN id END DESC,\n             title,id\n), selection AS MATERIALIZED (\n    -- When the picker is wanted, derive the count, first IDs and adjacent\n    -- runs in a single ordered walk. Never send every title to the player.\n    -- Keep separate runs for labels that recur under the database collation.\n    SELECT count(*) AS total,\n           array_agg(id) FILTER (WHERE n<=$10) AS ids,\n           (array_agg(unit) FILTER (WHERE boundary))[1:1025] AS labels,\n           (array_agg(n) FILTER (WHERE boundary))[1:1025] AS starts\n      FROM (SELECT id,unit,row_number() OVER () AS n,\n                   unit IS DISTINCT FROM lag(unit) OVER () AS boundary\n              FROM ordered WHERE $16::boolean) first_page\n    HAVING $16\n    UNION ALL\n    -- A pinned seek has no use for the runs. Preserve the indexed LIMIT\n    -- and avoid computing any group labels on subsequent windows.\n    SELECT (SELECT count(*) FROM filtered),\n           ARRAY(SELECT id FROM ordered LIMIT $10 OFFSET $11),\n           NULL::text[], NULL::bigint[]\n     WHERE NOT $16\n)\n-- The outer join preserves the count for empty windows and jumps past\n-- the last item. Availability, art, summaries and tag lists are page-local.\nSELECT s.total AS \"total!\",w.id AS \"id?\",e.kind AS \"kind?\",e.title AS \"title?\",\n       CASE WHEN w.ord=1 THEN s.labels END AS \"labels?\",\n       CASE WHEN w.ord=1 THEN s.starts END AS \"starts?\",\n       e.revision AS \"revision?\",e.available AS \"available?\",art.revision AS \"cover?\",\n       shot.revision AS \"still?\",shot.width AS \"sw?\",shot.height AS \"sh?\",\n       m.year AS \"year?\",m.artist AS \"artist?\",m.album AS \"album?\",m.disc AS \"disc?\",\n       m.track AS \"track?\",coalesce(m.duration,part.duration) AS \"duration?\",\n       n.notes#>>'{music,video}'='true' AS \"video?\",\n       n.notes#>>'{anime,series}' AS \"series?\",n.notes#>>'{anime,season}' AS \"season?\",\n       n.notes#>>'{anime,episode}' AS \"episode?\",n.notes#>>'{anime,absolute}' AS \"absolute?\",\n       left(n.notes#>>'{anime,synopsis}',512) AS \"synopsis?\",\n       ARRAY(SELECT left(value,96) FROM jsonb_array_elements_text(\n           CASE WHEN $12 THEN n.notes#>'{anime,genres}' ELSE n.notes#>'{music,genres}' END)\n           LIMIT 6) AS \"genres!\",\n       coalesce(n.notes#>>'{music,codec}',part.codec,n.notes#>>'{anime,format}') AS \"codec?\",\n       n.notes#>>'{music,bits_per_sample}' AS \"bits?\",n.notes#>>'{music,sample_rate}' AS \"rate?\",\n       v.plays AS \"plays?\",v.position_ms AS \"position?\",v.favorite AS \"favorite?\",\n       v.rating AS \"rating?\",v.finished AS \"finished?\"\n  FROM selection s LEFT JOIN LATERAL unnest(s.ids) WITH ORDINALITY w(id,ord) ON true\n  LEFT JOIN LATERAL (SELECT * FROM ferrex.catalog_entries x\n                      WHERE x.library_id=$1 AND x.id=w.id LIMIT 1) e ON true\n  LEFT JOIN LATERAL (SELECT * FROM progress x WHERE x.id=w.id LIMIT 1) v ON true\n  LEFT JOIN LATERAL (SELECT * FROM metadata x WHERE x.id=w.id LIMIT 1) m ON true\n  LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=$1 AND n.item_id=w.id\n  LEFT JOIN ferrex.catalog_artwork art ON art.library_id=$1 AND art.item_id=w.id AND art.slot='cover'\n  LEFT JOIN ferrex.catalog_artwork shot ON $12 AND e.available AND e.kind='tv.episode'\n       AND shot.library_id=$1 AND shot.item_id=w.id AND shot.slot='thumbnail'\n  LEFT JOIN LATERAL (\n       SELECT coalesce(p.end_ms-p.start_ms,p.duration_ms) AS duration,\n              coalesce(a.video_codec,a.audio_codec) AS codec\n         FROM ferrex.catalog_manifest_parts p\n         JOIN ferrex.catalog_assets a ON a.library_id=$1 AND a.id=p.asset_id\n        WHERE p.library_id=$1 AND p.item_id=w.id AND p.position=0 AND NOT p.film_file\n        ORDER BY p.preference,p.edition_id,p.rendition_id LIMIT 1\n  ) part ON true\n ORDER BY w.ord\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "total!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "title?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "labels?",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 5,
+        "name": "starts?",
+        "type_info": "Int8Array"
+      },
+      {
+        "ordinal": 6,
+        "name": "revision?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "available?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "cover?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "still?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "sw?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "sh?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "year?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 13,
+        "name": "artist?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "album?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "disc?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 16,
+        "name": "track?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 17,
+        "name": "duration?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 18,
+        "name": "video?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 19,
+        "name": "series?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 20,
+        "name": "season?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 21,
+        "name": "episode?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 22,
+        "name": "absolute?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 23,
+        "name": "synopsis?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 24,
+        "name": "genres!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 25,
+        "name": "codec?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 26,
+        "name": "bits?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 27,
+        "name": "rate?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 28,
+        "name": "plays?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 29,
+        "name": "position?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 30,
+        "name": "favorite?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 31,
+        "name": "rating?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 32,
+        "name": "finished?",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "TextArray",
+        "TextArray",
+        "Text",
+        "Bool",
+        "Int8",
+        "Int8",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      true,
+      true,
+      null,
+      null,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "9c3ddfbd0d8c332b87f8dbd7296567c51f5bf925a7661fbb00bbef8fc416bb9f"
+}

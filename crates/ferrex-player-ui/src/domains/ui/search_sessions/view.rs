@@ -348,6 +348,10 @@ fn start<'a>(state: &'a State, kit: &Kit) -> Element<'a, DomainMessage> {
             "Build a collection",
             "Describe a theme, then review the picks from your library.",
         )
+    } else if let Some(words) =
+        crate::domains::ui::catalog::search::guidance(state)
+    {
+        ("Search your library", words)
     } else {
         (
             "Search your library",

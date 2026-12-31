@@ -27,6 +27,7 @@ pub enum Transport {
     Timer,
     Skin,
     Minimize,
+    Explore(CatalogTarget),
     Expand,
     OpenQueue,
     Group,
@@ -46,6 +47,7 @@ pub enum Transport {
 #[derive(Default)]
 pub(super) struct Program {
     pub(super) lineup: CatalogLineup,
+    pub(super) following: Option<following::Following>,
     pub(super) next: Option<CatalogTarget>,
     pub(super) probing: Option<(Uuid, u64)>,
     pub(super) prepared: Option<(u64, Arc<dock::Continuation>)>,
@@ -53,7 +55,7 @@ pub(super) struct Program {
     pub(super) adjustment: i32,
     pub(super) lyrics: lyrics::Reader,
     pub(super) themes: ferrex_client_core::catalog::ThemeSkips,
-    expanded: bool,
+    pub(super) expanded: bool,
     timer: bool,
     skin: bool,
     alternatives: bool,
@@ -123,6 +125,24 @@ impl Program {
     }
 }
 
+/// A music video is a separate recording. Opening the videos tab should
+/// route Play, Add to queue and Add to playlist to that same set of items.
+pub(super) fn displayed(
+    s: &Surface,
+    detail: &CatalogDetail,
+) -> Option<(&'static str, &'static str)> {
+    let order = s.inline.displayed_order();
+    if matches!(
+        detail.summary.kind.as_str(),
+        "music.release" | "music.artist"
+    ) && matches!(order, "videos" | "music_videos")
+        && detail.orderings.iter().any(|v| v == order)
+    {
+        return Some((order, "Play videos"));
+    }
+    preferred(detail)
+}
+
 pub(super) fn preferred(
     detail: &CatalogDetail,
 ) -> Option<(&'static str, &'static str)> {
@@ -150,18 +170,186 @@ pub(super) fn preferred(
     .find(|(scheme, _)| *scheme == code)
 }
 
+pub(super) enum Focus {
+    Episode(CatalogEpisode),
+    Recording(CatalogAlbumResume),
+}
+
+impl Focus {
+    fn matches(&self, rows: &CatalogChildren) -> bool {
+        let (revision, scheme, position, item) = match self {
+            Self::Episode(e) => {
+                (e.revision, e.scheme.as_str(), e.position, e.item)
+            }
+            Self::Recording(t) => (t.revision, "album", t.position, t.item),
+        };
+        rows.revision == revision
+            && rows.scheme == scheme
+            && rows.entries.first().is_some_and(|e| {
+                e.position == position && e.child.item == item.0.to_string()
+            })
+    }
+}
+
+#[derive(Clone)]
+pub struct FirstPage {
+    order: CatalogLineup,
+    more: Option<CatalogCall>,
+    launch: OpenPlayback,
+}
+
+/// Begin the checked recording, episode or first available occurrence, even for a
+/// series or artist with thousands of entries. The normal queue fetches
+/// later windows near the end and retires this cursor after a manual edit.
+pub(super) fn start_at(
+    s: &mut Surface,
+    first: CatalogCall,
+    focus: Option<Focus>,
+) -> Option<Task<DomainMessage>> {
+    let session = s.session()?.clone();
+    let connection = s.connection.clone();
+    s.nav.refresh();
+    s.reviewing = false;
+    s.busy = true;
+    s.notice = None;
+    let token = s.token();
+    Some(Task::perform(
+        async move {
+            let mut cursor = Some(first);
+            while let Some(call) = cursor.take() {
+                let answer = connection.exchange(&call).await.ok()?;
+                let CatalogData::Children(children) = answer.data else {
+                    return None;
+                };
+                if let Some(at) = focus.as_ref()
+                    && !at.matches(&children)
+                {
+                    return None;
+                }
+                let mut titles = children.page?.titles;
+                if let Some(Focus::Episode(at)) = focus.as_ref()
+                    && let Some(cut) = at.resume_cut
+                {
+                    let first = titles.first_mut()?;
+                    let target = CatalogTarget {
+                        library: first.target.library.clone(),
+                        item: cut.0.to_string(),
+                    };
+                    let change = session.detail(&target).ok()?;
+                    let CatalogData::Detail(actual) =
+                        connection.exchange(&change).await.ok()?.data
+                    else {
+                        return None;
+                    };
+                    if !actual.summary.available
+                        || actual.summary.kind != "tv.episode"
+                        || actual.summary.target != target
+                    {
+                        return None;
+                    }
+                    *first = actual.summary;
+                }
+                cursor = answer.next;
+                let Some(place) = titles.iter().position(|t| t.available)
+                else {
+                    if focus.is_some() {
+                        return None;
+                    }
+                    continue;
+                };
+                if focus.is_some() && place != 0 {
+                    return None;
+                }
+                let mut order = CatalogLineup::default();
+                if !order.insert(titles, false) {
+                    return None;
+                }
+                order.choose(place as u64 + 1)?;
+                let launch = match &focus {
+                    Some(Focus::Recording(track))
+                        if track.position_ms.is_some() =>
+                    {
+                        OpenPlayback::Resume
+                    }
+                    _ => OpenPlayback::Play,
+                };
+                return Some(Arc::new(FirstPage {
+                    order,
+                    more: cursor,
+                    launch,
+                }));
+            }
+            None
+        },
+        move |answer| msg(Message::StartWindow(token, answer)),
+    ))
+}
+
+pub(super) fn started(
+    s: &mut Surface,
+    response: Option<Arc<FirstPage>>,
+) -> Task<DomainMessage> {
+    let Some(response) = response else {
+        s.notice=Some("This selection changed or is unavailable. Refresh the page to play it.".to_owned());
+        return Task::none();
+    };
+    let FirstPage {
+        order,
+        more,
+        launch,
+    } = Arc::unwrap_or_clone(response);
+    let count = order.window(0, 0).total as usize;
+    let Some(task) = loaded(s, Some(Arc::new(order))) else {
+        return Task::none();
+    };
+    s.play_on_open = Some(launch);
+    s.sequence.following =
+        more.map(|cursor| following::Following::cursor(cursor, count));
+    task
+}
+
 pub(super) fn begin(
     s: &mut Surface,
     scheme: &'static str,
 ) -> Option<Task<DomainMessage>> {
-    load_order(s, scheme, None)
+    load_order(s, scheme, Order::Play)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Order {
+    Play,
+    Shuffle,
+    Insert(Visit, bool),
+}
+
+pub(super) fn shuffle_label(s: &Surface, scheme: &str) -> Option<&'static str> {
+    let detail = s.detail.as_ref()?;
+    if !s.browser.enabled
+        || s.selected()?.family != "music"
+        || !matches!(
+            detail.summary.kind.as_str(),
+            "music.artist" | "music.release"
+        )
+        || displayed(s, detail)?.0 != scheme
+    {
+        return None;
+    }
+    match scheme {
+        "album" => Some("Shuffle album"),
+        "songs" => Some("Shuffle songs"),
+        "music_videos" | "videos" => Some("Shuffle videos"),
+        _ => None,
+    }
 }
 
 pub(super) fn load_order(
     s: &mut Surface,
     scheme: &'static str,
-    insert: Option<(Visit, bool)>,
+    mode: Order,
 ) -> Option<Task<DomainMessage>> {
+    if matches!(mode, Order::Shuffle) {
+        shuffle_label(s, scheme)?;
+    }
     let detail = s.detail.as_ref()?;
     let target = &detail.summary.target;
     let station =
@@ -176,6 +364,9 @@ pub(super) fn load_order(
         }
         s.session()?.children(target, scheme.to_owned()).ok()?
     };
+    if !station && matches!(mode, Order::Play) && s.browser.enabled {
+        return start_at(s, first, None);
+    }
     let connection = s.connection.clone();
     s.nav.refresh();
     s.reviewing = false;
@@ -200,6 +391,13 @@ pub(super) fn load_order(
                 }
                 cursor = result.next;
             }
+            // A shuffle from details draws its first track from the entire
+            // selection, including later discs. A failed page starts nothing.
+            if matches!(mode, Order::Shuffle)
+                && !order.start_shuffled(Uuid::new_v4().as_u128() as u64)
+            {
+                return None;
+            }
             let first = order.current()?;
             if !first.title.available {
                 order.advance(false, false)?;
@@ -207,11 +405,11 @@ pub(super) fn load_order(
             Some(Arc::new(order))
         },
         move |result| {
-            msg(match insert {
-                Some((output, next)) => {
+            msg(match mode {
+                Order::Insert(output, next) => {
                     Message::Insert(token, output, next, result)
                 }
-                None => Message::Ordered(token, result),
+                Order::Play | Order::Shuffle => Message::Ordered(token, result),
             })
         },
     ))
@@ -234,11 +432,13 @@ pub(super) fn loaded(
         gain: s.sequence.gain,
         ..Default::default()
     };
+    let from_page = s.detail.is_some() && !s.lists.visible;
     let task = s.visit(CatalogRoute::Detail {
         library: target.library,
         item: target.item,
     })?;
-    s.play_on_open = true;
+    s.browser.play_from_parent = from_page;
+    s.play_on_open = Some(OpenPlayback::Play);
     Some(task)
 }
 
@@ -274,7 +474,7 @@ pub(super) fn resume(s: &mut Surface) -> Option<Task<DomainMessage>> {
             ))),
         ]));
     }
-    s.play_on_open = true;
+    s.play_on_open = Some(OpenPlayback::Play);
     Some(task)
 }
 
@@ -303,6 +503,42 @@ pub(super) fn cue_clock(state: &State) -> Option<u64> {
 }
 
 pub(super) fn transport(
+    state: &mut State,
+    control: Transport,
+) -> DomainUpdateResult {
+    // Refresh only on edits that can change the visible page. Playback
+    // ticks and redraws must not clone the queue or issue image requests.
+    let redraw = matches!(
+        control,
+        Transport::OpenQueue
+            | Transport::Panel
+            | Transport::Expand
+            | Transport::QueuePage(_)
+            | Transport::Remove(_)
+            | Transport::PlayNext(_)
+            | Transport::Earlier(..)
+            | Transport::Undo
+            | Transport::Shuffle
+            | Transport::ShowLyrics
+            | Transport::Alternatives
+    );
+    let mut result = apply_transport(state, control);
+    if redraw
+        && plays(state)
+        && !state.catalog.docked
+        && !state.interface_mode.is_tenfoot()
+        && state
+            .catalog
+            .output()
+            .and_then(|s| s.detail.as_ref())
+            .is_some_and(|d| d.summary.kind == "music.recording")
+    {
+        result.task = Task::batch([result.task, artwork::output(state)]);
+    }
+    result
+}
+
+fn apply_transport(
     state: &mut State,
     control: Transport,
 ) -> DomainUpdateResult {
@@ -368,6 +604,7 @@ pub(super) fn transport(
     };
     let target = match control {
         Transport::Minimize => return dock::minimize(state),
+        Transport::Explore(target) => return dock::explore(state, target),
         Transport::Expand => return dock::expand(state),
         Transport::OpenQueue => {
             program.expanded = true;
@@ -507,11 +744,7 @@ pub(super) fn transport(
                 ferrex_client_core::catalog::CatalogLyricSelection {
                     language,
                     adjustment_ms: program.adjustment,
-                    visible: if n.video {
-                        program.show_lyrics
-                    } else {
-                        !program.spectrum || program.show_lyrics
-                    },
+                    visible: program.show_lyrics,
                 }
             });
             program.seek = Some(list.switch_cut(
@@ -631,8 +864,7 @@ pub(super) fn display(state: &State) -> Option<Display> {
             .spectrum()
             .map(|_| Display::Spectrum)
     } else {
-        ((!notes.video || p.show_lyrics) && p.lyrics.timed(notes))
-            .then_some(Display::Lyrics)
+        (p.show_lyrics && p.lyrics.timed(notes)).then_some(Display::Lyrics)
     }
 }
 
@@ -806,7 +1038,8 @@ pub(crate) fn overlay<'a>(
         buttons =
             buttons.push(button(label).on_press(send(Transport::ShowLyrics)));
     }
-    if music_video && detail.media.as_ref().is_some_and(|n| n.lyrics.is_some())
+    if (music_video || audio && !program.spectrum)
+        && detail.media.as_ref().is_some_and(|n| n.lyrics.is_some())
     {
         shown = true;
         buttons = buttons.push(
@@ -1041,7 +1274,7 @@ pub(crate) fn overlay<'a>(
         }
     } else if audio
         && !program.alternatives
-        && (!program.spectrum || program.show_lyrics)
+        && program.show_lyrics
         && let Some(notes) = detail.media.as_ref()
         && let Some(lyrics) = program.lyrics.view(notes, &now, |action| {
             send(Transport::Lyrics(program.lyrics.sheet, action))
@@ -1081,7 +1314,8 @@ pub(crate) fn overlay<'a>(
     if audio
         && !program.expanded
         && (!program.spectrum || program.show_lyrics)
-        && detail.media.as_ref().is_none_or(|m| m.lyrics.is_none())
+        && (!program.show_lyrics
+            || detail.media.as_ref().is_none_or(|m| m.lyrics.is_none()))
         && let Some(cover) = detail
             .summary
             .cover_path

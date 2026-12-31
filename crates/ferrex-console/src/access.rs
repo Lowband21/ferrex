@@ -568,6 +568,7 @@ impl Desk {
                 | review::markers::Action::UseFrame(_),
             ) => (Post, admin::playback_markers::EDGE),
             Message::MarkerReview(_) => (Post, admin::playback_markers::FILE),
+            Message::AlbumReview(_) => (Post, review::music::PATH),
             Message::LocalReview(_)
             | Message::Also(_)
             | Message::PickRelated
@@ -858,6 +859,24 @@ mod tests {
         for address in ["backups/a.tar", "people/7", "backups/a/b/restore"] {
             let found = needed_at(Post, &format!("{root}/{address}"));
             assert_eq!(found, None, "{address}");
+        }
+    }
+
+    #[test]
+    fn album_comparisons_require_the_same_permission_as_other_release_edits() {
+        for (rights, can_edit) in [
+            ("libraries:scan", false),
+            ("libraries:read", false),
+            ("media:stream", false),
+            ("libraries:update", true),
+        ] {
+            let access = somebody(&[rights]);
+            assert_eq!(access.allows(Post, review::music::PATH), can_edit);
+            let desk = Desk::new(Place::default(), access);
+            assert_eq!(
+                desk.may(&Message::AlbumReview(review::albums::Input::Reload)),
+                can_edit
+            );
         }
     }
 

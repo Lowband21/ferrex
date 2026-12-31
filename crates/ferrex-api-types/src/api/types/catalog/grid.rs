@@ -68,10 +68,19 @@ impl CatalogGridQuery {
             }
             && self.filters.len() <= 8
             && self.filters.iter().enumerate().all(|(i, (axis, label))| {
+                if self.filters[..i].iter().any(|(a, _)| a == axis) {
+                    return false;
+                }
+                if axis == "artwork" {
+                    // An episode image can be masked by the viewer's spoiler
+                    // preference. Never disclose its existence through a count.
+                    return (!anime
+                        || matches!(self.view.as_str(), "films" | "series"))
+                        && matches!(label.as_str(), "missing" | "present");
+                }
                 (axis == "genres" || CatalogFilter::topic_axis(axis, anime))
                     && !label.trim().is_empty()
                     && text(label, 256)
-                    && !self.filters[..i].iter().any(|(a, _)| a == axis)
             })
     }
 }
@@ -85,6 +94,9 @@ pub struct GridRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogCard {
+    /// Optional landscape art for an episode row. Its owner is the paired title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still: Option<ArtworkInfo>,
     pub year: Option<i32>,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -109,6 +121,12 @@ impl CatalogCard {
     pub fn valid(&self) -> bool {
         let label = |s: &str, max| !s.trim().is_empty() && text(s, max);
         self.rating <= 5
+            && self.still.as_ref().is_none_or(|s| {
+                s.slot == ArtSlot::Thumbnail
+                    && s.revision > 0
+                    && s.width > 0
+                    && s.height > 0
+            })
             && self.genres.len() <= 6
             && self.genres.iter().all(|s| label(s, 96))
             && self.episode.as_deref().is_none_or(Self::episode_number)
@@ -135,6 +153,28 @@ pub struct CatalogGrid {
     pub total: u32,
     pub viewer_revision: Option<i64>,
     pub cards: Vec<CatalogCard>,
+    /// Consecutive labels and their counts, in the authorized order. Only
+    /// the first window carries the optional hints for the desktop picker.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<(String, u32)>,
+}
+
+impl CatalogGrid {
+    /// A partial hint would point into the wrong window. Older servers
+    /// supply no groups and retain the ordinary scroll bar.
+    pub fn valid_groups(&self) -> bool {
+        self.groups.is_empty()
+            || self.offset == 0
+                && self.groups.len() <= 1024
+                && self.groups.iter().all(|(name, n)| {
+                    *n != 0 && !name.trim().is_empty() && text(name, 32)
+                })
+                && self
+                    .groups
+                    .iter()
+                    .try_fold(0u32, |sum, (_, n)| sum.checked_add(*n))
+                    == Some(self.total)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

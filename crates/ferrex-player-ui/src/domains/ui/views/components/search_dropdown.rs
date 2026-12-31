@@ -75,22 +75,30 @@ fn scope_with_navigation<'a>(
         }
         Keys::Titles | Keys::Rest => &[],
     };
+    let tabs = crate::domains::ui::catalog::search::tabs(state);
+    let extra = tabs.filter(|tabs| tabs.shows_results());
+    let offset = extra.map_or(offset, |tabs| tabs.position(state, detached));
     super::search_input_scope::scope(
         content,
-        search.escape_pending,
-        search.visible_result_indices(),
+        extra.map_or(search.escape_pending, |t| t.cursor.is_some()),
+        extra.map_or_else(
+            || search.visible_result_indices(),
+            |t| (0..t.length).collect(),
+        ),
         considered
             .iter()
             .map(|(id, _)| considered_id(*id))
             .collect(),
         offset,
-        search.selected_index,
+        extra.map_or(search.selected_index, |t| t.cursor),
         cards,
         search
             .results
             .iter()
             .filter(|result| {
-                !result.is_episode_match && search.visible_result(result)
+                extra.is_none()
+                    && !result.is_episode_match
+                    && search.visible_result(result)
             })
             .flat_map(|result| {
                 [
@@ -100,6 +108,7 @@ fn scope_with_navigation<'a>(
             })
             .collect(),
         search.media_tab,
+        tabs,
         keys,
         viewport,
     )

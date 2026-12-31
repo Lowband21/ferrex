@@ -99,6 +99,54 @@ fn relative(value: &str) -> bool {
 }
 
 impl CatalogSession {
+    /// Only a full membership on a mixed library. Conventional video
+    /// libraries have their own watched status routes.
+    pub fn can_mark_video(
+        &self,
+        grant: &FeatureGrant,
+        title: &CatalogTitle,
+    ) -> bool {
+        self.authority.check(grant).is_ok()
+            && self.controls.as_ref().is_some_and(|c| c.video_watch)
+            && matches!(
+                title.kind.as_str(),
+                "film.movie" | "tv.series" | "tv.season" | "tv.episode"
+            )
+            && title.target.reference().ok().is_some_and(|target| {
+                self.libraries.iter().any(|l| {
+                    l.enabled
+                        && !l.private
+                        && l.family == LibraryFamily::MixedVideo
+                        && l.id == target.library
+                })
+            })
+    }
+
+    /// Only send an artwork filter to a host that supports it.
+    pub fn artwork_filter(&self, grant: &FeatureGrant) -> bool {
+        self.authority.check(grant).is_ok()
+            && self.controls.as_ref().is_some_and(|c| c.artwork_filter)
+    }
+
+    /// Older hosts and limited sessions do not offer cover editing.
+    pub fn can_edit_music_covers(
+        &self,
+        grant: &FeatureGrant,
+        title: &CatalogTitle,
+    ) -> bool {
+        self.authority.check(grant).is_ok()
+            && self.controls.as_ref().is_some_and(|c| c.edit_music_covers)
+            && matches!(title.kind.as_str(), "music.release" | "music.artist")
+            && title.target.reference().ok().is_some_and(|target| {
+                self.libraries.iter().any(|l| {
+                    l.enabled
+                        && !l.private
+                        && l.family == LibraryFamily::Music
+                        && l.id == target.library
+                })
+            })
+    }
+
     /// Check whether this server understands the scoped management protocol.
     /// Older rehearsals can still serve earlier read-only clients.
     pub fn controls(

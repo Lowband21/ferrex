@@ -10,6 +10,9 @@ pub struct CatalogDiscoveryRequest {
     pub expected: Scope,
     pub libraries: Vec<LibraryId>,
     pub query: Option<String>,
+    /// This player can display separate shelves for loose songs and videos.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recording_shelves: bool,
 }
 
 impl CatalogDiscoveryRequest {
@@ -20,6 +23,7 @@ impl CatalogDiscoveryRequest {
                 .libraries
                 .iter()
                 .all(|id| !id.0.is_nil() && distinct.insert(id))
+            && (!self.recording_shelves || self.query.is_none())
             && self.query.as_ref().is_none_or(|s| {
                 !s.trim().is_empty()
                     && s.len() <= 256
@@ -32,4 +36,7 @@ impl CatalogDiscoveryRequest {
 pub struct CatalogDiscoveryEntry {
     pub section: String,
     pub entry: Summary,
+    /// The same viewer projection used by Browse. Earlier responses omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CatalogCard>,
 }

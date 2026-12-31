@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.libraries SET name=$1, paths=$2, enabled=$3,\n                    watch_for_changes=$4, auto_scan=$5, scan_interval_minutes=$6,anime_lookup=$16, music_lookup=$18, updated_at=now()\n             WHERE id=$7 AND library_type=$8 AND name=$9 AND paths=$10 AND enabled=$11\n               AND watch_for_changes=$12 AND auto_scan=$13 AND scan_interval_minutes=$14\n               AND ferrex.content_account_can_read_library($15, id)\n               AND anime_lookup IS NOT DISTINCT FROM $17 AND music_lookup=$19",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Varchar",
+        "TextArray",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Int4",
+        "Uuid",
+        "Text",
+        "Text",
+        "TextArray",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Int4",
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "26c8f49af8c693b6670bd0754ee99b8c1e0676157a7e14480d867833df7003e2"
+}

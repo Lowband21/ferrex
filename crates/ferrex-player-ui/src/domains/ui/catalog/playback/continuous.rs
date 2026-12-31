@@ -164,7 +164,11 @@ fn commit(state: &mut State, ticket: Uuid) -> Option<Task<DomainMessage>> {
             item: target.item.clone(),
         },
     )?;
-    s.covers.clear();
+    // Image keys include the library, item and revision, and this
+    // transition stays in the same verified account and queue.
+    // A late request for the previous song's track list must not
+    // replace this recording's album when leaving the player.
+    s.inline.clear();
     s.detail = Some(detail.clone());
     s.replay = true;
     s.sequence.prepared = None;
@@ -175,7 +179,6 @@ fn commit(state: &mut State, ticket: Uuid) -> Option<Task<DomainMessage>> {
         .as_ref()
         .and_then(|n| n.viewer.as_ref())
         .map_or(0, |v| v.lyric_offset_ms);
-    let art = s.art();
     let mut now = Session::for_source(s, arm.song.prepared.clone(), attempt);
     let player = &mut state.domains.player.state;
     player.last_valid_duration =
@@ -193,5 +196,5 @@ fn commit(state: &mut State, ticket: Uuid) -> Option<Task<DomainMessage>> {
     }
     state.catalog.pending = Some(now);
     crate::remote::catalog_output(state, true);
-    Some(Task::batch([art, flush]))
+    Some(Task::batch([artwork::output(state), flush]))
 }

@@ -93,6 +93,7 @@ impl PostgresCatalogRepository {
             request,
             CatalogSchedule::default(),
             None,
+            false,
         )
         .await
     }
@@ -105,9 +106,12 @@ impl PostgresCatalogRepository {
         request: &RegisterLibrary,
         schedule: CatalogSchedule,
         lookup: Option<AnimeLookup>,
+        music_lookup: bool,
     ) -> Result<CatalogLibrary> {
         self.require_family(request.family)?;
-        if lookup.is_some() && request.family != LibraryFamily::MixedVideo {
+        if lookup.is_some() && request.family != LibraryFamily::MixedVideo
+            || music_lookup && request.family != LibraryFamily::Music
+        {
             return Err(invalid());
         }
         let interval = schedule.interval()?;
@@ -157,10 +161,10 @@ impl PostgresCatalogRepository {
         let private = request.family.private_by_default();
         sqlx::query!(
             "INSERT INTO ferrex.libraries(id,name,library_type,paths,watch_for_changes,
-                auto_scan,analyze_on_scan,private_owner_id,enabled,scan_interval_minutes,anime_lookup)
-             VALUES($1,$2,$3,$4,$5,$6,false,$7,$8,$9,$10)",
+                auto_scan,analyze_on_scan,private_owner_id,enabled,scan_interval_minutes,anime_lookup,music_lookup)
+             VALUES($1,$2,$3,$4,$5,$6,false,$7,$8,$9,$10,$11)",
             id.0,name,request.family.code(),&roots,request.watch_for_changes,
-            schedule.regular,private.then_some(account),schedule.enabled,interval,lookup.map(AnimeLookup::code)
+            schedule.regular,private.then_some(account),schedule.enabled,interval,lookup.map(AnimeLookup::code),music_lookup
         ).execute(&mut *tx).await.map_err(|e| match e.as_database_error().and_then(|d|d.constraint()) {
             Some("catalog_library_roots"|"libraries_name_key")=>conflict(),
             _=>MediaError::Database(e),
@@ -186,6 +190,7 @@ impl PostgresCatalogRepository {
             "enabled": schedule.enabled,
             "scan_interval_minutes": interval,
             "anime_lookup":lookup,
+            "music_lookup":music_lookup,
         }));
         self.author
             .with_account(Some(account))

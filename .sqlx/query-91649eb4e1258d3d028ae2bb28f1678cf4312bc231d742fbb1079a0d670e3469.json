@@ -1,0 +1,109 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Resolve the current viewer's place in one published order. Versions\n-- share watched state. The actual file owns its playback clock.\nWITH chapters AS MATERIALIZED (\n    SELECT p.child_id AS item,p.position AS ordinal,e.available,e.kind='film.movie' AS film,\n           n.notes#>>'{anime,episode_key}' AS work,\n           n.notes#>>'{anime,season}' AS season,\n           n.notes#>>'{anime,episode}' AS number,n.notes#>>'{anime,absolute}' AS absolute\n      FROM ferrex.catalog_placements p\n      JOIN ferrex.catalog_entries e ON e.library_id=p.library_id AND e.id=p.child_id AND e.kind IN ('tv.episode','film.movie')\n      LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=p.library_id AND n.item_id=p.child_id\n     WHERE p.library_id=$1 AND p.parent_id=$2 AND p.scheme=$3\n       AND NOT ferrex.catalog_superseded(p.library_id,p.id,p.child_id)\n), versions AS (\n    SELECT ordinal,item,available FROM chapters\n    UNION ALL\n    SELECT c.ordinal,i.id,i.available\n      FROM chapters c\n      JOIN ferrex.catalog_media_notes n ON c.work IS NOT NULL AND n.library_id=$1\n            AND n.notes#>>'{anime,episode_key}'=c.work AND n.item_id<>c.item\n      JOIN ferrex.catalog_entries i ON i.library_id=$1 AND i.id=n.item_id AND i.kind='tv.episode'\n), activity AS (\n    SELECT DISTINCT ON (d.ordinal) d.ordinal,d.item,d.available,v.position_ms,v.last_play,v.finished,\n           bool_or(v.finished OR v.plays>0) OVER(PARTITION BY d.ordinal) AS watched\n      FROM versions d\n      JOIN ferrex.catalog_viewers v ON v.library_id=$1 AND v.item_id=d.item AND v.account_id=$4\n     ORDER BY d.ordinal,v.last_play DESC NULLS LAST,d.item\n), progress AS (\n    SELECT c.*,a.last_play,coalesce(s.is_watched,a.watched,false) AS watched,\n           CASE WHEN can.resume THEN a.position_ms END AS ms,\n           CASE WHEN can.resume AND a.item<>c.item THEN a.item END AS resume_cut\n      FROM chapters c\n      LEFT JOIN activity a ON a.ordinal=c.ordinal\n      LEFT JOIN ferrex.shared_catalog_completions s ON s.account_id=$4 AND s.library_id=$1 AND s.item_id=c.item\n      -- A manual completion advances the series without deleting a file's\n      -- bookmark. A newer partial rewatch can become the next action again.\n      LEFT JOIN LATERAL (\n        SELECT d.watched,d.created_at\n          FROM ferrex.catalog_watch_peers p\n          JOIN ferrex.catalog_video_decisions d ON d.library_id=p.library_id AND d.item_id=p.peer_id\n         WHERE p.library_id=$1 AND p.item_id=c.item AND d.account_id=$4\n           AND a.available AND NOT a.finished AND a.position_ms>0 AND s.is_watched\n         ORDER BY d.event_order DESC LIMIT 1\n      ) mark ON true\n      CROSS JOIN LATERAL (\n        SELECT a.available AND NOT a.finished AND a.position_ms>0\n               AND NOT coalesce(mark.watched AND mark.created_at>=a.last_play,false) AS resume\n      ) can\n), recent AS (\n    SELECT ordinal,ms FROM progress WHERE last_play IS NOT NULL\n     ORDER BY last_play DESC,ordinal DESC LIMIT 1\n), focus AS (\n    SELECT p.* FROM progress p LEFT JOIN recent r ON true\n     WHERE (p.available OR p.resume_cut IS NOT NULL)\n       AND ((p.ordinal=r.ordinal AND r.ms IS NOT NULL) OR NOT p.watched)\n     ORDER BY CASE WHEN p.ordinal=r.ordinal AND r.ms IS NOT NULL THEN 0\n                   WHEN r.ordinal IS NULL OR p.ordinal>r.ordinal THEN 1 ELSE 2 END,p.ordinal\n     LIMIT 1\n), counts AS (\n    SELECT count(*) FILTER(WHERE NOT film) AS episodes,count(*) FILTER(WHERE film) AS films,\n           count(*) FILTER(WHERE watched) AS watched FROM progress\n)\nSELECT c.episodes AS \"episodes!\",c.films AS \"films!\",coalesce(f.film,false) AS \"film!\",c.watched AS \"watched!\",\n       (SELECT count(*) FROM ferrex.catalog_placements\n         WHERE library_id=$1 AND parent_id=$2 AND scheme='season') AS \"seasons!\",\n       f.ordinal AS \"ordinal?\",f.item AS \"item?\",f.ms AS \"ms?\",f.resume_cut AS \"resume_cut?\",\n       suggested.title AS \"next_title?\",\n       f.number AS \"number?\",f.absolute AS \"absolute?\",f.season AS \"season?\",\n       (SELECT p.parent_id FROM ferrex.catalog_placements p\n           JOIN ferrex.catalog_placements s ON s.library_id=p.library_id AND s.parent_id=$2\n              AND s.child_id=p.parent_id AND s.scheme='season'\n         WHERE p.library_id=$1 AND p.child_id=f.item AND p.scheme='episode'\n         ORDER BY s.position,p.position LIMIT 1) AS \"season_item?\",\n       (f.item IS NOT NULL AND NOT f.film AND $3 IN ('story','broadcast','episode','absolute')\n        AND ferrex.catalog_gap_from($1,f.item) IS NOT NULL) AS \"gap!\"\n  FROM counts c LEFT JOIN focus f ON true\n  LEFT JOIN ferrex.catalog_items suggested\n    ON suggested.library_id=$1 AND suggested.id=coalesce(f.resume_cut,f.item)\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "episodes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "films!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "film!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "watched!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "seasons!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "ordinal?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "item?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "ms?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "resume_cut?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
+        "name": "next_title?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "number?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "absolute?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "season?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "season_item?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 14,
+        "name": "gap!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "91649eb4e1258d3d028ae2bb28f1678cf4312bc231d742fbb1079a0d670e3469"
+}

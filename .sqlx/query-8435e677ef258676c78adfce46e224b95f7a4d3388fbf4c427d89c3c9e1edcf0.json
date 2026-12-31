@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- The exact placement also anchors a short row around the current title.\n-- A different cut, duplicate occurrence or second album must not silently\n-- turn into a link to a different running order.\nWITH linked AS MATERIALIZED (\n    SELECT p.parent_id,\n           CASE WHEN count(*) FILTER (WHERE p.scheme IN ('episode','album'))=1\n                THEN min(p.position) FILTER (WHERE p.scheme='album' OR\n                     (p.scheme='episode' AND NOT ferrex.catalog_superseded(p.library_id,p.id,p.child_id)))\n           END AS ordinal\n      FROM ferrex.catalog_placements p\n     WHERE p.library_id=$1 AND p.child_id=$2 AND p.parent_id<>$2\n     GROUP BY p.parent_id\n)\nSELECT e.id AS \"id!\", e.kind AS \"kind!\", e.title AS \"title!\",\n       e.revision AS \"revision!\", a.revision AS \"cover?\",\n       d.revision AS \"snapshot!\",\n       CASE WHEN p.ordinal IS NOT NULL AND EXISTS(\n                    SELECT FROM ferrex.catalog_placements peer\n                     WHERE peer.library_id=$1 AND peer.parent_id=p.parent_id\n                       AND peer.scheme=CASE WHEN e.kind='tv.season' THEN 'episode' ELSE 'album' END\n                       AND peer.child_id<>$2\n            ) THEN p.ordinal END AS \"ordinal?\"\n  FROM linked p\n  JOIN ferrex.catalog_entries e ON e.library_id=$1 AND e.id=p.parent_id\n  JOIN ferrex.catalog_directory d ON d.library_id=e.library_id AND d.enabled\n  LEFT JOIN ferrex.catalog_artwork a\n    ON a.library_id=e.library_id AND a.item_id=e.id AND a.slot='cover'\n WHERE e.available AND e.kind=ANY($3::text[])\n ORDER BY array_position($3::text[],e.kind),e.title,e.id LIMIT 16\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "cover?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "snapshot!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "ordinal?",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "8435e677ef258676c78adfce46e224b95f7a4d3388fbf4c427d89c3c9e1edcf0"
+}

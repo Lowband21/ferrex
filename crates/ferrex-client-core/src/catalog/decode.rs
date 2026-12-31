@@ -189,6 +189,7 @@ impl CatalogCall {
                 CatalogData::Shelves(shelves(
                     entries,
                     request.query.is_some(),
+                    request.recording_shelves,
                     families,
                 )?)
             }
@@ -206,6 +207,7 @@ impl CatalogCall {
                         && page.revision >= 0
                         && grid.viewer_revision.is_some_and(|v| v >= 0)
                         && grid.offset == query.offset
+                        && grid.valid_groups()
                         && query.revision.is_none_or(|r| r == page.revision)
                         && query
                             .viewer_revision
@@ -279,10 +281,11 @@ impl CatalogCall {
                     titles: page.entries.into_iter().map(Into::into).collect(),
                 })
             }
-            Subject::Changes(p) => {
+            Subject::Changes(p, viewer_revision) => {
                 let changes: Changes = reply.read()?;
                 ensure(
                     changes.library == p.library
+                        && changes.viewer_revision.is_none_or(|v| v >= 0)
                         && changes.entries.len() <= usize::from(p.limit)
                         && changes.head >= changes.through
                         && changes.through >= p.after,
@@ -312,17 +315,26 @@ impl CatalogCall {
                     ensure(previous == changes.through)?;
                     if previous < changes.head {
                         ensure(previous > p.after)?;
-                        next = Some(Subject::Changes(ChangesRequest {
-                            after: previous,
-                            ..p.clone()
-                        }));
+                        next = Some(Subject::Changes(
+                            ChangesRequest {
+                                after: previous,
+                                ..p.clone()
+                            },
+                            *viewer_revision,
+                        ));
                     }
                 }
+                // Never interrupt a paged catalog delta. At an unchanged
+                // head, only a pinned grid needs this personal refresh.
+                let activity = changes.head == p.after
+                    && viewer_revision
+                        .zip(changes.viewer_revision)
+                        .is_some_and(|(old, new)| old != new);
                 CatalogData::Changes(CatalogChanges {
                     library: p.library.0.to_string(),
                     head: changes.head,
                     through: changes.through,
-                    reset: changes.reset,
+                    reset: changes.reset || activity,
                     entries,
                 })
             }
@@ -332,6 +344,12 @@ impl CatalogCall {
                     children.parent == p.parent
                         && children.revision >= 0
                         && children.entries.len() <= usize::from(p.limit)
+                        && (children.cards.is_empty()
+                            || (children.cards.len() == children.titles.len()
+                                && children
+                                    .cards
+                                    .iter()
+                                    .all(CatalogCard::valid)))
                         && p.cursor.as_ref().is_none_or(|c| {
                             c.revision == children.revision
                                 && !children.entries.is_empty()
@@ -440,6 +458,7 @@ impl CatalogCall {
                     revision: children.revision,
                     page,
                     entries,
+                    cards: children.cards,
                 })
             }
             Subject::Detail(_)
@@ -592,6 +611,9 @@ impl CatalogCall {
                                         && r.item != target.item
                                         && !r.title.trim().is_empty()
                                 })
+                        })
+                        && detail.overview.as_ref().is_none_or(|o| {
+                            o.valid_for(&detail.summary, &detail.orderings)
                         })
                         && detail.orderings.len() <= 64
                         && detail.orderings.iter().all(|s| {
@@ -755,6 +777,7 @@ impl CatalogCall {
 fn shelves(
     entries: Vec<CatalogDiscoveryEntry>,
     search: bool,
+    recording_shelves: bool,
     families: &[(LibraryId, LibraryFamily)],
 ) -> Result<Vec<CatalogShelf>, Failure> {
     use LibraryFamily::{MixedVideo, Music};
@@ -764,6 +787,8 @@ fn shelves(
         ("next", "Up next in anime", MixedVideo),
         ("albums", "Recently added albums", Music),
         ("anime", "Recently added anime", MixedVideo),
+        ("songs", "Songs outside albums", Music),
+        ("videos", "Recently added music videos", Music),
     ];
     const SEARCH: &[(&str, &str, LibraryFamily)] = &[
         ("music_matches", "Music", Music),
@@ -777,10 +802,17 @@ fn shelves(
             key: (*key).into(),
             label: (*label).into(),
             titles: Vec::new(),
+            cards: Vec::new(),
         })
         .collect();
     let mut ids = HashSet::new();
-    for CatalogDiscoveryEntry { entry, section } in entries {
+    let detailed = entries.first().is_some_and(|r| r.card.is_some());
+    for CatalogDiscoveryEntry {
+        entry,
+        section,
+        card,
+    } in entries
+    {
         let pos = rules
             .iter()
             .position(|(key, _, _)| section == *key)
@@ -797,6 +829,13 @@ fn shelves(
                 && match section.as_str() {
                     "listening" => entry.kind == "music.recording",
                     "albums" => entry.kind == "music.release",
+                    "songs" | "videos" => {
+                        recording_shelves
+                            && entry.kind == "music.recording"
+                            && card.as_ref().is_some_and(|c| {
+                                c.video == (section == "videos")
+                            })
+                    }
                     "anime" => matches!(
                         entry.kind.as_str(),
                         "tv.series" | "film.movie"
@@ -808,6 +847,11 @@ fn shelves(
                     _ => search,
                 },
         )?;
+        ensure(detailed == card.is_some())?;
+        if let Some(card) = card {
+            ensure(card.valid())?;
+            rows[pos].cards.push(card);
+        }
         rows[pos].titles.push(entry.into());
     }
     rows.retain(|row| !row.titles.is_empty());

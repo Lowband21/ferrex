@@ -17,7 +17,13 @@ pub(crate) struct DesktopMenu {
 
 impl DesktopMenu {
     pub(crate) fn for_poster(state: &State, poster: &ImageFor) -> Self {
-        Self::new(state, poster.instance().clone())
+        let mut menu = Self::new(state, poster.instance().clone());
+        if poster.instance().owner
+            == crate::infra::shader_widgets::poster::PosterOwner::Catalog
+        {
+            menu.unavailable = poster.unavailable_actions();
+        }
+        menu
     }
 
     fn new(state: &State, key: PosterInstanceKey) -> Self {

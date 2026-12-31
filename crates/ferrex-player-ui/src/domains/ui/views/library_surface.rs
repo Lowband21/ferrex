@@ -122,6 +122,11 @@ pub(crate) fn change_browse_mode(
     {
         crate::domains::ui::menu::update::leave_grid(state, id);
     }
+    if let Some(task) =
+        crate::domains::ui::catalog::desktop::change_mode(state, id, mode)
+    {
+        return task;
+    }
     if !matches!(id, SurfaceId::BrowseAll | SurfaceId::Library(_)) {
         retained_mut(state).preferences.set(id, mode);
         return iced::Task::none();

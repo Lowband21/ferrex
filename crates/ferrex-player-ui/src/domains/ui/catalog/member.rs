@@ -141,7 +141,7 @@ pub(super) fn complete(
         && let Some(s) = state.catalog.surface.as_mut()
         && matches!(&s.nav.visit().route,CatalogRoute::Detail{library,item} if *library==target.library && *item==target.item)
     {
-        s.play_on_open = true;
+        s.play_on_open = Some(OpenPlayback::Play);
     }
     result
 }

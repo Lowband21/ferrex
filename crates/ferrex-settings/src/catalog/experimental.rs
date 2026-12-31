@@ -11,7 +11,7 @@ section! {
     }
     MUSIC_COVER_ART_ARCHIVE: bool = "experimental.music_cover_art_archive" {
         "Cover Art Archive for Music",
-        "With Music enabled, request missing front covers from the Cover Art Archive using only exact MusicBrainz release IDs from file tags. Local pictures and pinned covers take priority.",
+        "With Music enabled, use an exact MusicBrainz release ID from file tags or a verified album match to request missing front covers. Local pictures and pinned covers take priority.",
         Kind::Switch,
         Fallback::Switch(false),
     }
@@ -37,7 +37,7 @@ section! {
     }
     REVIEW_SOURCES: Option<String> = "experimental.review_sources" {
         "Metadata sources for Review",
-        "Optional secret JSON profile for Shoko and MusicBrainz in Review. Older TMDB library lists allow manual checks. Manage automatic matching and artwork on the Anime library itself.",
+        "Optional secret JSON profile for Shoko and individual MusicBrainz file checks. Older TMDB library lists allow manual checks. Set up automatic album or anime matching on each library.",
         Kind::Secret { min: 16 },
         Fallback::Text(""),
         level: Level::Advanced,

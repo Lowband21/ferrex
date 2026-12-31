@@ -358,6 +358,27 @@ impl ScanOrchestrator {
             });
         }
         let weak = Arc::downgrade(self);
+        if features.music
+            && self.catalog.music_cover_archive.get().is_some()
+            && let Some(mut covers) =
+                self.catalog.configure(tools.clone()).background_covers()
+        {
+            let owner = weak.clone();
+            tokio::spawn(async move {
+                while owner.upgrade().is_some() {
+                    let delay = match covers.step().await {
+                        Ok(next) => next,
+                        Err(_) => {
+                            tracing::warn!(
+                                "Could not check for missing album covers"
+                            );
+                            Duration::from_secs(60)
+                        }
+                    };
+                    tokio::time::sleep(delay).await;
+                }
+            });
+        }
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(60));
             timer.set_missed_tick_behavior(

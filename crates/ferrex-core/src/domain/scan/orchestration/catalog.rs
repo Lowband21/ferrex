@@ -2,6 +2,7 @@
 //! Match notifications to stored dependencies, including absent fallback art.
 //! Any event affecting attribution or membership requires a complete walk.
 mod archive;
+pub use archive::BackgroundCovers;
 
 use crate::{
     api::types::catalog::{LibraryFamily, LibraryId, ScanReport},
@@ -150,6 +151,12 @@ impl CatalogScanner {
     pub fn with_music_cover_archive(mut self) -> Self {
         self.archive = archive::Archive::new().map(Arc::new);
         self
+    }
+
+    /// Move optional remote cover work off the scan path. The owner of the
+    /// returned reader advances it until the service shuts down.
+    pub fn background_covers(&self) -> Option<BackgroundCovers> {
+        BackgroundCovers::claim(self.repository.clone(), self.archive.clone()?)
     }
 
     pub fn with_anime_directory(

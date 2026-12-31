@@ -809,6 +809,7 @@ async fn one_decision_counts_for_a_series_on_two_disks(
         watches: false,
         anime: None,
         lookup: None,
+        music_lookup: None,
         regular: false,
         every_minutes: 60,
         seen: None,
