@@ -523,12 +523,12 @@ fn a_source_says_how_it_is_and_is_connected_with_a_login() {
     shows(
         &list,
         &[
-            "4 sources bring 653 films and 3,411 episodes",
+            "They bring 653 films and 3,411 episodes",
             "Provider with 12,340 films and 1,120 series",
             "1 of 2 streams in use, access ends on 14 March 2027",
             "Looking through it, 4,120 titles so far",
             "It does not accept the user name and password",
-            "server with nothing yet",
+            "Its owner has not agreed yet",
         ],
     );
     let id = origins()[0].id;
