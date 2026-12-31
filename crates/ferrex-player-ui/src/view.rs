@@ -57,6 +57,23 @@ pub fn view(
     state: &State,
     window_id: iced::window::Id,
 ) -> Element<'_, DomainMessage, Theme, iced::Renderer> {
+    if state
+        .windows
+        .get_kind(window_id)
+        .unwrap_or(ui::windows::WindowKind::Main)
+        == ui::windows::WindowKind::Main
+    {
+        // Keep the primary surface private between a logout or an output
+        // change and retirement of its last presented video frame.
+        let hidden = state.domains.player.state.has_internal_session()
+            && !matches!(
+                state.domains.ui.state.view,
+                ui::types::ViewState::Player
+            );
+        ui::playback_ui::picture::begin_main(
+            hidden || ui::playback_ui::background::active(state),
+        );
+    }
     let mut detail = None;
     let content = crate::remote::controller::wrap(
         state,
@@ -439,7 +456,7 @@ fn view_signed_in_or_away<'a>(
         content
     };
     let content_with_header =
-        crate::domains::ui::catalog::bar(state, content_with_header);
+        ui::playback_ui::background::compose(state, content_with_header);
 
     // Use ViewState helper methods for cleaner logic
     let result = if wallpaper::is_behind(&state.domains.ui.state.view) {

@@ -771,6 +771,10 @@ fn apply_input(
     Task::none()
 }
 
+pub(crate) fn previewing(state: &State) -> bool {
+    state.ordinary_playback.cues.preview.is_some()
+}
+
 pub(crate) fn intercept(
     state: &mut State,
     message: &PlayerMessage,

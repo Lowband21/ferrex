@@ -4,6 +4,9 @@
 //! graph into libmpv, and serializes timeline-semaphore handoffs around Iced's
 //! rendering and presentation of rotating swapchain images.
 
+mod mini;
+use mini::Placement;
+
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, c_char, c_void};
 use std::fmt;
@@ -2063,6 +2066,9 @@ struct SurfaceGeneration {
     // synchronously unregistered every wrapped target for this generation.
     #[cfg(not(target_os = "linux"))]
     unorm_targets: HashMap<u64, wgpu::Texture>,
+    // These attachments live as long as the registered swapchain generation.
+    picture: Option<wgpu::Texture>,
+    hidden: Option<wgpu::Texture>,
     presented_frames: u64,
     color: Option<(MpvVulkanOutputProfile, u64)>,
 }
@@ -2231,7 +2237,7 @@ impl VulkanCompositingHost {
         frame: GpuHostFrame<'_>,
     ) -> Result<GpuHostFramePlan, MpvVulkanCompositorError> {
         let surface_id = frame.surface_id.get();
-        #[cfg(not(target_os = "linux"))]
+        let placement = Placement::for_frame(&frame);
         let surface_format = frame.texture.format();
         self.next_timeline_value =
             self.next_timeline_value.checked_add(1).ok_or_else(|| {
@@ -2241,16 +2247,35 @@ impl VulkanCompositingHost {
             })?;
         let timeline_value = self.next_timeline_value;
 
-        #[cfg(not(target_os = "linux"))]
-        let intermediate = if surface_format.is_srgb() {
-            let key = vulkan_image(frame.texture)?.as_raw();
-            let generation =
-                self.surfaces.get_mut(&surface_id).ok_or_else(|| {
-                    MpvVulkanCompositorError::device(
-                        "missing surface generation",
-                    )
-                })?;
-            Some(generation.unorm_targets.entry(key).or_insert_with(|| {
+        let intermediate = match placement {
+            Placement::Inset(_, size) => Some(self.picture_target(
+                surface_id,
+                size,
+                surface_format.remove_srgb_suffix(),
+                false,
+            )?),
+            // Even without a picture, consume and acknowledge frames to
+            // keep mpv's clock moving, without writing to the window.
+            Placement::Hidden => Some(self.picture_target(
+                surface_id,
+                wgpu::Extent3d {
+                    width: 96,
+                    height: 54,
+                    depth_or_array_layers: 1,
+                },
+                surface_format.remove_srgb_suffix(),
+                true,
+            )?),
+            #[cfg(not(target_os = "linux"))]
+            Placement::Full if surface_format.is_srgb() => {
+                let key = vulkan_image(frame.texture)?.as_raw();
+                let generation =
+                    self.surfaces.get_mut(&surface_id).ok_or_else(|| {
+                        MpvVulkanCompositorError::device(
+                            "missing surface generation",
+                        )
+                    })?;
+                Some(generation.unorm_targets.entry(key).or_insert_with(|| {
                 self.graph._device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("Ferrex UNORM video for native sRGB presentation"),
                     size: frame.texture.size(),
@@ -2264,11 +2289,9 @@ impl VulkanCompositingHost {
                     view_formats: &[],
                 })
             }).clone())
-        } else {
-            None
+            }
+            Placement::Full => None,
         };
-        #[cfg(target_os = "linux")]
-        let intermediate: Option<wgpu::Texture> = None;
         let texture = intermediate.as_ref().unwrap_or(frame.texture);
         let raw_image =
             self.graph.submit_host_prepass(texture, timeline_value)?;
@@ -2362,8 +2385,13 @@ impl VulkanCompositingHost {
                 request,
             )
         });
+        if let Placement::Inset(origin, _) = placement {
+            self.copy_picture(texture, frame.texture, origin);
+        }
         #[cfg(not(target_os = "linux"))]
-        if let Some(source) = intermediate {
+        if let Some(source) = intermediate
+            && placement == Placement::Full
+        {
             // This copy runs behind the same timeline wait as Iced. The
             // destination is fully initialized before the overlay loads it.
             let mut encoder = self.graph._device.create_command_encoder(
@@ -2380,8 +2408,24 @@ impl VulkanCompositingHost {
         }
         self.pending_swaps
             .insert(surface_id, (rendered.ticket, still));
+        super::smoke_harness::picture::rendered(match placement {
+            Placement::Full => 0,
+            Placement::Inset(..) => 1,
+            Placement::Hidden => 2,
+        });
 
-        Ok(Self::frame_plan(frame.view_format, GpuHostLoadOp::Load))
+        Ok(match placement {
+            Placement::Full => {
+                Self::frame_plan(frame.view_format, GpuHostLoadOp::Load)
+            }
+            // UI is drawn to its own layer so only the inset exposes video.
+            Placement::Inset(..) => {
+                GpuHostFramePlan::sdr_overlay(GpuHostLoadOp::Load)
+            }
+            Placement::Hidden => {
+                Self::frame_plan(frame.view_format, GpuHostLoadOp::Clear)
+            }
+        })
     }
 }
 
@@ -2419,6 +2463,8 @@ impl VulkanCompositingHost {
                 bridge_commands: HashMap::new(),
                 #[cfg(not(target_os = "linux"))]
                 unorm_targets: HashMap::new(),
+                picture: None,
+                hidden: None,
                 presented_frames: 0,
                 color: None,
             },
@@ -3827,6 +3873,8 @@ mod tests {
             bridge_commands: HashMap::new(),
             #[cfg(not(target_os = "linux"))]
             unorm_targets: HashMap::new(),
+            picture: None,
+            hidden: None,
             presented_frames: 0,
             color: None,
         }

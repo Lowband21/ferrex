@@ -234,7 +234,18 @@ pub fn update(
 
         // Route player messages to the player domain handler
         DomainMessage::Player(player_msg) => {
-            if let Some(task) =
+            use crate::domains::player::messages::PlayerMessage;
+            if matches!(
+                player_msg,
+                PlayerMessage::NavigateBack | PlayerMessage::NavigateHome
+            ) && let Some(task) =
+                crate::domains::ui::playback_ui::background::back(
+                    state,
+                    matches!(player_msg, PlayerMessage::NavigateHome),
+                )
+            {
+                DomainUpdateResult::task(task)
+            } else if let Some(task) =
                 crate::remote::party::intercept(state, &player_msg)
             {
                 DomainUpdateResult::task(task)

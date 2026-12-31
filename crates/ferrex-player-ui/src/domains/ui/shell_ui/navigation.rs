@@ -1397,6 +1397,11 @@ pub(crate) fn back(
     state: &mut State,
     source: BackSource,
 ) -> Task<DomainMessage> {
+    if let Some(task) =
+        crate::domains::ui::playback_ui::background::back(state, false)
+    {
+        return task;
+    }
     if let Some(action) = crate::domains::ui::channels::broadcast::back(state) {
         return action.task;
     }

@@ -11,7 +11,9 @@ mod feed;
 mod following;
 pub(crate) mod member;
 pub(crate) mod search;
-pub(crate) use dock::{bar, minimized};
+pub(crate) use dock::{
+    background_video, bar, minimize_audio, minimized, restore_video,
+};
 pub(crate) use feed::{
     catalog_only_home, empty_home, home_card, home_mode, home_more, home_rows,
     search_results, with_shelves,

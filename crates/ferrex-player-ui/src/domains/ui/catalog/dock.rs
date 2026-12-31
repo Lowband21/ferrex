@@ -77,6 +77,36 @@ fn detach(source: &mut Surface) -> Option<Surface> {
     Some(output)
 }
 
+pub(crate) fn minimize_audio(state: &mut State) -> Option<Task<DomainMessage>> {
+    if !recording(state) {
+        return None;
+    }
+    Some(minimize(state).task)
+}
+
+pub(crate) fn background_video(state: &mut State) -> bool {
+    if !plays(state) || state.catalog.downloads.reader.is_some() {
+        return true;
+    }
+    // Use the same presentation separation as the music bar. The video,
+    // subtitles, grant and progress writer stay on the original attempt.
+    if state.catalog.listening.is_none() {
+        let Some(output) = state.catalog.surface.as_mut().and_then(detach)
+        else {
+            return false;
+        };
+        state.catalog.listening = Some(output);
+    }
+    state.catalog.docked = true;
+    true
+}
+
+pub(crate) fn restore_video(state: &mut State) {
+    if plays(state) {
+        state.catalog.docked = false;
+    }
+}
+
 pub(super) fn minimize(state: &mut State) -> DomainUpdateResult {
     if minimized(state)
         || !recording(state)
@@ -469,7 +499,12 @@ async fn prepare_next(
         return None;
     };
     if detail.summary.target != target
-        || detail.summary.kind != "music.recording"
+        || !(detail.summary.kind == "music.recording"
+            || !audio_only
+                && matches!(
+                    detail.summary.kind.as_str(),
+                    "film.movie" | "tv.episode" | "personal.video"
+                ))
         || !detail.summary.available
         || audio_only && detail.media.as_ref().is_none_or(|n| n.video)
     {

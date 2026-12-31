@@ -411,7 +411,8 @@ pub fn update_player(
         }
         _ => false,
     };
-    let browsing = crate::domains::ui::catalog::minimized(state)
+    let prior_attempt = state.domains.player.state.playback_attempt;
+    let browsing = crate::domains::ui::playback_ui::background::browsing(state)
         .then(|| state.domains.ui.state.view.clone());
     if starts && browsing.is_none() {
         if state.domains.player.state.pending_channel_ticket.is_none() {
@@ -454,6 +455,12 @@ pub fn update_player(
         )
     };
 
+    if browsing.is_some() && !closing {
+        crate::domains::ui::playback_ui::background::continued(
+            state,
+            prior_attempt,
+        );
+    }
     if let Some(view) = browsing
         && matches!(
             state.domains.ui.state.view,

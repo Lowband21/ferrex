@@ -419,6 +419,15 @@ pub fn defer_input(state: &mut State, input: &DomainMessage) -> bool {
         messages::UiMessage,
         playback_ui::{PlaybackMessage, trailers},
     };
+    if matches!(
+        input,
+        DomainMessage::Player(
+            PlayerMessage::NavigateBack | PlayerMessage::NavigateHome
+        )
+    ) && crate::domains::ui::playback_ui::background::can_reduce(state)
+    {
+        return false;
+    }
     if state.domains.player.state.story.open
         && state.playback_runtime.dispatching.is_none()
         && matches!(

@@ -126,6 +126,9 @@ pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
+    if let PlaybackMessage::Background(attempt, action) = message {
+        return super::background::update(state, attempt, action);
+    }
     start(state, message, Starter::Person)
 }
 

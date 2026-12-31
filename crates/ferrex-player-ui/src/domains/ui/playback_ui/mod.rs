@@ -1,6 +1,10 @@
+pub(crate) mod background;
+pub use background::Action as BackgroundAction;
 pub(crate) mod intent;
 pub mod ordinary;
 pub(crate) mod origin;
+/// Main-window video placement for the GPU compositor.
+pub mod picture;
 pub(crate) mod start;
 pub mod trailers;
 pub mod update;
@@ -15,6 +19,7 @@ pub use update::update_playback_ui;
 
 #[derive(Clone)]
 pub enum PlaybackMessage {
+    Background(u64, background::Action),
     Ordinary(ordinary::Message),
     CatchUp(Box<ordinary::CatchUp>),
     Trailers(trailers::Message),
@@ -61,6 +66,7 @@ impl From<PlaybackMessage> for UiMessage {
 impl PlaybackMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Background(..) => "UI::BackgroundPlayback",
             Self::Ordinary(_) => "UI::IdentifiedOrdinary",
             Self::CatchUp(_) => "UI::CatchUp",
             Self::Trailers(_) => "UI::Trailers",
@@ -81,6 +87,7 @@ impl PlaybackMessage {
 impl std::fmt::Debug for PlaybackMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Background(..) => f.write_str("UI::BackgroundPlayback"),
             Self::Ordinary(value) => f
                 .debug_tuple("UI::IdentifiedOrdinary")
                 .field(value)

@@ -372,3 +372,106 @@ async fn channel_lineup_is_requested_from_hiding_controls_on_desktop_and_tenfoot
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "requires linked libmpv and isolated silent video via FERREX_TRANSFER_SMOKE_MEDIA"]
+async fn desktop_background_navigation_keeps_the_decoder_and_rejects_stale_controls()
+ {
+    use crate::domains::player::messages::PlayerMessage;
+    use crate::domains::ui::{
+        playback_ui::{
+            PlaybackMessage,
+            background::{self, Action},
+            origin, update_playback_ui,
+        },
+        types::ViewState,
+    };
+    crate::infra::theme::typeface::bring();
+    {
+        let mut fonts = iced::advanced::graphics::text::font_system()
+            .write()
+            .unwrap();
+        fonts.load_font(lucide_icons::lucide_font_bytes().into());
+        fonts.load_font(iced_aw::ICED_AW_FONT_BYTES.into());
+    }
+    let (mut state, server) = crate::domains::ui::home_rows::runtime::layout::tests::fixture_transport(
+        |home| {
+            home.rows.truncate(1);
+            let row = &mut home.rows[0];
+            row.title = "Recently added movies".into();
+            row.items.truncate(2);
+            row.items[0].title = "The North Wind".into();
+            row.items[1].title = "The Lighthouse Keeper".into();
+        },
+        vec![],
+    ).await;
+    server.join().unwrap();
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    state.domains.player.state.current_source = Some(
+        PlaybackSource::new(
+            url::Url::from_file_path(
+                std::env::var("FERREX_TRANSFER_SMOKE_MEDIA").unwrap(),
+            )
+            .unwrap(),
+        )
+        .with_title("The North Wind"),
+    );
+    state.domains.player.state.last_valid_duration = 30.;
+    state.domains.player.state.last_valid_position = 8.;
+    origin::capture(&mut state);
+    state.domains.ui.state.view = ViewState::Player;
+    state.domains.player.state.playback_attempt = 4;
+    state.domains.player.state.playback_generation = SessionGeneration::INITIAL;
+    state.domains.player.state.video_opt = Some(synthetic_session().await);
+    let back = DomainMessage::Player(PlayerMessage::NavigateBack);
+    assert!(!crate::playback_runtime::defer_input(&mut state, &back));
+    drop(crate::update::update(&mut state, back));
+    assert!(background::active(&state));
+    assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+    assert!(state.domains.player.state.has_internal_session());
+    assert_eq!(state.domains.player.state.playback_attempt, 4);
+    let apply = |state: &mut State, attempt, action| {
+        drop(update_playback_ui(
+            state,
+            PlaybackMessage::Background(attempt, action),
+        ));
+    };
+    apply(&mut state, 4, Action::TogglePicture);
+    apply(&mut state, 4, Action::Move);
+    apply(&mut state, 3, Action::Exit);
+    apply(&mut state, 3, Action::Restore);
+    assert!(background::active(&state));
+    if let Some(output) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+        let mut frame = Frame::new(state).await;
+        let output = std::path::PathBuf::from(output);
+        std::fs::create_dir_all(&output).unwrap();
+        for (width, height) in [(1440., 900.), (720., 480.)] {
+            frame.size = Size::new(width, height);
+            frame.state.window_size = frame.size;
+            crate::domains::settings::update::refresh_scaled_runtime(
+                &mut frame.state,
+            );
+            frame.capture_native_root(
+                &output.join(format!("desktop-video-bar-{width}.png")),
+            );
+        }
+        state = frame.state;
+    }
+    apply(&mut state, 4, Action::Restore);
+    assert!(!background::active(&state));
+    assert!(matches!(state.domains.ui.state.view, ViewState::Player));
+    assert_eq!(state.domains.player.state.playback_attempt, 4);
+    assert_eq!(
+        state.domains.player.state.playback_generation,
+        SessionGeneration::INITIAL
+    );
+    assert!(state.domains.player.state.has_internal_session());
+    drop(crate::update::update(
+        &mut state,
+        DomainMessage::Player(PlayerMessage::NavigateBack),
+    ));
+    assert!(background::active(&state));
+    apply(&mut state, 4, Action::Exit);
+    assert!(!background::active(&state));
+    assert!(!state.domains.player.state.has_internal_session());
+}

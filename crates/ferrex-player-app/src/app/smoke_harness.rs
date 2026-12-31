@@ -4,6 +4,8 @@
 //! `mpv-vulkan-composited` build. Even there, it remains inert unless an
 //! absolute local media path is supplied through [`SMOKE_MEDIA_ENV`].
 
+pub(super) mod picture;
+
 use std::{
     ffi::OsStr,
     path::PathBuf,
@@ -761,6 +763,7 @@ struct HdrControlCommand {
 }
 
 pub(crate) struct SmokeHarness {
+    picture: Option<picture::Trial>,
     config: SmokeConfig,
     machine: SmokeMachine,
     started_at: Instant,
@@ -809,6 +812,7 @@ impl SmokeHarness {
             phase_started_at: now,
             last_reported_generation: None,
             hdr_command_sequence: 0,
+            picture: picture::Trial::configured(),
             hdr_observation_sequence: 0,
             outcome: None,
         }))))
@@ -873,6 +877,18 @@ impl SmokeHarness {
             return self.check_unavailable(state);
         }
         self.report_new_generation(state);
+        if matches!(self.machine.phase, Phase::InitialHold)
+            && let Some(trial) = self.picture.as_mut()
+        {
+            match trial.poll(state) {
+                Ok(Some(task)) => return task,
+                Ok(None) => self.picture = None,
+                Err(failure) => {
+                    let action = self.machine.fail(failure);
+                    return self.execute(state, action);
+                }
+            }
+        }
         if self.config.hdr_control_dir.is_some()
             && matches!(self.machine.phase, Phase::InitialHold)
         {
