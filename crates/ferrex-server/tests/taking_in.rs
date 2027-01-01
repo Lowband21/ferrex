@@ -1257,23 +1257,32 @@ async fn what_somebody_decides_comes_before_all_the_rest(
         let _: Value = house.send(Method::PUT, &path, what).await?;
         Ok(())
     };
-    let asked = |film: i64| {
+    // Films in the order in which somebody first asked TMDB about them.
+    let asked = || {
         let all = house.tmdb.asked.lock().unwrap();
-        all.iter().position(|one| *one == format!("/movie/{film}"))
+        let films = all.iter().filter_map(|one| one.strip_prefix("/movie/"));
+        let mut order: Vec<i64> = Vec::new();
+        for film in films.filter_map(|one| one.parse().ok()) {
+            if !order.contains(&film) {
+                order.push(film);
+            }
+        }
+        order
     };
+    assert_eq!(asked(), [NINETEEN], "this server has it itself");
     let stop = CancellationToken::new();
     let _ends = stop.clone().drop_guard();
     tokio::spawn(watch(house.console.state.clone(), stop.clone()));
 
-    // A rule takes three films. Nobody has answered about the first one yet
-    // when somebody picks another film.
+    // A rule takes three films, and any of them can be the first. Nobody has
+    // answered about that one yet when somebody picks another film.
     let silence = house.tmdb.silence.lock().await;
     let rule = json!({
         "series": false, "library": house.libraries[0], "sections": ["1"],
     });
     put(origins::RULES, json!([rule])).await?;
     until("somebody asks about the first film", async || {
-        Ok(asked(DUNE).is_some())
+        Ok(asked().len() == 2)
     })
     .await?;
     put(origins::OFFER, json!({ "take": true })).await?;
@@ -1284,18 +1293,19 @@ async fn what_somebody_decides_comes_before_all_the_rest(
         Ok(house.films().await? == all)
     })
     .await?;
-    assert!(asked(DUNE) < asked(ROCKY), "it was on its way already");
-    assert!(asked(ROCKY) < asked(BLADE_RUNNER), "somebody waits for it");
+    let order = asked();
+    assert_eq!(order.len(), 5, "{order:?}");
+    assert_eq!(order[2], ROCKY, "only the first was on its way: {order:?}");
 
-    // The rule brings in two more. Then nobody wants any of them, and the
-    // second one does not come first and go again.
+    // The rule brings in two more. Then nobody wants any of them, and the one
+    // that nobody has asked about yet does not come first and go again.
     films.push(film(5, "The Fall (2006)", 1, THE_FALL));
     films.push(film(6, "Blade Runner 2049 (2017)", 1, BLADE_RUNNER_2049));
     provider.films(&films);
     let silence = house.tmdb.silence.lock().await;
     house.console.state.origins().refresh(origin, &stop);
     until("somebody asks about the next film", async || {
-        Ok(asked(THE_FALL).is_some())
+        Ok(asked().len() == 6)
     })
     .await?;
     put(origins::RULES, json!([])).await?;
@@ -1305,7 +1315,7 @@ async fn what_somebody_decides_comes_before_all_the_rest(
         Ok(house.films().await? == picked)
     })
     .await?;
-    assert_eq!(asked(BLADE_RUNNER_2049), None);
+    assert_eq!(asked().len(), 6, "{:?}", asked());
     Ok(())
 }
 
