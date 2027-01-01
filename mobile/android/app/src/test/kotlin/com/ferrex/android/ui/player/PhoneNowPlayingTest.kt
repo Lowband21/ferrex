@@ -101,6 +101,16 @@ class PhoneNowPlayingTest {
         private val party = WatchParty(host, scope, { null }, { 0L }, playback,
             { sent.add(it as ClientFrame.Intent) }, adapter).apply { welcome(boot, partyProtocol()) }
 
+        val sentCount get() = sent.size
+
+        fun secondPlayback() {
+            // Equal media, different session. A source change is a control
+            // selection only and doesn't route or pause either player.
+            val desk = screen(laptop, "Desk", false).copy(platform = "desktop",
+                state = screens[1].state.copy(name = "Desk", session = active.copy(id = id())))
+            roster.value = RosterSnapshot(boot, 2u, screens + desk)
+        }
+
         fun privateChannel(withTv: Boolean): DeviceSource.Group {
             val channel = id()
             val room = id()
@@ -306,6 +316,38 @@ class PhoneNowPlayingTest {
         player.release()
     }
 
+    @Test fun nowPlayingChooserDirectsAddHereToTheSelectedSourceOnly() = Devices(false).use { devices ->
+        render(360, 760, {
+            PlaybackDevices(devices.runtime, local = false)
+        }) {
+            val picker = "remote-switch"
+            assertFalse(nodes().any { it.config.getOrNull(SemanticsProperties.TestTag) == picker })
+            devices.secondPlayback()
+            settle()
+            tagged(picker).click()
+            settle()
+            val choice = "playback-source:" + devices.laptop.clientDeviceId
+            popup(choice).click()
+            settle()
+            assertEquals(devices.laptop, devices.runtime.pin?.screen)
+            assertNull(devices.moved)
+            assertEquals(0, devices.sentCount)
+            val snapshot = requireNotNull(devices.roster.value)
+            devices.roster.value = snapshot.copy(revision = 3u, devices = snapshot.devices.reversed())
+            settle()
+            assertEquals(devices.laptop, devices.runtime.pin?.screen)
+            val add = tagged("remote-add:" + devices.phone.clientDeviceId)
+            assertTrue(add.boundsInWindow.height >= 48f)
+            add.click()
+            settle()
+            assertEquals(1, devices.sentCount)
+            val route = devices.route()
+            assertEquals(DeviceOperation.ADD, route.action)
+            assertEquals(devices.laptop, route.from)
+            assertEquals(devices.phone, route.to)
+        }
+    }
+
     @Test fun changedPlaybackRemovesReplacementConsentWithoutSendingAMove() {
         var title by mutableStateOf<String?>("Drift")
         var closed = false
@@ -352,6 +394,8 @@ class PhoneNowPlayingTest {
         }
         private fun nodes(window: View): List<SemanticsNode> =
             window.composeOwners().firstOrNull()?.rootSemanticsNode?.preorder().orEmpty()
+        fun popup(tag: String) = windows.toList().flatMap { nodes(it) }
+            .single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
         fun tagged(tag: String): SemanticsNode {
             val nodes = nodes()
             return nodes.singleOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }

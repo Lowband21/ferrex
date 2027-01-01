@@ -157,7 +157,15 @@ pub(in super::super) fn strip<'a>(
     let k = &player.k;
     let p = &state.domains.player.state;
     let cursor = s.sequence.lineup.window(0, 0);
-    let width = state.window_size.width / k.scale();
+    if let Some(strip) = crate::remote::controller::remote_strip(state) {
+        return strip;
+    }
+    let selector = crate::remote::controller::switcher(
+        state,
+        crate::remote::controller::Picker::Bar,
+    );
+    let width = state.window_size.width / k.scale()
+        - if selector.is_some() { 44. } else { 0. };
     let mut track = entry(k, d.summary.title.as_str())
         .first()
         .detail(artist(&d.summary, d.media.as_ref()), Ink::Soft)
@@ -172,7 +180,12 @@ pub(in super::super) fn strip<'a>(
             (p.last_valid_position / duration).clamp(0., 1.) as f32,
         ));
     }
-    let mut line = row![track, player.steps(&cursor, true)]
+    let mut line = row![track];
+    if let Some(selector) = selector {
+        line = line.push(selector);
+    }
+    line = line
+        .push(player.steps(&cursor, true))
         .align_y(Alignment::Center)
         .spacing(k.px(6.));
     if width >= 760. {

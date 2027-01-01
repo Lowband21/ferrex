@@ -95,6 +95,26 @@ final class WatchPartyLinkTests: XCTestCase {
         XCTAssertNil(state.session)
         XCTAssertEqual(state.lastIntents.map { $0.intent.id }, [request])
         XCTAssertEqual(state.lastIntents.first?.outcome, .done)
+        // A handset controls another playback without taking over its
+        // renderer or reusing the Move's confirmation identity.
+        try await expect { socket.waiting != nil }
+        let other = id()
+        link.control(other, action: .pause)
+        try await expect { socket.sent.count == 6 }
+        guard case .intent(let control, .control(let selected, .pause)) = socket.sent[5] else {
+            return XCTFail("Expected a control for the selected session")
+        }
+        XCTAssertNotEqual(control, request)
+        XCTAssertEqual(selected, other)
+        try socket.deliver(["IntentStatus": ["id": control, "status": "Done"]])
+        try await expect { socket.sent.count == 7 && socket.waiting != nil }
+        guard case .state(let receipt) = socket.sent[6] else { return XCTFail("Missing control receipt") }
+        XCTAssertEqual(receipt.lastIntents.map { $0.intent.id }, [request, control])
+        XCTAssertFalse(receipt.acceptsRemoteStart)
+        XCTAssertNil(receipt.session)
+        try socket.deliver(["IntentStatus": ["id": control, "status": "Done"]])
+        try await expect { socket.waiting != nil }
+        XCTAssertEqual(socket.sent.count, 7)
     }
 
     func testTheLinkSaysThatTheServerRestartsAndWhichRunAnswers() async throws {

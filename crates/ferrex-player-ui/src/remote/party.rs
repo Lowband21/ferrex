@@ -864,7 +864,10 @@ fn prepare(
         prompt,
         accepting: available
             && (state.remote.state.accepts_remote_start || consented),
+        // A download or live tuner may have no library media ID.
+        // An invitation to an empty screen cannot take that decoder.
         occupied: !available
+            || p.has_internal_session()
             || catalog.is_some()
             || p.current_media_id.is_some()
             || guest_playback::party_target(state).is_some(),
@@ -1237,7 +1240,7 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
         crate::domains::player::story::release_for_control(state);
     }
     if let Some(device) = update.selected_device {
-        controller::routed(state, device);
+        controller::routed(state, device, update.selected_room);
     }
     if !update.view.joining && update.view.current.is_none() {
         state.remote.party.hosting = None;

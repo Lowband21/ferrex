@@ -649,6 +649,9 @@ pub enum PartyEvent {
     },
     Routed {
         request: Uuid,
+        /// Bound to the acknowledged Add or Move. An old server omits it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room: Option<Uuid>,
     },
     /// Only the named seat can release its bound output. The last screen
     /// of an automatic group keeps playing as an ordinary solo session.

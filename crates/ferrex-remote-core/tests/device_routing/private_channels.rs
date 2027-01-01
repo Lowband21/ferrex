@@ -101,9 +101,10 @@ fn add_via_the_real_destination_client_then_move_and_remove_the_host() {
     assert!(!second.host() && second.can_control() && second.can_stop());
     assert_eq!(second.occurrence(), first.occurrence());
     let synced = report(&mut w, 2, &second, PartyHealth::Ready);
-    assert!(
-        events(&synced, 1).contains(&PartyEvent::Routed { request: uuid(20) })
-    );
+    assert!(events(&synced, 1).contains(&PartyEvent::Routed {
+        request: uuid(20),
+        room: Some(first.room)
+    }));
     let paused = w.send(
         2,
         21,

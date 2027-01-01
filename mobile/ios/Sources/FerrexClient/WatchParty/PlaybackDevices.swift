@@ -29,8 +29,7 @@ struct PlaybackDevices: View {
                 }
             }
         } else {
-            if let source = screens.first(where: { $0.device.key == $0.source }),
-               party.room != nil || source.device.routing?.group != nil || party.localTitle != nil || source.device.state.session?.channel != nil {
+            if let source = screens.first(where: { $0.device.key == $0.source }) {
                 summary(source)
             }
             if let route = party.state.routing {
@@ -50,7 +49,7 @@ struct PlaybackDevices: View {
                 progress("Connecting to your devices…")
             }
             if let active = groups[0] {
-                Section(active.first?.device.routing?.group != nil ? "Watching together" : "Current playback") {
+                Section(active.first?.device.routing?.group != nil ? "Playing together" : "Current playback") {
                     ForEach(active) { row($0) }
                 }
             }
@@ -64,13 +63,17 @@ struct PlaybackDevices: View {
                        available.contains(where: { $0.actions.moveGroup != nil }) {
                         Text("Move switches playback from \(from.name). Other screens keep playing.")
                     } else if available.contains(where: { $0.actions.add != nil }) {
-                        Text("Add to watch together. Move to switch screens.")
+                        Text("Add to play together. Move to switch screens.")
                     }
                 }
             }
             if let other = groups[2] {
-                Section("Other devices") {
+                Section {
                     ForEach(other) { row($0) }
+                } header: { Text("Other devices") } footer: {
+                    if other.contains(where: { $0.device.key == party.you && $0.device.routing?.group != nil }) {
+                        Text("Remove this device from its current group before adding it here.")
+                    }
                 }
             }
             if let hidden = groups[3] {
@@ -95,17 +98,71 @@ struct PlaybackDevices: View {
         .accessibilityElement(children: .combine)
     }
 
+    @ViewBuilder private func picker(_ screen: WatchParty.Screen) -> some View {
+        let options = party.options
+        if options.count > 1 {
+            let current = options.first { $0.devices.contains(screen.device.key) }
+            Menu {
+                ForEach(options) { option in
+                    Button {
+                        party.choosePlayback(option)
+                    } label: {
+                        if option.id == current?.id { Label(option.label, systemImage: "checkmark") }
+                        else { Text(option.label) }
+                    }
+                    .accessibilityIdentifier("playback-source-\(option.id)")
+                }
+            } label: {
+                PlaybackLabel(title: current?.label ?? screen.name, icon: "chevron.down")
+                    .foregroundStyle(ShellPalette.accent)
+            }
+            .accessibilityLabel("Switch playback")
+            .accessibilityValue(current?.label ?? screen.name)
+            .accessibilityIdentifier("remote-switch")
+            .disabled(party.busy)
+        }
+    }
+
+    @ViewBuilder private func remoteControls(_ screen: WatchParty.Screen) -> some View {
+        if party.canDirect(screen) {
+            let group = screen.device.routing?.group
+            let session = screen.device.state.session
+            let playing = group?.playing ?? (session?.rendering == .playing)
+            let seekable = group == nil ? session?.durationUs != nil : group?.transport?.durationUs != nil
+            PlaybackActions {
+                if seekable {
+                    Button { party.direct(screen, offset: -10) } label: {
+                        PlaybackLabel(title: "10 s", icon: "gobackward.10")
+                    }.accessibilityLabel("Back 10 seconds")
+                }
+                Button { party.direct(screen) } label: {
+                    PlaybackLabel(title: playing ? "Pause" : "Play", icon: playing ? "pause.fill" : "play.fill")
+                }.accessibilityIdentifier("remote-toggle")
+                if seekable {
+                    Button { party.direct(screen, offset: 30) } label: {
+                        PlaybackLabel(title: "30 s", icon: "goforward.30")
+                    }.accessibilityLabel("Forward 30 seconds")
+                }
+            }
+            .disabled(party.busy)
+        }
+    }
+
     @ViewBuilder
     private func summary(_ screen: WatchParty.Screen) -> some View {
         let group = screen.device.routing?.group
         let session = screen.device.state.session
+        let local = screen.device.key == party.you
+        let room = group?.room == party.room?.room ? party.room : nil
         Section {
             VStack(alignment: .leading, spacing: 10) {
-                let sourceTitle = party.localTitle ?? session?.channel?.title ?? "Choose a title"
-                Text(party.room?.media?.title ?? group?.title ?? sourceTitle)
+                picker(screen)
+                let localTitle = local ? party.localTitle : nil
+                let sourceTitle = localTitle ?? session?.channel?.title ?? "Now playing"
+                Text(room?.media?.title ?? group?.title ?? sourceTitle)
                     .font(.title3.weight(.semibold))
                     .lineLimit(3)
-                if let room = party.room {
+                if let room {
                     PlaybackLabel(title: room.members.count == 1 ? "1 screen" : "\(room.members.count) screens",
                                   icon: "rectangle.on.rectangle")
                         .foregroundStyle(.secondary)
@@ -128,9 +185,12 @@ struct PlaybackDevices: View {
                     }
                     .disabled(party.busy)
                 } else {
-                    PlaybackLabel(title: screen.name, icon: screen.platform.symbol)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    if party.options.count < 2 {
+                        PlaybackLabel(title: screen.name, icon: screen.platform.symbol)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    remoteControls(screen)
                 }
             }
             .padding(.vertical, 6)
@@ -229,7 +289,7 @@ struct PlaybackDevices: View {
             action("Remove", "minus.circle", screen) { party.routeDevice(screen, remove) }
         }
         if let add = controls.add {
-            action("Add", "plus.circle", screen) { party.routeDevice(screen, add) }
+            action(screen.device.key == party.you ? "Add here" : "Add", "plus.circle", screen) { party.routeDevice(screen, add) }
         }
         if let move = controls.moveGroup {
             action("Move", "arrow.right", screen) { party.routeDevice(screen, move) }
@@ -244,7 +304,7 @@ struct PlaybackDevices: View {
             PlaybackLabel(title: label, icon: icon)
         }
         .accessibilityLabel("\(label), \(screen.name)")
-        .accessibilityIdentifier("devices-\(label.lowercased())-\(screen.id)")
+        .accessibilityIdentifier("devices-\(label == "Add here" ? "add" : label.lowercased())-\(screen.id)")
     }
 }
 

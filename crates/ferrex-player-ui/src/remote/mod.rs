@@ -62,13 +62,12 @@ pub enum Message {
     Route(ferrex_remote_core::devices::DeviceRoute),
     ConfirmRoute,
     InspectDevice(DeviceKey),
-    SelectScreen(DeviceKey),
+    Playback(controller::PlaybackInput),
     MoveTo {
         to: DeviceKey,
         expected: ferrex_remote_core::devices::DeviceSession,
     },
     FollowSession(SessionId),
-    SubmitIntent(Intent),
     CancelIntent,
     ConfirmIntent,
     ToggleOffline,
@@ -813,10 +812,9 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
         | Message::Route(_)
         | Message::ConfirmRoute
         | Message::InspectDevice(_)
-        | Message::SelectScreen(_)
+        | Message::Playback(_)
         | Message::MoveTo { .. }
         | Message::FollowSession(_)
-        | Message::SubmitIntent(_)
         | Message::CancelIntent
         | Message::ConfirmIntent
         | Message::ToggleOffline
@@ -890,6 +888,10 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 // Another server or account is no restart of this one.
                 let restarted = state.remote.you == Some(you)
                     && state.remote.boot != boot_id;
+                if state.remote.you != Some(you) || state.remote.boot != boot_id
+                {
+                    controller::clear_sources(state);
+                }
                 state.remote.you = Some(you);
                 state.remote.boot = boot_id;
                 state.remote.clock.reset(boot_id);
@@ -917,6 +919,18 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             }
             ServerFrame::Party(event) => party::receive(state, event),
             ServerFrame::Roster(roster) => {
+                // The native clients use RosterStore. Enforce its boot and
+                // revision checks here too before resolving a control target.
+                if state.remote.you.is_none()
+                    || roster.boot_id != state.remote.boot
+                    || state
+                        .remote
+                        .roster
+                        .as_ref()
+                        .is_some_and(|prior| roster.rev <= prior.rev)
+                {
+                    return Task::none();
+                }
                 channel_playback::set_device_names(
                     state,
                     roster.devices.iter().map(|device| {
@@ -932,6 +946,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                     }),
                 );
                 state.remote.roster = Some(roster);
+                controller::refresh_sources(state);
                 Task::none()
             }
             ServerFrame::Command(command) => {
@@ -2614,6 +2629,25 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
         }
     }
     Task::batch(tasks)
+}
+
+#[cfg(test)]
+pub(crate) fn test_screen_name(state: &mut State, name: &str) {
+    assert!(!state.remote.linked);
+    state.remote.state.name = Text::new(name).unwrap();
+}
+
+#[cfg(test)]
+pub(crate) fn test_screen<'a>(
+    state: &'a State,
+    name: &str,
+) -> Option<&'a Device> {
+    let me = state.remote.you?;
+    state.remote.roster.as_ref()?.devices.iter().find(|d| {
+        d.key.account_id == me.account_id
+            && d.presence == Presence::Online
+            && d.state.name.as_str() == name
+    })
 }
 
 #[cfg(test)]

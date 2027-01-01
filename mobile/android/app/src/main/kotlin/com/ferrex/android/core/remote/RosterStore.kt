@@ -4,7 +4,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** One whole roster revision, read from the connection's Rust store in bounded pages. */
-internal data class RosterSnapshot(val bootId: Uuid, val revision: ULong, val devices: List<Device>)
+internal data class RosterSnapshot(val bootId: Uuid, val revision: ULong, val devices: List<Device>) {
+    // Every update is an immutable snapshot. Share a single native projection
+    // between the runtime, Now Playing and its device sheet for this revision.
+    @Volatile private var projection: Pair<DeviceKey, List<PlaybackChoice>>? = null
+    fun playbacks(you: DeviceKey): List<PlaybackChoice> {
+        projection?.takeIf { it.first == you }?.let { return it.second }
+        return playbackSources(you, devices).also { projection = you to it }
+    }
+}
 
 internal class RosterStore {
     private val _roster=MutableStateFlow<RosterSnapshot?>(null)

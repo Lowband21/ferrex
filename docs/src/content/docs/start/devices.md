@@ -1,6 +1,6 @@
 ---
 title: Move playback between screens
-description: Use Devices to bring a second screen into a movie or move playback to another device on your account.
+description: Choose which playback to control, join a group or move playback to another screen on your account.
 sidebar:
   order: 4
   label: Devices
@@ -15,13 +15,23 @@ To finish a movie on the TV without finding your place again, open Ferrex there 
 | Android TV | **Devices** in the sidebar or the player's cast icon |
 | iPhone | Screen icon at the top of the app or in the player |
 
+## Choose a playback
+
+When more than one playback is available, open the selector in **Devices**. On desktop, you can also use the arrow in the Now Playing bar. A group appears once, even when you have several screens in it. Choose the device name or group you want to control. Your own player keeps its place and continues playing or stays paused.
+
+A download or live TV stream that plays only on this computer appears as **This device** in the bar. Selecting it brings the local controls back. If only the remote controls remain, **Hide remote controls** closes the bar and leaves the other screen playing.
+
+For example, suppose a film is playing on the TV while the laptop plays an album. On the laptop, select the TV to pause the film. To watch it on the laptop too, use **Add here** and confirm the switch. To leave the TV playing alone again, **Remove** the laptop from that group.
+
+If two groups are watching the same title, check the screens in each group. A device can belong to one group at a time. Select the old group, **Remove** the device, then select the other group and **Add** it there.
+
 ## Move or add a screen
 
-- **Move** continues at the current scene on another screen and stops the selected screen. If several are playing, use **Select** first and look for **Selected** beside the one you want to stop.
-- **Add** plays the same scene on another screen while the first keeps playing.
+- **Move** continues on the destination and stops the selected screen. Within a group, use **Select** to choose the screen to move. Check for **Selected** beside its name.
+- **Add** brings another screen into the selected playback. The original screen stays in the group. A paused group stays paused.
 - **Remove** stops playback on that screen. It stays registered to your account.
 
-If the destination is busy, Ferrex asks before replacing what is playing. To start watching on an iPhone, choose the action on the phone itself. If a device is missing, open Ferrex on it and check the signed-in account.
+If a destination is already playing on its own, Ferrex asks before replacing it. A request from a different device can also require approval on the screen sharing its queue. To start watching on an iPhone, choose the action on the phone itself. If a device is missing, open Ferrex on it and check the signed-in account.
 
 For a **Private** channel, use the same actions as for an episode. For example, after adding the TV from your phone, you can pause from either screen. Move the phone to your laptop and the TV keeps playing. Remove the original host and a remaining screen takes over. The lineup and saved place stay with the channel.
 

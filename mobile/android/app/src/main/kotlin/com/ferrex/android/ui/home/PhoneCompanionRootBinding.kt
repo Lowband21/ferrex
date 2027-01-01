@@ -13,6 +13,8 @@ import com.ferrex.android.core.di.AndroidConnectedPlaybackRoot
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.remote.*
 import com.ferrex.remote.core.Action
+import com.ferrex.remote.core.GroupAction
+import com.ferrex.remote.core.playbackGroupControl
 import com.ferrex.remote.core.DeviceKey
 import com.ferrex.remote.core.FailedReason
 import com.ferrex.remote.core.From
@@ -77,10 +79,31 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     var queueOffset by remember(runtime, origin) { mutableIntStateOf(0) }
     var dismissedFailure by remember(runtime) { mutableStateOf<Uuid?>(null) }
     LaunchedEffect(root?.host?.launchId) { if(root?.host?.activeRoute!=null) nowPlaying=false }
-    val leader=roster?.followedLeader(followed)
-    val session=leader?.state?.session
+    val me = you
+    val snapshot = roster
+    val party = runtime?.party?.state?.collectAsState()?.value
+    val choices = remember(snapshot, me) {
+        if (snapshot == null || me == null) emptyList() else snapshot.playbacks(me)
+    }
+    if (devicesConnection != null) ObservePlaybackSelection(devicesConnection, me, snapshot, choices)
+    val leader = if (me != null && snapshot != null) {
+        devicesConnection?.resolve(me, snapshot, false, choices, party?.current, following = followed)
+    } else null
+    val group = leader?.routing?.group
+    val clock = group?.transport
+    val session = leader?.state?.session?.takeIf { group == null }
+    val selection = choices.firstOrNull { leader != null && leader.key in it.devices }
+    LaunchedEffect(selection?.id) { queueOpen = false; queueOffset = 0 }
+    val canSelect = party?.routing == null && party?.joining != true && party?.reconnecting != true &&
+        intent?.pendingTransfer != true
+    fun current() = leader != null && originCurrent() && canSelect && devicesConnection?.current(leader) == true
+    val picker: (@Composable (Boolean) -> Unit)? = if (me != null && snapshot != null &&
+        devicesConnection != null && choices.size > 1) { { compact ->
+            PlaybackPicker(devicesConnection, me, snapshot, choices, leader, canSelect,
+                compact = compact, current = originCurrent) { queueOpen = false }
+        } } else null
     var queuePaged by remember(runtime,origin,session?.id,session?.channel?.channelId) { mutableStateOf(false) }
-    val remotePlaying=session!=null && leader.key!=you
+    val remotePlaying = me != null && leader != null && selection != null && me !in selection.devices
     fun stage(item: Item,from: From=From.Start): Boolean {
         if(!originCurrent() || runtime==null) return false
         request=item to from; return true
@@ -108,11 +131,12 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     fun cancelPending() {
         if (pending != null && runtime?.intents?.view?.value?.id == pending.id) runtime.cancel()
     }
-    var position by remember(session?.id, session?.item) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(runtime, session, remotePlaying) {
-        if (runtime == null || session == null || !remotePlaying) return@LaunchedEffect
+    var position by remember(selection?.id, session?.item, group?.occurrence) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(runtime, session, clock, remotePlaying) {
+        if (runtime == null || !remotePlaying) return@LaunchedEffect
+        val timeline = clock?.timeline ?: session?.timeline ?: return@LaunchedEffect
         while (isActive) {
-            position = runtime.positionUs(session)
+            position = runtime.positionUs(timeline)
             delay(250)
         }
     }
@@ -152,30 +176,61 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         val offset=queueOffset.coerceIn(0,lastPage)
         com.ferrex.presentation.ffi.queueWindow(it.facts,offset.toUInt(),it.items.drop(offset).take(256))
     } }
-    val display=session?.takeUnless { it.controlOnly }?.item?.let { root?.remoteMediaDisplay(it) }
-    val playingUi=if(remotePlaying) session?.let { current ->
-        RemotePlayingUi(if (current.controlOnly) "Now playing" else display?.title ?: "Video",
-            if (current.controlOnly) null else listOfNotNull(current.channel?.let { "Channel · ${it.title}" }, display?.subtitle)
-                .joinToString(" · ").takeIf { it.isNotEmpty() }, leader.shownName, deviceIcon(leader.platform),
-            current.rendering,position,current.durationUs?.toLongUs(),leader.state.volumePpm.toFloat()/1_000_000,!current.controlOnly && current.queue.isNotEmpty(),current.controlOnly)
+    val display = session?.takeUnless { it.controlOnly }?.item?.let { root?.remoteMediaDisplay(it) }
+    val groupPlaying = group?.playing == true
+    val groupToggle = if (groupPlaying) GroupAction.Pause else GroupAction.Play
+    val groupDuration = clock?.durationUs?.toLongUs()
+    val playingUi = if (remotePlaying && leader != null) {
+        val device = selection?.name ?: leader.shownName
+        val available = canSelect && leader.presence == Presence.ONLINE
+        if (group != null) RemotePlayingUi(
+            group.title ?: "Playback group", if (group.screens > 1u) "${group.screens} screens" else null,
+            device, deviceIcon(leader.platform), if (groupPlaying) Rendering.PLAYING else Rendering.PAUSED,
+            position, groupDuration, null, false, canControl = available &&
+                playbackGroupControl(leader, groupToggle) != null)
+        else session?.let { current ->
+            RemotePlayingUi(if (current.controlOnly) "Now playing" else display?.title ?: "Video",
+                if (current.controlOnly) null else listOfNotNull(current.channel?.let { "Channel · ${it.title}" }, display?.subtitle)
+                    .joinToString(" · ").takeIf { it.isNotEmpty() }, device, deviceIcon(leader.platform),
+                current.rendering, position, current.durationUs?.toLongUs(), leader.state.volumePpm.toFloat() / 1_000_000,
+                !current.controlOnly && current.queue.isNotEmpty(), current.controlOnly,
+                canControl = available && current.rendering != Rendering.LOADING)
+        }
     } else null
     val ui = RemotePlayerUi(playingUi, transfer = notice,
         targetIcon = destination?.let { deviceIcon(it.platform) } ?: "desktop")
+    fun seek(us: Long) {
+        if (!current() || playingUi?.canControl != true) return
+        if (leader != null && group != null && groupDuration != null) {
+            runtime?.party?.controlGroup(leader, GroupAction.Seek(us.coerceIn(0L, groupDuration).toULong()))
+        } else if (session != null) {
+            runtime?.control(session.id, Action.Seek(session.item.id, us.coerceAtLeast(0L).toULong()))
+        }
+    }
     val actions=RemotePlayerActions(
-        toggle={session?.let { runtime?.control(it.id,if(it.rendering==Rendering.PLAYING) Action.Pause else Action.Play) }},
-        seekTo={us -> session?.let { runtime?.control(it.id,Action.Seek(it.item.id,us.coerceAtLeast(0).toULong())) }},
-        skip={delta -> session?.let { runtime?.seekBy(it,delta) }},
+        toggle = {
+            if (current() && playingUi?.canControl == true) {
+                if (group != null && leader != null) runtime?.party?.controlGroup(leader, groupToggle)
+                else if (session != null) runtime?.control(session.id,
+                    if (session.rendering == Rendering.PLAYING) Action.Pause else Action.Play)
+            }
+        },
+        seekTo = ::seek,
+        skip = { delta ->
+            if (group != null && clock != null) runtime?.positionUs(clock.timeline)?.let { seek(it + delta) }
+            else if (session != null && current()) runtime?.seekBy(session, delta)
+        },
         next = {
-            val owner = runtime?.roster?.roster?.value?.followedLeader(runtime.followed.value)
+            val owner = runtime?.roster?.roster?.value?.followedLeader(session?.id)
             val live = owner?.state?.session
-            if (runtime != null && session != null && originCurrent() && leader?.key == owner?.key &&
+            if (runtime != null && session != null && current() && leader?.key == owner?.key &&
                 live?.id == session.id && live.ownerRev == session.ownerRev && live.item == session.item &&
                 live.channel == session.channel && !live.controlOnly && live.queue.isNotEmpty() &&
                 (live.channel == null || followedQueue?.canNext == true)) {
                 runtime.control(session.id, Action.Next(session.item.id))
             }
         },
-        volume={level -> leader?.let { runtime?.volume(it.key,(level*1_000_000).toUInt()) }},
+        volume={level -> if (current() && group == null) leader?.let { runtime?.volume(it.key,(level*1_000_000).toUInt()) }},
         cancel=::cancelPending)
     if (playingUi == null && pending != null && notice != null && pending.status !is Status.Confirm && !nowPlaying) {
         FerrexFeedback(notice, kind = FeedbackKind.Toast, subject = pending.id, actions = listOf(
@@ -183,7 +238,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
             FerrexStatusAction("Cancel", onClick = ::cancelPending),
         ))
     }
-    val strip: (@Composable ()->Unit)? = if(playingUi!=null) { { PhoneRemoteBar(ui,{nowPlaying=true},actions) } } else null
+    val strip: (@Composable ()->Unit)? = if(playingUi!=null) { { PhoneRemoteBar(ui,{nowPlaying=true},actions,picker) } } else null
     return PhoneCompanionRootBinding(nowPlaying, partyOpen || request != null || intent?.status is Status.Confirm, {
         request = null
         nowPlaying = true
@@ -193,19 +248,11 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
             PlaybackDevices(connected, local = true, originCurrent = current)
         } },
         content = {
-            // A group has one shared clock even when a particular output is
-            // between titles. Show its controls once in the device list.
-            val room = runtime?.party?.state?.collectAsState()?.value?.current
-            val selectedGroup = remember(runtime, you, room?.room) { mutableStateOf<DeviceKey?>(null) }
-            val selected = roster?.devices?.firstOrNull { it.key == selectedGroup.value && it.presence == Presence.ONLINE }
-            val single = playingUi?.takeIf {
-                room == null && leader?.routing?.group == null && selected?.routing?.group == null
-            }
-            PhoneRemoteNowPlayingPanel(ui.copy(playing = single), actions, onCollapse = { nowPlaying = false },
+            PhoneRemoteNowPlayingPanel(ui, actions, sourcePicker = picker, onCollapse = { nowPlaying = false },
                 deviceList = {
                     if (devicesConnection != null) {
-                        PlaybackDevices(devicesConnection, local = false, showHeading = single != null,
-                            originCurrent = originCurrent, selectedGroup = selectedGroup)
+                        PlaybackDevices(devicesConnection, local = false, showHeading = playingUi != null,
+                            originCurrent = originCurrent, embedded = true)
                     } else {
                         Text("Devices are unavailable. Check your connection.")
                     }
@@ -218,7 +265,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                     onDismiss = { queueOpen=false }, onPage = { queuePaged=true;queueOffset=it },
                     onJump = { key ->
                         val index = queueSnapshot?.items?.indexOfFirst { it.key==key } ?: -1
-                        if (index>=0 && session?.channel==null && leader!=null) {
+                        if (index>=0 && session?.channel==null && leader!=null && current()) {
                             val item = (listOfNotNull(session?.item)+session?.queue.orEmpty()).getOrNull(index)
                             if (item!=null && runtime?.play(leader.key,item)==true) queueOpen=false
                         }
@@ -232,7 +279,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 PhoneRemoteDestinationChooser(targets, onChoose = { device ->
                     if (originCurrent() && request == play && runtime?.roster?.roster?.value?.devices?.any {
                             it.key == device.key && it.eligibleFor(play.first.kind)
-                        } == true) runtime.play(device.key, play.first, play.second)
+                        } == true && runtime.play(device.key, play.first, play.second)) devicesConnection?.choosePlayback(null)
                     request = null
                 }, onDismiss = { request = null })
             }

@@ -498,16 +498,38 @@ impl Frame {
                 &layout::Limits::new(Size::ZERO, self.size),
             );
             let mut shell = Shell::new(&mut messages);
-            element.as_widget_mut().update(
+            // Popups receive input before the underlying dialog in Iced.
+            // Otherwise Home and Enter operate the dialog behind a menu.
+            if let Some(mut menu) = element.as_widget_mut().overlay(
                 &mut self.tree,
-                event,
                 Layout::new(&node),
-                cursor,
                 &self.renderer,
-                &mut iced_test::core::clipboard::Null,
-                &mut shell,
                 &Rectangle::with_size(self.size),
-            );
+                iced::Vector::ZERO,
+            ) {
+                let layout =
+                    menu.as_overlay_mut().layout(&self.renderer, self.size);
+                menu.as_overlay_mut().update(
+                    event,
+                    Layout::new(&layout),
+                    cursor,
+                    &self.renderer,
+                    &mut iced_test::core::clipboard::Null,
+                    &mut shell,
+                );
+            }
+            if !shell.is_event_captured() {
+                element.as_widget_mut().update(
+                    &mut self.tree,
+                    event,
+                    Layout::new(&node),
+                    cursor,
+                    &self.renderer,
+                    &mut iced_test::core::clipboard::Null,
+                    &mut shell,
+                    &Rectangle::with_size(self.size),
+                );
+            }
             shell.is_event_captured()
         };
         (captured, messages)
@@ -4564,6 +4586,44 @@ impl Frame {
                 mouse::Cursor::Unavailable,
                 &Rectangle::with_size(self.size),
             );
+            if let Some(mut menu) = element.as_widget_mut().overlay(
+                &mut self.tree,
+                Layout::new(&node),
+                &self.renderer,
+                &Rectangle::with_size(self.size),
+                iced::Vector::ZERO,
+            ) {
+                let layout =
+                    menu.as_overlay_mut().layout(&self.renderer, self.size);
+                menu.as_overlay_mut().update(
+                    &Event::Window(iced::window::Event::RedrawRequested(
+                        iced::time::Instant::now(),
+                    )),
+                    Layout::new(&layout),
+                    mouse::Cursor::Unavailable,
+                    &self.renderer,
+                    &mut iced_test::core::clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                );
+                // The compositor draws popups above the clipped layers of
+                // the surrounding dialog, even when they share a viewport.
+                let theme=crate::domains::ui::theme::MediaServerTheme::theme_for_state(
+                    &self.state,self.state.windows.get(WindowKind::Main));
+                self.renderer.with_layer(
+                    Rectangle::with_size(self.size),
+                    |renderer| {
+                        menu.as_overlay().draw(
+                            renderer,
+                            &theme,
+                            &renderer::Style {
+                                text_color: iced::Color::WHITE,
+                            },
+                            Layout::new(&layout),
+                            mouse::Cursor::Unavailable,
+                        );
+                    },
+                );
+            }
             let rgba = self.renderer.screenshot(
                 &iced_wgpu::graphics::Viewport::with_physical_size(
                     Size::new(self.size.width as u32, self.size.height as u32),
@@ -5807,9 +5867,7 @@ async fn watch_party_pages_work_by_keyboard_on_the_desktop() {
 async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
     use crate::remote::{self, Message as Remote};
     use ferrex_remote_core::{
-        devices::{
-            DEVICES_VERSION, DeviceGroup, DeviceOperation, DeviceRouting,
-        },
+        devices::{DeviceGroup, DeviceOperation, DeviceRouting},
         party::{PartyEvent, PartyHealth, PartyRequest},
         wire::*,
     };
@@ -5825,6 +5883,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
                 .await;
         state.interface_mode = mode;
         state.content_access = None;
+        remote::test_screen_name(&mut state, "Controls test");
         let frames = remote::test_protocol_frames(&state);
         let mut frame = Frame::new(Box::new(state)).await;
         frame.size = Size::new(width, height);
@@ -5848,10 +5907,11 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
             .unwrap();
         let mut host = roster.devices[0].clone();
         host.display_name = Some(Text::new("Living room").unwrap());
+        host.state.name = Text::new("Main test screen").unwrap();
         host.platform = Text::new("android-tv").unwrap();
         host.routing = Some(DeviceRouting {
             order_add: None,
-            version: ferrex_remote_core::party::party_protocol(),
+            version: ferrex_remote_core::party::LISTED_VERSION,
             supported: true,
             group: None,
         });
@@ -5863,6 +5923,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
             let mut d = host.clone();
             d.key.client_device_id = Uuid::new_v4();
             d.state.session = None;
+            d.state.name = Text::new(label).unwrap();
             d.display_name = Some(Text::new(label).unwrap());
             d.platform = Text::new(platform).unwrap();
             d
@@ -5887,7 +5948,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
                 you: local.key,
                 boot_id: roster.boot_id,
                 server_us: 1000,
-                party_version: Some(DEVICES_VERSION),
+                party_version: Some(ferrex_remote_core::party::LISTED_VERSION),
             }),
             wire(ServerFrame::Roster(roster.clone())),
             Remote::OpenController,
@@ -5906,6 +5967,19 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
             }
         };
         capture(&mut frame, "playing");
+        assert_eq!(
+            remote::test_screen(&frame.state, "Main test screen")
+                .unwrap()
+                .key,
+            host.key
+        );
+        assert!(
+            remote::controller::switcher(
+                &frame.state,
+                remote::controller::Picker::Devices
+            )
+            .is_none()
+        );
         if !mode.is_tenfoot() {
             frame.press("remote-up-next").await;
             frame.assert_focused("remote-queue-close");
@@ -5996,6 +6070,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         let task = frame.output(DomainMessage::Remote(wire(
             ServerFrame::Party(PartyEvent::Routed {
                 request: presses[0].0,
+                room: Some(Uuid::new_v4()),
             }),
         )));
         frame.drain(task).await;
@@ -6027,6 +6102,209 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         )));
         frame.drain(task).await;
         frame.layout_tick().await;
+        // This device now reports its own solo playback too. Switching
+        // controls is a read-only operation until a transport is pressed.
+        if !mode.is_tenfoot() {
+            use remote::controller::PlaybackInput;
+            let presented = roster.devices[1].state.session.as_ref().unwrap();
+            let other = presented.id;
+            let delayed = Remote::Playback(PlaybackInput::Command {
+                device: local.key,
+                expected: presented.into(),
+                action: Action::Play,
+            });
+
+            frame.press("remote-switch").await;
+            frame.layout_tick().await;
+            capture(&mut frame, "chooser");
+            frame.tap(Named::Home).await;
+            frame.tap(Named::Enter).await;
+            frame.layout_tick().await;
+            assert_eq!(
+                remote::controller::followed_session(&frame.state)
+                    .unwrap()
+                    .id,
+                other
+            );
+            assert!(next().await.is_empty());
+            // The selected playback survives unrelated roster updates and
+            // remains selectable when the two sessions show the same item.
+            let mut reversed = roster.clone();
+            reversed.rev += 1;
+            reversed.devices.reverse();
+            let task = frame.output(DomainMessage::Remote(wire(
+                ServerFrame::Roster(reversed),
+            )));
+            frame.drain(task).await;
+            frame.layout_tick().await;
+            assert_eq!(
+                remote::controller::followed_session(&frame.state)
+                    .unwrap()
+                    .id,
+                other
+            );
+            // Between an album and an inserted movie the renderer can
+            // report one empty frame. Never operate the other player.
+            let mut between = roster.clone();
+            between.rev += 2;
+            between.devices[1].state.session = None;
+            let task = frame.output(DomainMessage::Remote(wire(
+                ServerFrame::Roster(between),
+            )));
+            frame.drain(task).await;
+            assert!(
+                remote::controller::followed_session(&frame.state).is_none()
+            );
+            let mut next_cut = roster.clone();
+            next_cut.rev += 3;
+            next_cut.devices[1].state.session.as_mut().unwrap().item.id =
+                Uuid::new_v4();
+            let task = frame.output(DomainMessage::Remote(wire(
+                ServerFrame::Roster(next_cut),
+            )));
+            frame.drain(task).await;
+            assert_eq!(
+                remote::controller::followed_session(&frame.state)
+                    .unwrap()
+                    .id,
+                other
+            );
+            let mut stale = roster.clone();
+            stale.devices[1].state.session = None;
+            let task = frame.output(DomainMessage::Remote(wire(
+                ServerFrame::Roster(stale),
+            )));
+            frame.drain(task).await;
+            assert_eq!(
+                remote::controller::followed_session(&frame.state)
+                    .unwrap()
+                    .id,
+                other
+            );
+            frame.press("remote-switch").await;
+            frame.tap(Named::End).await;
+            frame.tap(Named::Enter).await;
+            frame.layout_tick().await;
+            assert_eq!(
+                remote::controller::followed_session(&frame.state)
+                    .unwrap()
+                    .id,
+                source
+            );
+            let task = frame.output(DomainMessage::Remote(delayed));
+            frame.drain(task).await;
+            assert!(
+                next().await.is_empty(),
+                "an old button must not control either session"
+            );
+            // The chosen host can also report a gap. The compact bar
+            // must not silently offer the local renderer's Play button.
+            let mut opening = roster.clone();
+            opening.rev += 4;
+            opening.devices[0].state.session = None;
+            let task = frame.output(DomainMessage::Remote(wire(
+                ServerFrame::Roster(opening),
+            )));
+            frame.drain(task).await;
+            assert!(
+                remote::controller::followed_session(&frame.state).is_none()
+            );
+            assert!(remote::controller::remote_strip(&frame.state).is_some());
+            assert!(
+                remote::controller::selection_deadline(&frame.state).is_some()
+            );
+            assert!(next().await.is_empty());
+            let mut changing_here = roster.clone();
+            changing_here.rev += 5;
+            changing_here.devices[1].state.session = None;
+            let task = frame.output(DomainMessage::Remote(wire(
+                ServerFrame::Roster(changing_here),
+            )));
+            frame.drain(task).await;
+            assert_eq!(
+                remote::controller::followed_session(&frame.state)
+                    .unwrap()
+                    .id,
+                source
+            );
+            assert!(remote::controller::remote_strip(&frame.state).is_some());
+            assert!(
+                remote::controller::switcher(
+                    &frame.state,
+                    remote::controller::Picker::Bar
+                )
+                .is_none()
+            );
+            assert!(
+                remote::controller::selection_deadline(&frame.state).is_none()
+            );
+            assert!(next().await.is_empty());
+            // Close the Devices dialog on an idle desktop. The explicit
+            // remote selection remains accessible until dismissed.
+            frame.press("remote-close").await;
+            frame.layout_tick().await;
+            assert!(!remote::controller::is_open(&frame.state));
+            frame.assert_native_action_visible(&Id::from(
+                "playing-remote-toggle",
+            ));
+            frame
+                .assert_native_action_visible(&Id::from("playing-remote-hide"));
+            capture(&mut frame, "remote-bar");
+            frame.press("playing-remote-hide").await;
+            frame.layout_tick().await;
+            assert!(remote::controller::remote_strip(&frame.state).is_none());
+            assert!(next().await.is_empty());
+            let task =
+                frame.output(DomainMessage::Remote(Remote::OpenController));
+            frame.drain(task).await;
+            roster.rev += 6;
+            let task = frame.output(DomainMessage::Remote(wire(
+                ServerFrame::Roster(roster.clone()),
+            )));
+            frame.drain(task).await;
+            frame.layout_tick().await;
+            frame.press("remote-switch").await;
+            frame.tap(Named::End).await;
+            frame.tap(Named::Enter).await;
+            frame.layout_tick().await;
+            assert_eq!(
+                remote::controller::followed_session(&frame.state)
+                    .unwrap()
+                    .id,
+                source
+            );
+        } else {
+            frame.press("remote-switch").await;
+            frame.layout_tick().await;
+            capture(&mut frame, "chooser");
+            frame
+                .press(format!(
+                    "playback-source-{}",
+                    local.key.client_device_id
+                ))
+                .await;
+            assert_eq!(
+                remote::controller::followed_session(&frame.state)
+                    .unwrap()
+                    .id,
+                roster.devices[1].state.session.as_ref().unwrap().id
+            );
+            frame.press("remote-switch").await;
+            frame.controller(SpatialAction::Back).await;
+            frame.layout_tick().await;
+            assert!(remote::controller::is_open(&frame.state));
+            frame.press("remote-switch").await;
+            frame
+                .press(format!("playback-source-{}", host.key.client_device_id))
+                .await;
+            assert_eq!(
+                remote::controller::followed_session(&frame.state)
+                    .unwrap()
+                    .id,
+                source
+            );
+            assert!(next().await.is_empty());
+        }
         capture(&mut frame, "occupied");
         // The screen has one action more now, and still room for each.
         let now = frame.measurement();
@@ -6081,6 +6359,72 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         )));
         frame.drain(task).await;
         frame.layout_tick().await;
+        if !mode.is_tenfoot() {
+            use ferrex_remote_core::devices::{
+                GroupTransport, PlaybackSourceId,
+            };
+            use remote::controller::{Picker, PlaybackInput};
+            // Two rooms can have the same media, title and even occurrence.
+            // The old room command cannot be redirected to the new one.
+            let mut second = roster.devices[0]
+                .routing
+                .as_ref()
+                .unwrap()
+                .group
+                .clone()
+                .unwrap();
+            let other = Uuid::new_v4();
+            second.room = other;
+            second.member = Uuid::new_v4();
+            second.transport = Some(GroupTransport {
+                revision: 11,
+                timeline: host.state.session.as_ref().unwrap().timeline,
+                duration_us: Some(6_540_000_000),
+            });
+            roster.devices[1].routing.as_mut().unwrap().group = Some(second);
+            roster.rev += 1;
+            let task = frame.output(DomainMessage::Remote(wire(
+                ServerFrame::Roster(roster.clone()),
+            )));
+            frame.drain(task).await;
+            frame.layout_tick().await;
+            frame.press("remote-switch").await;
+            let pick = Remote::Playback(PlaybackInput::Pick {
+                picker: Picker::Devices,
+                id: PlaybackSourceId::Group { room: other },
+                source: local.key,
+            });
+            let task = frame.output(DomainMessage::Remote(pick));
+            frame.drain(task).await;
+            frame.layout_tick().await;
+            assert!(
+                remote::controller::test_device_controls(&frame.state, true)
+                    .active
+            );
+            let elsewhere =
+                remote::controller::test_device_controls(&frame.state, false);
+            assert!(
+                !elsewhere.active
+                    && elsewhere.add.is_none()
+                    && elsewhere.remove.is_none()
+            );
+            assert!(next().await.is_empty());
+            frame.press("remote-toggle").await;
+            assert!(
+                matches!(&next().await[..],[(_,Intent::Party{request:PartyRequest::GroupControl{room:target,screen,revision:11,..}})] if *target==other && *screen==local.key)
+            );
+            roster.devices[1].routing.as_mut().unwrap().group = None;
+            roster.rev += 1;
+            let task = frame.output(DomainMessage::Remote(wire(
+                ServerFrame::Roster(roster.clone()),
+            )));
+            frame.drain(task).await;
+            frame.layout_tick().await;
+            assert!(
+                remote::controller::switcher(&frame.state, Picker::Devices)
+                    .is_none()
+            );
+        }
         capture(&mut frame, "together");
         let remove =
             Id::from(format!("remote-remove:{}", host.key.client_device_id));
@@ -6143,6 +6487,20 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
             matches!(&grouped[..],[(_,Intent::Party{request:PartyRequest::Route{route}})]
             if route.action==DeviceOperation::Move && route.from==phone.key && route.to==local.key)
         );
+        // Another device can report an update after the hub acknowledges
+        // Move, before the destination is present in the chosen group.
+        roster.rev += 1;
+        let mut interim = roster.clone();
+        let mut unrelated = roster.devices[2]
+            .routing
+            .as_ref()
+            .unwrap()
+            .group
+            .clone()
+            .unwrap();
+        unrelated.room = Uuid::new_v4();
+        unrelated.member = Uuid::new_v4();
+        interim.devices[1].routing.as_mut().unwrap().group = Some(unrelated);
         let mut member = roster.devices[2]
             .routing
             .as_mut()
@@ -6156,12 +6514,28 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         for received in [
             ServerFrame::Party(PartyEvent::Routed {
                 request: grouped[0].0,
+                room: roster.devices[1]
+                    .routing
+                    .as_ref()
+                    .unwrap()
+                    .group
+                    .as_ref()
+                    .map(|g| g.room),
             }),
-            ServerFrame::Roster(roster.clone()),
+            ServerFrame::Roster(interim),
         ] {
             let task = frame.output(DomainMessage::Remote(wire(received)));
             frame.drain(task).await;
         }
+        assert!(
+            !remote::controller::test_device_controls(&frame.state, true)
+                .active,
+            "an unrelated room temporarily on the destination cannot capture the controls"
+        );
+        let task = frame.output(DomainMessage::Remote(wire(
+            ServerFrame::Roster(roster.clone()),
+        )));
+        frame.drain(task).await;
         frame.layout_tick().await;
         let from =
             format!("from {}", local.display_name.as_ref().unwrap().as_str());
@@ -6208,6 +6582,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         for received in [
             ServerFrame::Party(PartyEvent::Routed {
                 request: removal[0].0,
+                room: None,
             }),
             ServerFrame::Roster(roster),
         ] {

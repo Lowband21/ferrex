@@ -73,7 +73,7 @@ internal class WatchParty(
     val state = mutable.asStateFlow()
     // Only the open controller follows a completed action. Never restore an
     // old selection upon sign-in or when a picker opens for another title.
-    private val routed = MutableSharedFlow<DeviceKey>(extraBufferCapacity = 1)
+    private val routed = MutableSharedFlow<Pair<DeviceKey, Uuid?>>(extraBufferCapacity = 1)
     val routedDevice = routed.asSharedFlow()
     private val visible = MutableStateFlow(false)
     val panel = visible.asStateFlow()
@@ -417,6 +417,10 @@ internal class WatchParty(
         if (visible.value && !active && !mutable.value.joining && mutable.value.available) discover()
     }
 
+    fun controlGroup(device: Device, action: GroupAction) {
+        playbackGroupControl(device, action)?.let { request(it) }
+    }
+
     fun route(route: DeviceRoute) = request(PartyRequest.Route(route))
 
     fun receive(event: PartyEvent) {
@@ -578,7 +582,9 @@ internal class WatchParty(
         }
         if (previous.current?.programme?.occurrence != next.current?.programme?.occurrence || next.reconnecting) cancelTrackChange()
         mutable.value = next
-        step.selectedDevice?.let { routed.tryEmit(it) }
+        step.selectedDevice?.let { screen ->
+            routed.tryEmit(screen to step.selectedRoom)
+        }
         if (previous.choosing && !next.choosing && next.problem == null) offered.value = null
         step.outgoing.forEach { send(it) }
         val room = next.current
@@ -970,4 +976,3 @@ internal class WatchParty(
         }
     }
 }
-

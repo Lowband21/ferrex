@@ -26,6 +26,33 @@ public final class WatchPartyLink {
         var context: RemoteContext
         var wait: IntentWaitHandle
     }
+    private struct Control {
+        let key: IntentKey
+        let context: RemoteContext
+        let wait: IntentWaitHandle
+    }
+    private var controls: [String: Control] = [:]
+
+    /// Controls apply to a single session and are never redelivered on a
+    /// different connection. Record final receipts alongside Move receipts.
+    public func control(_ session: SessionId, action: FerrexRemoteCoreFfi.Action) {
+        guard moving == nil, let client, let you, controls.count < 32 else { return }
+        let key = IntentKey(controller: you, id: UUID().uuidString.lowercased())
+        let wait = IntentWaitHandle(context: client.context, key: key, intent: .control(session: session, action: action), submittedUs: now())
+        guard let frame = wait.frame(context: client.context) else { return }
+        controls[key.id] = Control(key: key, context: client.context, wait: wait)
+        send(frame)
+    }
+
+    private func consumeControl(_ id: String, status: Status?) {
+        guard let command = controls[id] else { return }
+        let result = command.wait.consume(context: command.context, key: command.key, device: state, nowUs: now(), status: status)
+        guard result.outcome != nil else { return }
+        controls[id] = nil
+        state = result.state
+        if boot != nil { send(.state(state)) }
+    }
+
     private var moving: Move?
     private var socket: (any WatchPartySocket)?
     private var client: RemoteClient?
@@ -116,7 +143,10 @@ public final class WatchPartyLink {
         if let moving, time >= (moving.wait.deadlineUs(context: moving.context) ?? time) {
             consume(nil)
         }
-        if !needed && moving == nil {
+        for (id, command) in controls where time >= (command.wait.deadlineUs(context: command.context) ?? time) {
+            consumeControl(id, status: nil)
+        }
+        if !needed && moving == nil && controls.isEmpty {
             // Allow an ordered Leave or Cancel to drain before releasing the link.
             if idleSince == nil { idleSince = time }
             if let idleSince, time >= idleSince + 2_000_000 { close() }
@@ -259,6 +289,7 @@ public final class WatchPartyLink {
             roster?(you, devices)
         case let .intentStatus(id, status):
             if moving?.key.id == id { consume(status) }
+            else { consumeControl(id, status: status) }
         case .command: break
         }
     }
@@ -286,6 +317,7 @@ public final class WatchPartyLink {
         client = nil
         clock = nil
         boot = nil
+        for id in Array(controls.keys) { consumeControl(id, status: .failed(reason: .deviceOffline)) }
         rtt = nil
         you = nil
         if established {

@@ -45,6 +45,7 @@ import com.ferrex.remote.core.Device
 import com.ferrex.remote.core.DeviceOperation
 import com.ferrex.remote.core.DeviceKey
 import com.ferrex.remote.core.DeviceRouting
+import com.ferrex.remote.core.DeviceSource
 import com.ferrex.remote.core.DeviceGroup
 import com.ferrex.remote.core.Caps
 import com.ferrex.remote.core.Kind
@@ -272,7 +273,7 @@ class WatchPartyInputTest {
             assertEquals(phone, request.route.from)
             assertEquals(here, request.route.to)
             assertEquals(request.route, party.state.value.routing)
-            party.receive(PartyEvent.Routed(sent.single().id))
+            party.receive(PartyEvent.Routed(sent.single().id, null))
             frame()
             assertNull(party.state.value.routing)
 
@@ -315,7 +316,7 @@ class WatchPartyInputTest {
             val leave = sent.last().request() as PartyRequest.Route
             assertEquals(DeviceOperation.REMOVE, leave.route.action)
             assertEquals(guest, leave.route.to)
-            party.receive(PartyEvent.Routed(sent.last().id))
+            party.receive(PartyEvent.Routed(sent.last().id, null))
             frame()
             click("remote-offline")
             assertTrue(has("remote-info:" + offline.clientDeviceId))
@@ -327,7 +328,7 @@ class WatchPartyInputTest {
 
     @Test
     @Config(qualifiers = "w960dp-h540dp-land-mdpi")
-    fun aJoinedScreenCanMoveAnotherMemberButCannotChooseAnUnrelatedRoom() {
+    fun aJoinedScreenCanControlAnotherRoomWithoutJoiningOrReplacingMembers() {
         fun id() = UUID.randomUUID().toString()
         val here = DeviceKey(id(), id())
         val guest = DeviceKey(here.accountId, id())
@@ -369,14 +370,40 @@ class WatchPartyInputTest {
             assertEquals(DeviceOperation.MOVE, action.action)
             assertEquals(guest, action.from)
             assertEquals(target, action.to)
-            party.receive(PartyEvent.Routed(sent.last().id))
-            roster.value = RosterSnapshot(boot, 2u, listOf(rows[0], screen(guest, "Bedroom", null),
+            party.receive(PartyEvent.Routed(sent.last().id, room))
+            // The destination reports a different room before its move arrives.
+            roster.value = RosterSnapshot(boot, 2u, listOf(rows[0], rows[1],
+                screen(target, "Studio", group.copy(room = id(), member = id())), rows[3]))
+            frame()
+            assertTrue(has("remote-follow:" + here.clientDeviceId))
+            assertEquals(room, party.state.value.current?.room)
+            roster.value = RosterSnapshot(boot, 3u, listOf(rows[0], screen(guest, "Bedroom", null),
                 screen(target, "Studio", member.copy(member = id())), rows[3]))
             frame()
             assertTrue(has("remote-follow:" + here.clientDeviceId))
             assertFalse(has("remote-follow:" + target.clientDeviceId))
             assertFalse(has("remote-follow:" + other.clientDeviceId))
             assertEquals(room, party.state.value.current?.room)
+            val before = sent.size
+            assertTrue(has("remote-switch"))
+            click("remote-switch")
+            click("playback-source:" + other.clientDeviceId)
+            assertEquals(before, sent.size)
+            assertEquals(room, party.state.value.current?.room)
+            assertFalse(has("remote-add:" + here.clientDeviceId))
+            assertFalse(has("remote-remove:" + here.clientDeviceId))
+            assertFalse(has("remote-device:" + target.clientDeviceId))
+            click("remote-add:" + guest.clientDeviceId)
+            val otherAdd = (sent.last().request() as PartyRequest.Route).route
+            assertEquals(DeviceOperation.ADD, otherAdd.action)
+            assertEquals(other, otherAdd.from)
+            assertEquals(guest, otherAdd.to)
+            assertEquals(rows[3].routing?.group?.room, (otherAdd.source as DeviceSource.Group).room)
+            assertEquals(room, party.state.value.current?.room)
+            party.receive(PartyEvent.Routed(sent.last().id, null))
+            roster.value = RosterSnapshot(boot, 4u, rows.take(3))
+            frame()
+            assertFalse(has("remote-switch"))
         }
     }
 

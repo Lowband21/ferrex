@@ -222,6 +222,16 @@ type View<'a> = Element<'a, DomainMessage>;
 /// input priority. Allocate height for it instead of covering the last row.
 pub(crate) fn compose<'a>(state: &'a State, base: View<'a>) -> View<'a> {
     if !active(state) {
+        // The controller can be pointed at another screen while this one
+        // is idle. A foreign roster entry by itself never opens the bar.
+        if state.domains.player.state.idle()
+            && !catalog::minimized(state)
+            && let Some(remote) = crate::remote::controller::remote_strip(state)
+        {
+            return column![container(base).height(Length::Fill), remote]
+                .height(Length::Fill)
+                .into();
+        }
         return catalog::bar(state, base);
     }
     let p = &state.domains.player.state;
@@ -234,7 +244,12 @@ pub(crate) fn compose<'a>(state: &'a State, base: View<'a>) -> View<'a> {
             .into();
     }
     let k = state.domains.ui.state.size_provider.kit();
-    let width = state.window_size.width / k.scale();
+    let selector = crate::remote::controller::switcher(
+        state,
+        crate::remote::controller::Picker::Bar,
+    );
+    let width = state.window_size.width / k.scale()
+        - if selector.is_some() { 44. } else { 0. };
     let broadcast = broadcast::active(state);
     let transport = party::transport(state);
     let title = p
@@ -261,6 +276,9 @@ pub(crate) fn compose<'a>(state: &'a State, base: View<'a>) -> View<'a> {
         action(&k, name).quiet().only_icon(icon).on_press(what)
     };
     let mut line = row![media].spacing(k.px(5.)).align_y(Alignment::Center);
+    if let Some(selector) = selector {
+        line = line.push(selector);
+    }
     let (play, icon) = if p.is_playing() {
         ("Pause", Icon::Pause)
     } else {
@@ -459,6 +477,8 @@ pub(crate) fn compose<'a>(state: &'a State, base: View<'a>) -> View<'a> {
     } else {
         base
     };
+    let strip = crate::remote::controller::remote_strip(state)
+        .unwrap_or_else(|| strip.into());
     column![container(stage).height(Length::Fill), strip]
         .height(Length::Fill)
         .into()

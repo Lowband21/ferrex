@@ -625,7 +625,8 @@ fn page<'a>(
     .page(k, size, show)
 }
 
-// Saved songs never acquire remote output controls from the video strip.
+// A local copy never becomes a remote output. Only the compact
+// selector can switch to controlling another, already-running session.
 pub(crate) fn strip(
     state: &State,
     restore: DomainMessage,
@@ -635,7 +636,13 @@ pub(crate) fn strip(
     let r = current(state)?;
     let k = &state.domains.ui.state.size_provider.kit();
     let p = &state.domains.player.state;
-    let width = state.window_size.width / k.scale();
+    use crate::remote::controller::{self, Picker};
+    if let Some(remote) = controller::remote_strip(state) {
+        return Some(remote);
+    }
+    let selector = controller::switcher(state, Picker::Bar);
+    let width = state.window_size.width / k.scale()
+        - if selector.is_some() { 44. } else { 0. };
     let copy = &r.input.item;
     let send = |command| event(d.stamp, Event::Listen(r.page.id, command));
     let artist = copy
@@ -659,7 +666,7 @@ pub(crate) fn strip(
     if width >= 420. {
         track = track.lead(artwork_for(r, k.px(46.)));
     }
-    let mut line = row![track, steps(state, k, order, send)]
+    let mut line = row![track, selector, steps(state, k, order, send)]
         .align_y(Alignment::Center)
         .spacing(k.px(6.));
     if width >= 760. {

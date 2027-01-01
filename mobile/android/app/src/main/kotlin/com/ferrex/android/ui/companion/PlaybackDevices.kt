@@ -58,6 +58,20 @@ internal class DeviceConnection(
     val confirm: () -> Unit,
     val cancel: () -> Unit,
 ) {
+    var pin by mutableStateOf<PlaybackPin?>(null)
+        private set
+    var selectionVersion = 0L
+        private set
+
+    fun choosePlayback(value: PlaybackPin?) {
+        selectionVersion++
+        pin = value
+    }
+
+    fun expire(observed: PlaybackPin) {
+        if (pin == observed) pin = null
+    }
+
     constructor(root: AndroidConnectedPlaybackRoot) : this(
         root.remote.party, root.remote.roster.roster, root.remote.you, root.remote.state,
         root.remote.followed, root.remote.intents.view, { root.host.activeRoute?.logicalMediaId },
@@ -72,16 +86,11 @@ internal data class DeviceOutput(val device: Device, val actions: DeviceControls
 
 internal fun RosterSnapshot.sourceDevice(
     you: DeviceKey, room: PartySnapshot?, local: Boolean,
-    session: Session?, mediaId: String?, followed: SessionId?, selected: DeviceKey? = null,
+    session: Session?, mediaId: String?, followed: SessionId?,
 ): Device? {
     val here = devices.firstOrNull { it.key == you }
     if (room != null) {
-        // A party member can move another of their own screens in this room.
-        // Do not offer rooms outside the one bound to the local transport.
-        return devices.firstOrNull {
-            it.key == selected && it.key.accountId == you.accountId &&
-                it.presence == Presence.ONLINE && it.group()?.room == room.room
-        } ?: here?.takeIf { it.group()?.room == room.room }
+        return here?.takeIf { it.group()?.room == room.room }
     }
     if (local) {
         // Local controls may be on a different title from the mini-player.
@@ -95,10 +104,7 @@ internal fun RosterSnapshot.sourceDevice(
                 current.role == PlaybackRole.LEADER && current.rendering != Rendering.LOADING
         }
     }
-    return devices.firstOrNull { it.key == selected && it.presence == Presence.ONLINE && it.routing?.group != null }
-        ?: followedLeader(followed)?.takeIf { it.presence == Presence.ONLINE }
-        ?: devices.firstOrNull { it.presence == Presence.ONLINE && it.routing?.group?.host == true }
-        ?: devices.firstOrNull { it.presence == Presence.ONLINE && it.routing?.group != null }
+    return followedLeader(followed)?.takeIf { it.key.accountId == you.accountId && it.presence != Presence.OFFLINE }
 }
 
 internal fun RosterSnapshot.outputs(you: DeviceKey, source: Device?): List<DeviceOutput> =
@@ -145,7 +151,7 @@ private fun Device.description(you: DeviceKey, active: Boolean, title: (Item) ->
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DeviceButton(label: String, glyph: String, modifier: Modifier = Modifier, target: String? = null,
+internal fun DeviceButton(label: String, glyph: String, modifier: Modifier = Modifier, target: String? = null,
     tv: Boolean = false, primary: Boolean = false, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val reveal = remember { BringIntoViewRequester() }
@@ -206,7 +212,7 @@ private fun Replacement(
 internal fun PlaybackDevices(
     runtime: DeviceConnection, local: Boolean, tv: Boolean = false, showHeading: Boolean = !tv,
     originCurrent: () -> Boolean = { true },
-    selectedGroup: MutableState<DeviceKey?> = remember(runtime, local) { mutableStateOf(null) },
+    embedded: Boolean = false,
 ) {
     val roster by runtime.roster.collectAsState()
     val identity by runtime.you.collectAsState()
@@ -216,15 +222,15 @@ internal fun PlaybackDevices(
     val party by runtime.party.state.collectAsState()
     val notice by runtime.party.notice.collectAsState()
     val you = identity
-    var chosen by selectedGroup
-    LaunchedEffect(runtime, you, selectedGroup) {
-        runtime.party.routedDevice.collect { key ->
-            if (key.accountId == you?.accountId) chosen = key
-        }
+    val snapshot = roster
+    val choices = remember(snapshot, you) {
+        if (snapshot == null || you == null) emptyList() else snapshot.playbacks(you)
     }
-    val selected = you?.let {
-        roster?.sourceDevice(it, party.current, local, state?.session, runtime.activeMedia(), followed, chosen)
-    }
+    if (!embedded) ObservePlaybackSelection(runtime, you, snapshot, choices)
+    // Reading the collected values here also observes changes that can
+    // arrive before the next roster (e.g. the local renderer starting).
+    val selected = if (you == null || snapshot == null) null else
+        runtime.resolve(you, snapshot, local, choices, party.current, state?.session, followed)
     val rows = remember(you, roster, selected) {
         if (you == null) emptyList() else roster?.outputs(you, selected).orEmpty()
     }
@@ -247,8 +253,7 @@ internal fun PlaybackDevices(
         val me = you ?: return null
         if (!valid()) return null
         val latest = runtime.roster.value ?: return null
-        val source = latest.sourceDevice(me, runtime.party.state.value.current, local,
-            runtime.state.value?.session, runtime.activeMedia(), runtime.followed.value, chosen)
+        val source = runtime.resolve(me, latest, local)
         if (source?.key != selected?.key || source?.state?.session?.identity() != selected?.state?.session?.identity()) return null
         val target = latest.devices.firstOrNull { it.key == key && key.accountId == me.accountId } ?: return null
         return DeviceOutput(target, playbackDeviceControls(me, source, listOf(target), false).single(), 0)
@@ -268,8 +273,8 @@ internal fun PlaybackDevices(
 
     replacement?.let { value ->
         val target = device(value.to)
-        val occupied = target?.state?.session?.takeIf { !it.controlOnly && it.identity() == value.replacing && target.presence == Presence.ONLINE }
-        Replacement(target?.shownName ?: "this device", occupied?.let { title(it.item) ?: "another video" },
+        val occupied = target?.state?.session?.takeIf { it.identity() == value.replacing && target.presence == Presence.ONLINE }
+        Replacement(target?.shownName ?: "this device", occupied?.let { if (it.controlOnly) "current playback" else title(it.item) ?: "another video" },
             if (value.action == DeviceOperation.ADD) "Replace and add" else "Replace and move", tv,
             onCancel = { replacement = null }) {
             replacement = null
@@ -297,8 +302,8 @@ internal fun PlaybackDevices(
     // In the phone player the transport already names the current screen.
     // Keep the first destination and both actions in the opening viewport.
     val compact = !tv && androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 440
-    val single = party.current == null && selected?.group() == null
-    val separatePlayer = !tv && showHeading && single
+    val single = selected?.group() == null
+    val separatePlayer = !tv && showHeading && (single || embedded)
     Column(Modifier.fillMaxWidth().testTag("remote-devices"), verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
         if (showHeading) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -306,7 +311,13 @@ internal fun PlaybackDevices(
                 Text("Devices", Modifier.semantics { heading() }, fontSize = 19.sp, color = T.Text, fontWeight = FontWeight.SemiBold)
             }
         }
-        if (tv || !local && (party.current != null || selected?.group() != null)) {
+        if (you != null && snapshot != null && (!embedded || !showHeading)) {
+            PlaybackPicker(runtime, you, snapshot, choices, selected, !busy && replacement == null,
+                tv = tv, current = ::valid) { problem = null }
+        }
+        if (tv || !embedded && (selected?.group() != null && !local || local && selected != null &&
+                selected.key != you && (party.current == null || selected.group()?.room != party.current?.room)) ||
+                embedded && !showHeading && selected != null) {
             PlaybackSummary(runtime, selected, party, busy, tv)
         }
         val message = when {
@@ -331,11 +342,14 @@ internal fun PlaybackDevices(
             party.reconnecting || you == null || roster == null || selected == null && local || explained -> null
             selected?.state?.session?.channel != null && rows.any { it.actions.transfer != null } ->
                 "Move keeps your place in the channel."
-            selected?.state?.session?.controlOnly == true -> "This title can play only on its current device."
+            rows.any { it.device.key == you && !it.actions.active && it.device.group() != null } ->
+                "Remove this device from its current group before adding it here."
+            selected?.state?.session?.controlOnly == true && rows.none { it.actions.add != null } ->
+                "Only compatible online screens can join this playback."
             selected != null && selected.group() != null && rows.any { it.actions.moveGroup != null } ->
                 "Move switches playback from ${selected.shownName}. Other screens keep playing."
             selected != null && rows.any { it.actions.add != null && (it.actions.moveGroup != null || it.actions.transfer != null) } ->
-                "Add to watch together. Move to switch screens."
+                "Add to play together. Move to switch screens."
             rows.size == 1 -> "Open Ferrex on another device with the same account."
             else -> null
         }
@@ -357,7 +371,7 @@ internal fun PlaybackDevices(
         }
         if (you != null) {
             val visible = rows.filterNot {
-                (separatePlayer || tv && single) && it.actions.active && it.device.key == selected?.key
+                (separatePlayer || tv) && single && it.actions.active && it.device.key == selected?.key
             }
             visible.groupBy { it.section }.forEach { (section, outputs) ->
                 if (section == 3) {
@@ -367,7 +381,7 @@ internal fun PlaybackDevices(
                         }, tv = tv) { expanded = !expanded }
                 } else if (!separatePlayer || section != 1) {
                     val sectionTitle = when (section) {
-                        0 -> if (selected?.group() != null) "Watching together" else "Current playback"
+                        0 -> if (selected?.group() != null) "Playing together" else "Current playback"
                         1 -> if (selected == null) "Your devices" else "Available devices"
                         else -> "Other devices"
                     }
@@ -380,9 +394,7 @@ internal fun PlaybackDevices(
                     val actions = output.actions
                     val session = device.state.session
                     val show = selected?.key != key && device.presence == Presence.ONLINE &&
-                        if (party.current != null) {
-                            device.group() != null && device.group()?.room == party.current?.room
-                        } else !local && (device.group() != null || session?.role == PlaybackRole.LEADER)
+                        actions.active && device.group() != null
                     val id = key.clientDeviceId
                     androidx.compose.runtime.key(key) {
                         val reveal = !tv && section == 3 && output == outputs.first()
@@ -394,18 +406,18 @@ internal fun PlaybackDevices(
                                 DeviceButton(label, name, Modifier.testTag("remote-$tag:$id"), device.shownName, tv, onClick = onClick)
                             }
                             if (!busy) {
-                                if (show) action(if (device.group() != null) "Select" else "Controls", "controls", "follow") {
+                                if (show) action("Select", "controls", "follow") {
                                     val target = live(key)?.device
+                                    val choice = choices.firstOrNull { key in it.devices }
                                     if (target != null && target.presence == Presence.ONLINE &&
                                         target.state.session?.identity() == session?.identity() &&
-                                        target.group()?.member == device.group()?.member) {
+                                        target.group()?.member == device.group()?.member && choice != null &&
+                                        snapshot != null && runtime.pick(you, snapshot.bootId, choice, key)) {
                                         problem = null
-                                        chosen = key.takeIf { device.group() != null }
-                                        if (device.group() == null) session?.let { runtime.follow(it.id) }
                                     } else problem = changed
                                 }
                                 actions.remove?.let { value -> action("Remove", "remove") { route(value) } }
-                                actions.add?.let { value -> action("Add", "add") { route(value) } }
+                                actions.add?.let { value -> action(if (you == key) "Add here" else "Add", "add") { route(value) } }
                                 actions.moveGroup?.let { value -> action("Move", "move", "device") { route(value) } }
                                 actions.transfer?.let { transfer ->
                                     action("Move", "move", "device") {
@@ -502,7 +514,7 @@ private fun DeviceCard(
                     val help = when {
                         !online -> "Open Ferrex on this device and sign in to the same account."
                         device.group() != null -> "Watch party has more controls for screens and guests."
-                        device.state.session?.controlOnly == true -> "This title can only play on its current device."
+                        device.state.session?.controlOnly == true -> "Only compatible online screens can join this playback."
                         device.state.session?.channel != null -> "Move switches screens and keeps your channel."
                         active -> "Add another screen to watch together, or move playback to it."
                         !device.state.acceptsRemoteStart -> "Start playback from this device to use it as an output."
@@ -520,7 +532,7 @@ private fun DeviceCard(
 private fun PlaybackSummary(runtime: DeviceConnection, device: Device?, party: PartyView, busy: Boolean, tv: Boolean) {
     val session = device?.state?.session
     val group = device?.group()
-    val room = party.current
+    val room = party.current?.takeIf { it.room == group?.room }
     val title = when {
         room != null -> room.media?.title ?: "Choose a title"
         group != null -> group.title ?: "Between titles"
@@ -545,6 +557,7 @@ private fun PlaybackSummary(runtime: DeviceConnection, device: Device?, party: P
     }
     val canControl = !busy && device.presence == Presence.ONLINE && when {
         room != null -> room.media != null && ((room.shared && !room.waiting) || room.code != null)
+        group != null -> playbackGroupControl(device, if (playing) GroupAction.Pause else GroupAction.Play) != null
         else -> session != null && session.rendering != Rendering.LOADING
     }
     val identity: @Composable (Modifier) -> Unit = { modifier ->
@@ -566,8 +579,11 @@ private fun PlaybackSummary(runtime: DeviceConnection, device: Device?, party: P
                     Modifier.testTag("devices-toggle"), tv = tv, primary = true) {
                     if (room != null) {
                         val now = runtime.party.state.value.current
-                        if (now?.room == room.room && now.revision == room.revision) runtime.party.toggle()
-                    } else if (session != null) {
+                        if (runtime.current(device) && now?.room == room.room &&
+                            now.revision == room.revision) runtime.party.toggle()
+                    } else if (group != null && runtime.current(device)) {
+                        runtime.party.controlGroup(device, if (playing) GroupAction.Pause else GroupAction.Play)
+                    } else if (group == null && session != null && runtime.current(device)) {
                         val current = runtime.roster.value?.followedLeader(session.id)
                         if (current?.key == device.key && current.state.session?.identity() == session.identity())
                             runtime.control(session.id, if (playing) Action.Pause else Action.Play)
@@ -575,7 +591,10 @@ private fun PlaybackSummary(runtime: DeviceConnection, device: Device?, party: P
                 }
             }
             if (room?.media != null && party.browsing && !busy)
-                DeviceButton("Watch here", "devices", tv = tv, onClick = runtime.party::watch)
+                DeviceButton("Watch here", "devices", tv = tv) {
+                    if (runtime.current(device) && runtime.party.state.value.current?.room == room.room)
+                        runtime.party.watch()
+                }
         }
     }
     val shape = RoundedCornerShape(15.dp)

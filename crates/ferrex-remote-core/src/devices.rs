@@ -4,6 +4,9 @@ use crate::{party::*, wire::*};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod choices;
+pub use choices::*;
+
 /// Negotiated independently of the room format. V2 guests can still use codes.
 pub const DEVICES_VERSION: u16 = 3;
 

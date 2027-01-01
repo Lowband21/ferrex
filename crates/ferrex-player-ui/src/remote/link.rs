@@ -59,7 +59,12 @@ fn clock(state: &State) -> Clock {
         return Clock::Idle;
     }
     match remote.last_ping {
-        Some(last) => Clock::Ping(last + super::IDLE_PING_INTERVAL),
+        Some(last) => {
+            let ping = last + super::IDLE_PING_INTERVAL;
+            let at = super::controller::selection_deadline(state)
+                .map_or(ping, |until| until.min(ping));
+            Clock::Ping(at)
+        }
         None => Clock::Running,
     }
 }
@@ -146,7 +151,41 @@ mod tests {
         ));
         assert_eq!(clock(&state), Clock::Ping(deadline));
 
+        // A stale flag without a source must not force a 100 Hz tick.
         state.remote.controller.queue_open = true;
+        assert_eq!(clock(&state), Clock::Ping(deadline));
+        let frames: Vec<ServerFrame> =
+            serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/remote/server-v1.json"
+            )))
+            .unwrap();
+        let roster = frames
+            .into_iter()
+            .find_map(|message| match message {
+                ServerFrame::Roster(r) => Some(r),
+                _ => None,
+            })
+            .unwrap();
+        let key = roster
+            .devices
+            .iter()
+            .find(|d| d.state.session.is_some())
+            .unwrap()
+            .key;
+        state.remote.you = Some(DeviceKey {
+            client_device_id: Uuid::new_v4(),
+            ..key
+        });
+        state.remote.boot = roster.boot_id;
+        let _ = crate::remote::update(
+            &mut state,
+            Message::Wire {
+                received: Instant::now(),
+                frame: ServerFrame::Roster(roster),
+            },
+        );
+        assert!(crate::remote::controller::queue_is_open(&state));
         assert_eq!(clock(&state), Clock::Running);
         state.remote.controller.queue_open = false;
         assert_eq!(clock(&state), Clock::Ping(deadline));

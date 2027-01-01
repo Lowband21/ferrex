@@ -326,7 +326,10 @@ impl HubCore {
                 self.broadcast_party(room, now);
                 self.party_send(
                     link,
-                    PartyEvent::Routed { request: intent.id },
+                    PartyEvent::Routed {
+                        request: intent.id,
+                        room: Some(room),
+                    },
                     now,
                 );
                 return;
@@ -384,7 +387,10 @@ impl HubCore {
             self.leave_screen(route.to, None, Some(true), now);
             self.party_send(
                 link,
-                PartyEvent::Routed { request: intent.id },
+                PartyEvent::Routed {
+                    request: intent.id,
+                    room: None,
+                },
                 now,
             );
             return;
@@ -717,6 +723,7 @@ impl HubCore {
             p.caller,
             PartyEvent::Routed {
                 request: p.intent.id,
+                room: Some(id),
             },
             now,
         );

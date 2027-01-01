@@ -105,6 +105,10 @@ pub struct PartyStep {
     /// The continuing screen, only on acknowledgement of this controller's
     /// exact request. Following the destination never starts a local player.
     pub selected_device: Option<DeviceKey>,
+    /// Only the acknowledged room may receive follow-up controls, even
+    /// if an unrelated group appears on the destination in the meantime.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub selected_room: Option<Uuid>,
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub local_channel: Option<Uuid>,
     /// Only set on the correlated local decision of a presence-aware server.
@@ -819,10 +823,20 @@ impl PartyClient {
             {
                 self.view.channel_viewers = viewers;
             }
-            PartyEvent::Routed { request }
+            PartyEvent::Routed { request, room }
                 if self.route.is_some_and(|(id, _)| id == request) =>
             {
                 self.route = None;
+                let expected =
+                    self.view.routing.as_ref().and_then(|r| match r.source {
+                        DeviceSource::Group { room, .. } => Some(room),
+                        _ => None,
+                    });
+                if room.is_some() && expected.is_some() && room != expected {
+                    self.view.routing = None;
+                    self.view.problem = Some(PartyProblem::Changed);
+                    return;
+                }
                 out.selected_device =
                     self.view.routing.take().and_then(|route| {
                         match route.action {
@@ -831,6 +845,9 @@ impl PartyClient {
                             DeviceOperation::Remove => None,
                         }
                     });
+                if out.selected_device.is_some() {
+                    out.selected_room = expected.or(room);
+                }
                 self.view.problem = None;
             }
             PartyEvent::ReleaseDevice { room, member, stop }

@@ -67,6 +67,32 @@ class PhonePlaybackDevicesTest {
         assertTrue(actions.all { it.actions.transfer == null && it.actions.add == null })
     }
 
+    @Test fun playbackSelectionFollowsTheSessionAcrossAMoveAndExpiresWhenAPlayerIsReused() {
+        val sources = roster.playbacks(phone)
+        assertEquals(2, sources.size)
+        assertEquals(phone, sources.first().source)
+        val choice = sources.single { it.source == tv }
+        val pin = PlaybackPin(roster.bootId, phone, choice.id, tv)
+        assertEquals(tv, roster.pinned(phone, pin)?.key)
+        val desk = DeviceKey(phone.accountId, id())
+        val transferred = roster.copy(revision = 2u, devices = listOf(
+            output(desk, other.copy(ownerRev = 3u)), output(tv, other), output(phone, source)))
+        assertEquals(desk, transferred.pinned(phone, pin)?.key)
+        val replaced = roster.copy(devices = listOf(output(tv, other.copy(id = id())), output(phone, source)))
+        assertNull(replaced.pinned(phone, pin))
+        val reopening = roster.copy(devices = listOf(output(tv, null), output(phone, source)))
+        assertTrue(reopening.reopening(phone, pin))
+        assertFalse(reopening.copy(bootId = id()).reopening(phone, pin))
+        assertFalse(replaced.reopening(phone, pin))
+        assertFalse(transferred.reopening(phone, pin))
+        val resumed = roster.copy(devices = listOf(output(tv, other.copy(item = Item(id(), Kind.AUDIO))), output(phone, source)))
+        assertEquals(tv, resumed.pinned(phone, pin)?.key)
+        assertFalse(resumed.reopening(phone, pin))
+        assertNull(roster.copy(bootId = id()).pinned(phone, pin))
+        assertNull(roster.pinned(tv, pin))
+        assertTrue(roster.copy(devices = listOf(output(DeviceKey(id(), id()), other))).playbacks(phone).isEmpty())
+    }
+
     @Test fun eligibilityIsRecheckedAgainstTheLatestDeviceFacts() {
         val target = output(tv, null)
         for (unavailable in listOf(target.copy(presence = Presence.RECONNECTING), target.copy(presence = Presence.OFFLINE),

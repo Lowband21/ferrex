@@ -167,10 +167,10 @@ impl World {
         )));
         assert!(events(&joined, 3).is_empty());
         let ready = self.ready(2, PartyHealth::Ready);
-        assert!(
-            events(&ready, 3)
-                .contains(&PartyEvent::Routed { request: uuid(20) })
-        );
+        assert!(events(&ready, 3).contains(&PartyEvent::Routed {
+            request: uuid(20),
+            room: Some(uuid(888))
+        }));
         ready
     }
 }
@@ -766,10 +766,15 @@ fn a_controller_follows_only_its_own_completed_screen_move() {
         id
     };
     let done = |request| PartyInput::Received {
-        event: PartyEvent::Routed { request },
+        event: PartyEvent::Routed {
+            request,
+            room: Some(uuid(888)),
+        },
     };
     let first = start(&mut client, add, 1);
-    assert_eq!(client.step(done(first), 2).selected_device, Some(add.from));
+    let added = client.step(done(first), 2);
+    assert_eq!(added.selected_device, Some(add.from));
+    assert_eq!(added.selected_room, Some(uuid(888)));
     let failed = start(&mut client, moving, 3);
     let refusal = client.step(
         PartyInput::Received {
@@ -787,6 +792,27 @@ fn a_controller_follows_only_its_own_completed_screen_move() {
     assert_eq!(late.view.routing, Some(moving));
     assert_eq!(client.step(done(retry), 7).selected_device, Some(moving.to));
     assert_eq!(client.step(done(retry), 8).selected_device, None);
+    let mut known = add;
+    known.source = DeviceSource::Group {
+        room: uuid(802),
+        member: uuid(71),
+        occurrence: Some(uuid(91)),
+    };
+    let other = start(&mut client, known, 9);
+    let wrong = client.step(done(other), 10);
+    assert!(wrong.selected_device.is_none() && wrong.selected_room.is_none());
+    assert_eq!(wrong.view.problem, Some(PartyProblem::Changed));
+    let compatible = start(&mut client, known, 11);
+    let old = client.step(
+        PartyInput::Received {
+            event: PartyEvent::Routed {
+                request: compatible,
+                room: None,
+            },
+        },
+        12,
+    );
+    assert_eq!(old.selected_room, Some(uuid(802)));
 }
 
 fn paused_order(w: &mut World, receiver: DeviceState) -> Vec<Effect> {
@@ -886,9 +912,10 @@ fn mixed_order_move_requires_admission_and_ready_output_and_survives_failure() {
             .iter()
             .any(|e| matches!(e, PartyEvent::ReleaseDevice { stop: true, .. }))
     );
-    assert!(
-        events(&moved, 3).contains(&PartyEvent::Routed { request: uuid(53) })
-    );
+    assert!(events(&moved, 3).contains(&PartyEvent::Routed {
+        request: uuid(53),
+        room: Some(uuid(888))
+    }));
     assert_eq!(
         w.hub
             .party_memberships()
@@ -1176,9 +1203,10 @@ fn opaque_add_needs_the_source_desktop_and_a_current_ticket() {
     w.ready(1, PartyHealth::Ready);
     w.answer(2, &opening, false);
     let done = w.ready(2, PartyHealth::Ready);
-    assert!(
-        events(&done, 2).contains(&PartyEvent::Routed { request: uuid(116) })
-    );
+    assert!(events(&done, 2).contains(&PartyEvent::Routed {
+        request: uuid(116),
+        room: Some(uuid(888))
+    }));
     assert!(w.hub.order_admission(key(1)).unwrap().0);
     assert_eq!(w.hub.party_memberships().count(), 2);
 }

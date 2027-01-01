@@ -21,7 +21,10 @@ use ferrex_player_kit::{
     Icon, Ink, Kit, Type, action, dialog, dialog::Dialog, instrument::meter,
     label, prose, space, tone, word,
 };
-use ferrex_remote_core::{devices::DeviceControls, party::PartyHealth};
+use ferrex_remote_core::{
+    devices::{DeviceControls, GroupAction},
+    party::PartyHealth,
+};
 use iced::{
     Alignment, Border, Color, Length,
     widget::{self, button, column, container, row, scrollable, text},
@@ -297,8 +300,11 @@ fn playback<'a>(
     device: &Device,
 ) -> Option<View<'a>> {
     let session = device.state.session.as_ref();
-    let room = party::view(state).current.as_ref();
     let group = device.group();
+    let room = party::view(state)
+        .current
+        .as_ref()
+        .filter(|r| group.is_some_and(|g| g.room == r.room));
     let title = if let Some(room) = room {
         room.media.as_ref().map_or_else(
             || "Choose a title".into(),
@@ -382,7 +388,8 @@ fn playback<'a>(
     let mut available = false;
     let timeline = room
         .map(|r| r.timeline)
-        .or_else(|| session.map(|s| s.timeline));
+        .or_else(|| group?.transport.as_ref().map(|t| t.timeline))
+        .or_else(|| session.filter(|_| group.is_none()).map(|s| s.timeline));
     let position = timeline
         .map(|t| {
             server_now(state).map_or(t.position_us, |at| t.position_at(at))
@@ -390,7 +397,12 @@ fn playback<'a>(
         .unwrap_or_default();
     let duration = room
         .and_then(|r| r.media.as_ref()?.duration_us)
-        .or_else(|| session.and_then(|s| s.duration_us));
+        .or_else(|| group?.transport.as_ref()?.duration_us)
+        .or_else(|| {
+            session
+                .filter(|_| group.is_none())
+                .and_then(|s| s.duration_us)
+        });
     if showing && let Some(end) = duration.filter(|end| *end > 0) {
         let share = (position as f32 / end as f32).min(1.);
         let far: View<'a> = match &ui.kit {
@@ -441,18 +453,68 @@ fn playback<'a>(
             ));
             available = true;
         }
+    } else if let Some(g) = group {
+        // An off-device group has its own transport. Never use the local
+        // party or send an ordinary session command to one of its members.
+        if !busy(state) && showing && device.presence == Presence::Online {
+            let toggle = if playing {
+                GroupAction::Pause
+            } else {
+                GroupAction::Play
+            };
+            if let Some(event) = targeting::group_action(device, toggle) {
+                if let Some(command) = duration.and_then(|_| {
+                    targeting::group_action(
+                        device,
+                        GroupAction::Seek {
+                            us: position.saturating_sub(10_000_000),
+                        },
+                    )
+                }) {
+                    actions = actions.push(ui.action(
+                        Icon::Rewind,
+                        "10 s",
+                        command,
+                        "remote-back",
+                        ControlRole::Quiet,
+                    ));
+                }
+                actions = actions.push(ui.action(
+                    glyph,
+                    turn,
+                    event,
+                    "remote-toggle",
+                    ControlRole::Primary,
+                ));
+                if let Some(command) = duration.and_then(|end| {
+                    targeting::group_action(
+                        device,
+                        GroupAction::Seek {
+                            us: position.saturating_add(30_000_000).min(end),
+                        },
+                    )
+                }) {
+                    actions = actions.push(ui.action(
+                        Icon::FastForward,
+                        "30 s",
+                        command,
+                        "remote-forward",
+                        ControlRole::Quiet,
+                    ));
+                }
+                available = true;
+            } else if g.transport.is_none() {
+                identity = identity
+                    .push(ui.label("Controls unavailable for this group."));
+            }
+        }
     } else if let Some(s) = session.filter(|s| {
         s.rendering.steady()
             && device.presence == Presence::Online
             && showing
             && !busy(state)
     }) {
-        let command = |action| {
-            Message::SubmitIntent(Intent::Control {
-                session: s.id,
-                action,
-            })
-        };
+        let command = |action| targeting::direct(device, s, action);
         let seek = |us| {
             command(Action::Seek {
                 item: s.item.id,
@@ -524,7 +586,7 @@ fn playback<'a>(
     Some(ui.zone(hero, together.is_none()))
 }
 
-fn device_type(device: &Device) -> (Icon, &'static str) {
+pub(super) fn device_type(device: &Device) -> (Icon, &'static str) {
     match device.platform.as_str() {
         "android-phone" => (Icon::Smartphone, "Android phone"),
         "ios" => (Icon::Smartphone, "iPhone or iPad"),
@@ -576,7 +638,7 @@ fn status(state: &State, device: &Device, active: bool) -> String {
                 if active {
                     format!("{}{}", if g.host { "Host · " } else { "" }, health)
                 } else {
-                    format!("Watching together · {health}")
+                    format!("Playing together · {health}")
                 }
             } else if let Some(s) = &device.state.session {
                 let label = match s.rendering {
@@ -674,27 +736,20 @@ fn device_row<'a>(
             )
         });
     } else if staged.is_none() && !busy(state) {
-        if selectable_group(state, device)
-            && source.is_none_or(|d| d.key != device.key)
-        {
-            buttons.push(ui.action(
-                Icon::MonitorPlay,
-                "Select",
-                Message::SelectScreen(key),
-                format!("remote-select:{id}"),
-                ControlRole::Quiet,
-            ));
-        } else if let Some(session) = device.state.session.as_ref()
-            && !active
+        if let Some(playback) = targeting::source_id(state, device.key)
             && !muted
-            && !party::active(state)
-            && session.role == Role::Leader
+            && source.is_none_or(|d| d.key != key)
+            && (active && device.group().is_some() || source.is_none())
         {
+            let label = if active { "Select" } else { "Controls" };
             buttons.push(ui.action(
                 Icon::MonitorPlay,
-                "Controls",
-                Message::FollowSession(session.id),
-                format!("remote-follow:{id}"),
+                label,
+                Message::Playback(PlaybackInput::SelectSeat {
+                    id: playback,
+                    screen: key,
+                }),
+                format!("remote-select:{id}"),
                 ControlRole::Quiet,
             ));
         }
@@ -710,7 +765,11 @@ fn device_row<'a>(
         if let Some(route) = controls.add {
             buttons.push(ui.action(
                 Icon::Plus,
-                "Add",
+                if Some(key) == state.remote.you {
+                    "Add here"
+                } else {
+                    "Add"
+                },
                 Message::Route(route),
                 format!("remote-add:{id}"),
                 ControlRole::Quiet,
@@ -782,13 +841,15 @@ fn device_row<'a>(
     if expanded {
         let help = if device.presence != Presence::Online {
             "Open Ferrex on this device and sign in to the same account."
+        } else if !active && device.group().is_some() && source.is_some() {
+            "Select its current group and remove this device before adding it here."
         } else if device
             .state
             .session
             .as_ref()
             .is_some_and(|s| s.control_only)
         {
-            "This title can play only on its current device."
+            "Only compatible online screens can join this playback."
         } else if device
             .state
             .session
@@ -851,8 +912,7 @@ fn list<'a>(state: &'a State, ui: &Layout<'_>, mut body: Body<'a>) -> Body<'a> {
                 d.key == device.key
                     && d.group().is_none()
                     && d.state.session.is_some()
-            }) && !party::active(state)
-                && device.presence != Presence::Offline
+            }) && device.presence != Presence::Offline
             {
                 continue;
             }
@@ -942,8 +1002,8 @@ fn list<'a>(state: &'a State, ui: &Layout<'_>, mut body: Body<'a>) -> Body<'a> {
             } else {
                 let heading = match group {
                     0 => {
-                        if device.group().is_some() || party::active(state) {
-                            "Watching together"
+                        if device.group().is_some() {
+                            "Playing together"
                         } else {
                             "Current playback"
                         }
@@ -956,20 +1016,23 @@ fn list<'a>(state: &'a State, ui: &Layout<'_>, mut body: Body<'a>) -> Body<'a> {
                     && !busy(state)
                     && source.is_some_and(|d| d.group().is_none())
                     && can_move;
-                let remark = moves.then(|| {
-                    if choices {
-                        "Add to watch together. Move to switch screens."
-                    } else if source.is_some_and(|d| {
-                        d.state
-                            .session
-                            .as_ref()
-                            .is_some_and(|s| s.channel.is_some())
-                    }) {
-                        "Move keeps your place in the channel."
-                    } else {
-                        "Move to switch screens."
-                    }
-                });
+                // Let narrow panes keep the whole heading. The actions
+                // in each row carry their own Add and Move labels.
+                let remark =
+                    (moves && (ui.kit.is_none() || !ui.stack)).then(|| {
+                        if choices {
+                            "Add to play together. Move to switch screens."
+                        } else if source.is_some_and(|d| {
+                            d.state
+                                .session
+                                .as_ref()
+                                .is_some_and(|s| s.channel.is_some())
+                        }) {
+                            "Move keeps your place in the channel."
+                        } else {
+                            "Move to switch screens."
+                        }
+                    });
                 body = body.push(ui.section(heading, remark));
             }
             previous = Some(group);
@@ -1104,7 +1167,9 @@ fn replacing(
         return (words.into(), None, cancel);
     };
     let name = device_name(target);
-    let question = if let Some(title) = known_title(state, &session.item) {
+    let question = if session.control_only && c.confirm_route.is_some() {
+        format!("Save the current queue and replace playback on {name}?")
+    } else if let Some(title) = known_title(state, &session.item) {
         format!("This will stop “{title}” on {name}.")
     } else {
         format!("This will stop what’s playing on {name}.")
@@ -1220,6 +1285,73 @@ fn rows<'a>(state: &'a State, ui: &Layout<'_>) -> Body<'a> {
         body = body.spacing(ui.gap).padding(2.);
     }
     let source = selected_device(state);
+    if staged.is_none() {
+        if let Some(selector) = switcher(state, Picker::Devices) {
+            body = body.push(selector);
+        } else if ui.kit.is_none()
+            && !busy(state)
+            && targeting::choices(state).len() > 1
+            && let Some(current) =
+                source.and_then(|d| targeting::source_id(state, d.key))
+            && let Some(active) =
+                targeting::choices(state).iter().find(|c| c.id == current)
+        {
+            // Keep this list in the existing measured controller scope.
+            // Back collapses it before the Devices dialog can close.
+            let open =
+                state.remote.controller.target.open == Some(Picker::Devices);
+            let toggle = if open {
+                PlaybackInput::Close
+            } else {
+                PlaybackInput::Open(Picker::Devices)
+            };
+            body = body.push(ui.action(
+                if open {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                },
+                active.name.clone(),
+                Message::Playback(toggle),
+                "remote-switch",
+                ControlRole::Secondary,
+            ));
+            if open {
+                for option in targeting::choices(state) {
+                    let Some(device) = targeting::seat(state, option.source)
+                    else {
+                        continue;
+                    };
+                    let glyph = if current == option.id {
+                        Icon::Check
+                    } else {
+                        device_type(device).0
+                    };
+                    let pick = PlaybackInput::Pick {
+                        picker: Picker::Devices,
+                        id: option.id,
+                        source: option.source,
+                    };
+                    let label = format!(
+                        "{} · {}",
+                        option.name,
+                        targeting::details(state, device)
+                    );
+                    body = body.push(ui.action(
+                        glyph,
+                        label,
+                        Message::Playback(pick),
+                        format!(
+                            "playback-source-{}",
+                            device.key.client_device_id
+                        ),
+                        ControlRole::Quiet,
+                    ));
+                }
+                return body;
+            }
+        }
+    }
     if let Some((item, _)) = staged {
         let name = title(state, item);
         body = body.push(match &ui.kit {
@@ -1247,8 +1379,8 @@ fn rows<'a>(state: &'a State, ui: &Layout<'_>) -> Body<'a> {
             None => ui.hint(Icon::Play, words),
         });
     }
-    // Operation feedback belongs to the open picker. Keep its height
-    // fixed so an acknowledgement cannot move a device under the pointer.
+    // Show feedback inside the current picker. The compact dialog needs
+    // the first available screen to be in reach even with the selector.
     let feedback = operation(state, ui).or_else(|| {
         let source = source.filter(|d| {
             staged.is_none() && d.group().is_some_and(|g| g.screens > 1)
@@ -1261,10 +1393,18 @@ fn rows<'a>(state: &'a State, ui: &Layout<'_>) -> Body<'a> {
             ),
         ))
     });
-    let words: View<'_> =
-        feedback.unwrap_or_else(|| widget::Space::new().into());
-    body =
-        body.push(scrollable(words).height(ui.body * 3.6).width(Length::Fill));
+    if ui.kit.is_some() {
+        if let Some(words) = feedback {
+            body = body.push(words);
+        }
+    } else {
+        // The couch layout keeps the same D-pad targets while a route
+        // is pending and after its acknowledgement.
+        let words: View<'_> =
+            feedback.unwrap_or_else(|| widget::Space::new().into());
+        body = body
+            .push(scrollable(words).height(ui.body * 3.6).width(Length::Fill));
+    }
     list(state, ui, body)
 }
 

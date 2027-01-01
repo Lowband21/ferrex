@@ -261,11 +261,13 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         // Otherwise the visible bar shows what the account plays elsewhere, including
         // a session another controller moved off this phone.
         if(!visible || adapter.state.session!=null) return
-        val newest=roster.roster.value?.devices.orEmpty()
-            .filter { it.key!=you && it.presence!=Presence.OFFLINE }
-            .mapNotNull { device -> device.state.session?.takeIf { it.role==Role.LEADER } }
-            .maxByOrNull { it.ownerRev }?.id ?: return
-        adopted=newest; intents.followed=newest
+        val snapshot = roster.roster.value ?: return
+        val preferred = snapshot.playbacks(you).firstOrNull() ?: return
+        val device = snapshot.devices.firstOrNull { it.key == preferred.source } ?: return
+        if (you in preferred.devices || device.routing?.group != null) return
+        val session = device.state.session?.id ?: return
+        adopted = session
+        intents.followed = session
     }
     private inline fun recoverLoop(operation: String, block: () -> Unit): Boolean = try {
         block(); true
@@ -292,7 +294,8 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         submit(Intent.Play(to,item,from,Mode.NOW,false))
     fun move(session: SessionId,to: DeviceKey): Boolean = submit(Intent.Move(session,to,false))
     /** The followed session's position now, through this boot's clock (two crossings, UI rate). */
-    fun positionUs(session: Session): Long? = clock?.estimate(nowUs())?.let { remoteTimelinePosition(session.timeline,it.serverUs).toLongUs() }
+    fun positionUs(session: Session): Long? = positionUs(session.timeline)
+    fun positionUs(timeline: PlaybackTimeline): Long? = clock?.estimate(nowUs())?.let { remoteTimelinePosition(timeline,it.serverUs).toLongUs() }
     fun seekBy(session: Session,deltaUs: Long) {
         val position=positionUs(session) ?: return
         control(session.id,Action.Seek(session.item.id,(position+deltaUs).toULongUs()))

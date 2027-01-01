@@ -8,6 +8,11 @@ use ferrex_remote_core::devices::{
 use iced::Element;
 
 mod devices;
+mod targeting;
+use ferrex_remote_core::devices::PlaybackSourceId;
+use targeting::selected_device;
+pub use targeting::{Picker, PlaybackInput};
+pub(crate) use targeting::{remote_strip, switcher};
 
 #[derive(Debug, Default)]
 pub(super) struct Controller {
@@ -19,6 +24,8 @@ pub(super) struct Controller {
     pub offline: bool,
     inspect: Option<DeviceKey>,
     selected_screen: Option<DeviceKey>,
+    target: targeting::Target,
+    sources: Vec<ferrex_remote_core::devices::PlaybackChoice>,
     confirm_route: Option<DeviceRoute>,
     replacement: Option<(Uuid, DeviceSession)>,
     pub queue_open: bool,
@@ -67,26 +74,12 @@ fn failure(reason: &FailedReason) -> String {
     }
 }
 fn current(state: &State) -> Option<(&Device, &Session)> {
-    let devices = &state.remote.roster.as_ref()?.devices;
-    let followed = state
-        .remote
-        .controller
-        .followed
-        .or_else(|| state.remote.state.session.as_ref().map(|s| s.id));
-    devices
-        .iter()
-        .filter_map(|d| {
-            d.state
-                .session
-                .as_ref()
-                .filter(|s| {
-                    d.presence != Presence::Offline
-                        && s.role == Role::Leader
-                        && followed.is_none_or(|id| id == s.id)
-                })
-                .map(|s| (d, s))
-        })
-        .max_by_key(|(_, s)| s.owner_rev)
+    let device = selected_device(state)?;
+    if device.group().is_some() {
+        return None;
+    }
+    let session = device.state.session.as_ref()?;
+    (session.role == Role::Leader).then_some((device, session))
 }
 pub fn followed_session(state: &State) -> Option<&Session> {
     current(state).map(|(_, session)| session)
@@ -145,57 +138,14 @@ pub(crate) fn card_ids(
         )
 }
 
-fn selectable_group(state: &State, device: &Device) -> bool {
-    // When this player is a member, keep playback controls in its room.
-    // Moving a different one of our screens must not release this player.
-    device.presence == Presence::Online
-        && device.group().is_some_and(|g| {
-            party::view(state)
-                .current
-                .as_ref()
-                .is_none_or(|room| room.room == g.room)
-        })
+pub(super) fn routed(state: &mut State, device: DeviceKey, room: Option<Uuid>) {
+    targeting::routed(state, device, room);
 }
-
-pub(super) fn routed(state: &mut State, device: DeviceKey) {
-    if state
-        .remote
-        .you
-        .is_some_and(|me| me.account_id == device.account_id)
-    {
-        state.remote.controller.selected_screen = Some(device);
-    }
+pub(super) fn refresh_sources(state: &mut State) {
+    targeting::refresh(state);
 }
-
-fn selected_device(state: &State) -> Option<&Device> {
-    let devices = &state.remote.roster.as_ref()?.devices;
-    if let Some(key) = state.remote.controller.selected_screen
-        && let Some(screen) = devices
-            .iter()
-            .find(|d| d.key == key && selectable_group(state, d))
-    {
-        return Some(screen);
-    }
-    if let Some(room) = &party::view(state).current {
-        return devices.iter().find(|d| {
-            Some(d.key) == state.remote.you
-                && d.group().is_some_and(|g| g.room == room.room)
-        });
-    }
-    if state.remote.controller.followed.is_none()
-        && let Some(local) = state.remote.state.session.as_ref()
-    {
-        let (device, reported) = current(state)?;
-        return (Some(device.key) == state.remote.you
-            && DeviceSession::from(local) == DeviceSession::from(reported))
-        .then_some(device);
-    }
-    current(state).map(|(d, _)| d).or_else(|| {
-        devices
-            .iter()
-            .filter(|d| d.group().is_some() && d.presence == Presence::Online)
-            .max_by_key(|d| d.group().is_some_and(|g| g.host))
-    })
+pub(super) fn clear_sources(state: &mut State) {
+    targeting::clear(state);
 }
 
 fn busy(state: &State) -> bool {
@@ -265,7 +215,7 @@ pub(crate) fn back_message(state: &State) -> Message {
 
 pub fn queue_is_open(state: &State) -> bool {
     state.remote.controller.queue_open
-        && !current(state).is_some_and(|(_, s)| s.control_only)
+        && current(state).is_some_and(|(_, s)| !s.control_only)
 }
 /// Header entries retain their native or couch focus when the modal closes.
 pub fn open_from_header(state: &mut State) -> Task<DomainMessage> {
@@ -288,25 +238,26 @@ fn msg(message: Message) -> DomainMessage {
 fn submit(state: &mut State, intent: Intent) {
     let id = Uuid::new_v4();
     state.remote.controller.replacement = None;
-    if matches!(intent, Intent::Move { .. } | Intent::Play { .. }) {
-        state.remote.controller.selected_screen = None;
-    }
     let now = Instant::now();
     let us = state.remote.us(now);
     if state.remote.controller.waits.len() >= 64 {
         return;
     }
-    if let Intent::Move { session, .. } = &intent {
-        state.remote.controller.followed = Some(*session)
-    }
-    if matches!(
-        intent,
-        Intent::Play {
-            mode: Mode::Now,
-            ..
+    match &intent {
+        Intent::Move { session, to, .. } => {
+            // During handoff the old leader remains authoritative until the
+            // roster announces the new one. Keep controlling this session
+            // even if this screen belongs to another room.
+            targeting::choose(
+                state,
+                PlaybackSourceId::Session { session: *session },
+                *to,
+            );
         }
-    ) {
-        state.remote.controller.followed = None;
+        Intent::Play {
+            mode: Mode::Now, ..
+        } => targeting::clear(state),
+        _ => {}
     }
     state
         .remote
@@ -342,16 +293,18 @@ pub(super) fn status(state: &mut State, id: Uuid, status: Status) {
             .is_some_and(|(current, _, _)| *current == id)
         {
             if outcome == IntentOutcome::Done
-                && matches!(
-                    intent,
-                    Intent::Play {
-                        mode: Mode::Now,
-                        ..
-                    }
-                )
+                && let Intent::Play {
+                    mode: Mode::Now,
+                    to,
+                    ..
+                } = &intent
             {
-                state.remote.controller.followed =
-                    Some(play_session(IntentKey { controller, id }));
+                let session = play_session(IntentKey { controller, id });
+                targeting::choose(
+                    state,
+                    PlaybackSourceId::Session { session },
+                    *to,
+                );
             }
             state.remote.controller.operation =
                 Some((id, intent, outcome.into()));
@@ -424,11 +377,15 @@ pub(super) fn refresh_lineup(
     state.remote.controller.last_lineup_read = Some((target, now));
     channel_playback::refresh_queue(state, target, opening)
 }
+pub(crate) fn selection_deadline(state: &State) -> Option<Instant> {
+    targeting::deadline(state)
+}
 pub(super) fn needs_tick(state: &State) -> bool {
     queue_is_open(state) || !state.remote.controller.waits.is_empty()
 }
 
 pub(super) fn tick(state: &mut State) {
+    targeting::expire(state);
     let now = Instant::now();
     let us = state.remote.us(now);
     let ids = state
@@ -486,11 +443,14 @@ pub(super) fn update(
     message: Message,
 ) -> Task<DomainMessage> {
     match message {
+        Message::Playback(input) => return targeting::apply(state, input),
         Message::OpenController => {
+            targeting::hide(state);
             party::open_controller(state);
             state.remote.controller.inspect = None;
             state.remote.controller.confirm_route = None;
             if state.domains.player.state.current_media_id.is_some()
+                && !targeting::pinned(state)
                 && !busy(state)
             {
                 state.remote.controller.selected_screen = None;
@@ -502,6 +462,9 @@ pub(super) fn update(
             state.remote.controller.header_return = None;
         }
         Message::CloseController => {
+            if state.remote.controller.target.open.is_some() {
+                return targeting::apply(state, PlaybackInput::Close);
+            }
             if state.remote.controller.confirm_route.take().is_some() {
                 return Task::none();
             }
@@ -582,6 +545,7 @@ pub(super) fn update(
             }
         }
         Message::PlayOn { item, from } => {
+            targeting::hide(state);
             party::hide(state);
             state.remote.controller.confirm_route = None;
             state.remote.controller.inspect = None;
@@ -664,26 +628,14 @@ pub(super) fn update(
                     Some("Playback changed. Choose a device again.".into());
             }
         }
-        Message::SelectScreen(key) if !busy(state) => {
-            if let Some(screen) = state.remote.roster.as_ref().and_then(|r| {
-                r.devices
-                    .iter()
-                    .find(|d| d.key == key && selectable_group(state, d))
-            }) {
-                let followed = screen.state.session.as_ref().map(|s| s.id);
-                state.remote.controller.selected_screen = Some(key);
-                if !party::active(state) {
-                    state.remote.controller.followed = followed;
-                }
-                state.remote.controller.notice = None;
+        Message::FollowSession(session) if !busy(state) => {
+            let id = PlaybackSourceId::Session { session };
+            if let Some(choice) =
+                targeting::choices(state).iter().find(|c| c.id == id)
+            {
+                targeting::choose(state, id, choice.source);
             }
         }
-        Message::FollowSession(session) => {
-            state.remote.controller.selected_screen = None;
-            state.remote.controller.notice = None;
-            state.remote.controller.followed = Some(session)
-        }
-        Message::SubmitIntent(intent) if !busy(state) => submit(state, intent),
         Message::CancelIntent => {
             if let Some((id, _, _)) = state.remote.controller.operation {
                 status(
@@ -1009,4 +961,20 @@ pub(crate) fn test_device_controls(
         return Default::default();
     };
     device_controls(you, selected_device(state), target, false)
+}
+
+/// Simulate a controller that sees only one remotely addressable session
+/// while the real local decoder keeps playing. Restore from the receipt.
+#[cfg(test)]
+pub(crate) fn test_only_listing(state: &mut State, remote: Option<DeviceKey>) {
+    if let Some(key) = remote {
+        state
+            .remote
+            .controller
+            .sources
+            .retain(|s| s.devices.contains(&key));
+        assert_eq!(state.remote.controller.sources.len(), 1);
+    } else {
+        targeting::refresh(state);
+    }
 }
