@@ -222,6 +222,8 @@ modules:
         'patch.1=8cca5410eb886a7f3c8051e2bfb9038dde631faf'
         'patch.2=7d7474dcf45e5878125ba311931caa742b2f4f5c'
         'patch.3=independent-vulkan-instance-device-versions'
+        'patch.4=audio-tap-for-visualizations'
+        'patch.5=wake-at-the-play-end'
         'client-api=2.6' 'gpl=false' 'libmpv=true' 'vulkan=enabled' 'wayland=enabled'
         'dmabuf-wayland=enabled' 'x11=disabled'
         > /app/share/licenses/io.github.lowband21.FerrexPlayer/mpv/BUILD_PROFILE
@@ -238,6 +240,10 @@ modules:
         path: ../spikes/mpv-vulkan-render/0002-libmpv-add-vulkan-gpu-next-render-backend.patch
       - type: patch
         path: ../spikes/mpv-vulkan-render/0003-libmpv-allow-newer-vulkan-instance.patch
+      - type: patch
+        path: ../spikes/mpv-vulkan-render/0004-player-copy-queued-audio-for-visualizations.patch
+      - type: patch
+        path: ../spikes/mpv-vulkan-render/0005-player-wake-the-core-at-the-play-end.patch
 
   - name: ferrex-player
     buildsystem: simple
@@ -261,6 +267,8 @@ modules:
         '291adf265aabdd85e75d6289b015126646bbcc20390078079b9400cecb676104  spikes/mpv-vulkan-render/0001-vo_gpu_next-extract-shared-renderer.patch'
         '2aaf40fdcf2b5768f2ee8d15ca7174b1fc73d95eae8c6634e73dd6795111b2b7  spikes/mpv-vulkan-render/0002-libmpv-add-vulkan-gpu-next-render-backend.patch'
         'addad97550a1d2cd58b2c2620e5a0b205a2f0a9fbfa6bbb4bdbd400a94c2f73b  spikes/mpv-vulkan-render/0003-libmpv-allow-newer-vulkan-instance.patch'
+        '9b06d46291870467f3eacca62bc4eb116e3efaadf9ea5be42c2ee7594c61aa4d  spikes/mpv-vulkan-render/0004-player-copy-queued-audio-for-visualizations.patch'
+        'cf1cac31961c505dee08c5fc12b0e4110033453fc23154b09a167fcbfd8fc8f8  spikes/mpv-vulkan-render/0005-player-wake-the-core-at-the-play-end.patch'
         | sha256sum --check --strict
       - cargo fetch --locked --target x86_64-unknown-linux-gnu
       - python3 scripts/dev/player-cargo.py build --release --offline -p ferrex-player

@@ -31,12 +31,19 @@ let
       sha256 = "addad97550a1d2cd58b2c2620e5a0b205a2f0a9fbfa6bbb4bdbd400a94c2f73b";
     }
   ]
-  # Only the Linux player reads it. Others keep the libmpv that they have.
-  ++ lib.optional stdenv.hostPlatform.isLinux {
-    name = "audio-tap-for-visualizations";
-    path = ../../../spikes/mpv-vulkan-render/0004-player-copy-queued-audio-for-visualizations.patch;
-    sha256 = "9b06d46291870467f3eacca62bc4eb116e3efaadf9ea5be42c2ee7594c61aa4d";
-  };
+  # Only the Linux player needs these. Others keep the libmpv that they have.
+  ++ lib.optionals stdenv.hostPlatform.isLinux [
+    {
+      name = "audio-tap-for-visualizations";
+      path = ../../../spikes/mpv-vulkan-render/0004-player-copy-queued-audio-for-visualizations.patch;
+      sha256 = "9b06d46291870467f3eacca62bc4eb116e3efaadf9ea5be42c2ee7594c61aa4d";
+    }
+    {
+      name = "wake-at-the-play-end";
+      path = ../../../spikes/mpv-vulkan-render/0005-player-wake-the-core-at-the-play-end.patch;
+      sha256 = "cf1cac31961c505dee08c5fc12b0e4110033453fc23154b09a167fcbfd8fc8f8";
+    }
+  ];
 
   publicPatchSeries = map (patch: builtins.removeAttrs patch [ "path" ]) patchSeries;
 
@@ -148,6 +155,8 @@ mpvUpstreamBase.overrideAttrs (old: {
     grep -Fxq 'mpv.patch.3.sha256=${(builtins.elemAt patchSeries 2).sha256}' "$provenance"
     grep -Fxq 'mpv.patch.4.name=${(builtins.elemAt patchSeries 3).name}' "$provenance"
     grep -Fxq 'mpv.patch.4.sha256=${(builtins.elemAt patchSeries 3).sha256}' "$provenance"
+    grep -Fxq 'mpv.patch.5.name=${(builtins.elemAt patchSeries 4).name}' "$provenance"
+    grep -Fxq 'mpv.patch.5.sha256=${(builtins.elemAt patchSeries 4).sha256}' "$provenance"
     $out/bin/mpv --no-config --list-properties | grep -F 'ferrex-audio-tap-window' >/dev/null
     grep -Fxq 'libplacebo.api=362' "$provenance"
     grep -Fxq 'libplacebo.commit=${sources.pins.libplacebo.commit}' "$provenance"

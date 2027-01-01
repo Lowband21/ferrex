@@ -1,0 +1,13 @@
+diff --git a/player/audio.c b/player/audio.c
+index fae30f8..149c747 100644
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -698,6 +698,8 @@ static void ao_process(struct mp_filter *f)
+                 mp_pin_out_unread(f->ppins[0], frame);
+                 if (!ao_c->out_eof) {
+                     ao_c->out_eof = true;
++                    // As for a real EOF below: the core may be asleep.
++                    mp_wakeup_core(mpctx);
+                     mp_pin_in_write(ao_c->queue_filter->pins[0], MP_EOF_FRAME);
+                 }
+                 return;
