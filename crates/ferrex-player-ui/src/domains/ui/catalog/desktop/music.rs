@@ -4,8 +4,12 @@ use super::*;
 use crate::infra::constants::layout::calculations::ScaledLayout;
 
 impl Surface {
-    pub(super) fn music_tabs(&self) -> Vec<(&'static str, Icon, &'static str, bool, UiMessage)> {
-        if !self.music() || !matches!(self.nav.visit().route, CatalogRoute::Titles { .. }) {
+    pub(super) fn music_tabs(
+        &self,
+    ) -> Vec<(&'static str, Icon, &'static str, bool, UiMessage)> {
+        if !self.music()
+            || !matches!(self.nav.visit().route, CatalogRoute::Titles { .. })
+        {
             return Vec::new();
         }
         [
@@ -28,14 +32,14 @@ impl Surface {
     }
 
     pub(crate) fn music_videos(&self) -> bool {
-        self.music() && match self.nav.visit().route {
-            CatalogRoute::Titles { .. } => self.shelf == "videos",
-            CatalogRoute::Children { scheme, .. } => matches!(
-                scheme.as_str(),
-                "videos" | "music_videos"
-            ),
-            _ => false,
-        }
+        self.music()
+            && match self.nav.visit().route {
+                CatalogRoute::Titles { .. } => self.shelf == "videos",
+                CatalogRoute::Children { scheme, .. } => {
+                    matches!(scheme.as_str(), "videos" | "music_videos")
+                }
+                _ => false,
+            }
     }
 
     pub(in super::super) fn card_layout(&self, state: &State) -> ScaledLayout {
@@ -43,8 +47,10 @@ impl Surface {
         if self.music_videos() {
             // Use the same geometry for skeletons, image demand, the index
             // cursor and the finished card, including on a narrow window.
-            let width = (layout.poster_width * 1.55)
-                .min((state.window_size.width - 72. * layout.scale).max(layout.poster_width));
+            let width = (layout.poster_width * 1.55).min(
+                (state.window_size.width - 72. * layout.scale)
+                    .max(layout.poster_width),
+            );
             let height = width * 9. / 16.;
             layout.container_width += width - layout.poster_width;
             layout.container_height += height - layout.poster_height;

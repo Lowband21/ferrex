@@ -94,7 +94,8 @@ pub(crate) fn save_preferences(
         preferences::save(folder, choices, sequence),
         move |result| {
             DomainMessage::Ui(
-                LibraryUiMessage::ViewPreferencesSaved(generation, result).into(),
+                LibraryUiMessage::ViewPreferencesSaved(generation, result)
+                    .into(),
             )
         },
     )

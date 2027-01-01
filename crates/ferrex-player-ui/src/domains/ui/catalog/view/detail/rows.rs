@@ -221,7 +221,10 @@ impl Rail<'_> {
                 )
             };
             DetailRailItem {
-                on_play: (may_play && plays_here(title) && playback::title_ready(state, title)).then(|| {
+                on_play: (may_play
+                    && plays_here(title)
+                    && playback::title_ready(state, title))
+                .then(|| {
                     let input = Input::Play(at, item.clone());
                     (format!("Play {}", title.title), send(s, input))
                 }),

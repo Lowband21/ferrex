@@ -3,7 +3,11 @@ use super::*;
 use iced::widget::{column, row};
 
 impl Player<'_> {
-    pub(super) fn settings(&self, notes: &CatalogNotes, size: Size) -> View<'static> {
+    pub(super) fn settings(
+        &self,
+        notes: &CatalogNotes,
+        size: Size,
+    ) -> View<'static> {
         let k = &self.k;
         let p = &self.s.sequence;
         let output = &self.state.domains.player.state;
@@ -29,11 +33,15 @@ impl Player<'_> {
             .align_y(Alignment::Center)
             .spacing(k.px(12.))
         };
-        let leveling: View<'static> = if output.playback_snapshot()
+        let leveling: View<'static> = if output
+            .playback_snapshot()
             .is_some_and(|snapshot| snapshot.target.is_audio_only())
         {
             row![
-                label(k, "Normalization").size(Type::Small).ink(Ink::Soft).fill(),
+                label(k, "Normalization")
+                    .size(Type::Small)
+                    .ink(Ink::Soft)
+                    .fill(),
                 action(k, p.gain.label())
                     .quiet()
                     .id("music-leveling")
@@ -47,7 +55,10 @@ impl Player<'_> {
         };
         let mut body = column![
             row![
-                label(k, "Playback settings").strong().size(Type::Heading).fill(),
+                label(k, "Playback settings")
+                    .strong()
+                    .size(Type::Heading)
+                    .fill(),
                 action(k, "Close settings")
                     .only_icon(Icon::X)
                     .quiet()
@@ -63,7 +74,9 @@ impl Player<'_> {
                     .quiet()
                     .icon(Icon::Cast)
                     .id("music-settings-outputs")
-                    .on_press(DomainMessage::Player(PlayerMessage::OpenOutputPicker))
+                    .on_press(DomainMessage::Player(
+                        PlayerMessage::OpenOutputPicker
+                    ))
             ]
             .align_y(Alignment::Center)
             .spacing(k.px(8.)),
@@ -80,7 +93,9 @@ impl Player<'_> {
                     .on_press(self.send(Transport::Group)),
             );
         } else if !party::active(self.state) {
-            if self.s.controls.resume_queue && playback::device_order(self.state).is_some() {
+            if self.s.controls.resume_queue
+                && playback::device_order(self.state).is_some()
+            {
                 body = body.push(
                     action(k, "Play on my devices")
                         .icon(Icon::MonitorSpeaker)

@@ -100,7 +100,11 @@ pub(super) fn render<'a>(
                 state,
                 poster::Source::Browse(s.token(), index),
                 title,
-                if s.music_videos() { s.still(title, info).or(art) } else { art },
+                if s.music_videos() {
+                    s.still(title, info).or(art)
+                } else {
+                    art
+                },
                 &s.pictures,
                 s.card_layout(state),
                 None,
@@ -171,11 +175,12 @@ pub(super) fn waiting<'a>(
     geo: SurfaceGeometry,
 ) -> Element<'a, UiMessage> {
     let layout = s.card_layout(state);
-    let (width, height) = if (s.music() || s.mode == ViewMode::Posters) && !s.songs() {
-        (layout.poster_width, layout.poster_height)
-    } else {
-        (geo.card_width, geo.card_height)
-    };
+    let (width, height) =
+        if (s.music() || s.mode == ViewMode::Posters) && !s.songs() {
+            (layout.poster_width, layout.poster_height)
+        } else {
+            (geo.card_width, geo.card_height)
+        };
     let tile = container(Space::new())
         .width(width)
         .height(height)

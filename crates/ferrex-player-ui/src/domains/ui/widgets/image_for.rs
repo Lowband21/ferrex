@@ -222,11 +222,14 @@ impl ImageFor {
         }
         .color(mix(word::soft(), word::text(), 0.6).scale_alpha(0.82));
         // Leave the middle of interactive posters free for the Play target.
-        let mark = container(mark).center_x(width).center_y(if play && !monogram {
-            height * 0.58
-        } else {
-            height
-        });
+        let mark =
+            container(mark)
+                .center_x(width)
+                .center_y(if play && !monogram {
+                    height * 0.58
+                } else {
+                    height
+                });
         stack.push(mark).into()
     }
 

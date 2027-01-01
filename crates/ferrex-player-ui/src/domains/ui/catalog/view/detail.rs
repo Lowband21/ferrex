@@ -432,7 +432,10 @@ fn now_playing(
     let button = DetailAction::primary(
         id,
         name,
-        UiMessage::Catalog(Message::Transport(output.token(), Transport::Pause)),
+        UiMessage::Catalog(Message::Transport(
+            output.token(),
+            Transport::Pause,
+        )),
     )
     .with_icon(icon);
     Some(if album {

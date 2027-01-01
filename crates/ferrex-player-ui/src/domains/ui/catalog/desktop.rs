@@ -352,7 +352,11 @@ pub(super) fn open_shelf(
     }
     match key {
         "listening" | "watching" => {
-            s.shelf = if key == "listening" { "songs" } else { "library" };
+            s.shelf = if key == "listening" {
+                "songs"
+            } else {
+                "library"
+            };
             s.browser.activity = Some("resume");
             s.browser.sort = Sort {
                 key: "last_play",

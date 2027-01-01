@@ -118,7 +118,9 @@ pub(super) fn sync(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     };
     if query.is_none() {
-        if !libraries(state).any(|(_, f)| f.family == "mixed_video" && !f.is_private) {
+        if !libraries(state)
+            .any(|(_, f)| f.family == "mixed_video" && !f.is_private)
+        {
             // Search still covers music. A music-only installation has a
             // direct library action even before its first published album.
             state.catalog.home = None;
@@ -291,7 +293,8 @@ pub(super) fn update(
                 match feed.query.as_deref() {
                     Some(query) => session.discover(Some(query)),
                     None => session.video_home(),
-                }.ok()
+                }
+                .ok()
             }) else {
                 let feed = &mut state.catalog.feed;
                 feed.fetching = false;
@@ -539,18 +542,24 @@ pub(crate) fn empty_home(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     let k = &state.domains.ui.state.size_provider.kit();
     if !libraries(state).any(|(_, f)| f.family == "mixed_video")
-        && let Some((id, music)) = libraries(state).find(|(_, f)| f.family == "music")
+        && let Some((id, music)) =
+            libraries(state).find(|(_, f)| f.family == "music")
     {
         let browse = UiShellMessage::SelectDestination(Destination::Browse(id));
         return Some(
-            empty(k, Icon::Music, "Listen to music", "Browse albums, artists, songs and videos in your library.")
-                .action(
-                    action(k, format!("Open {}", music.name))
-                        .lead()
-                        .id("home-browse-library")
-                        .on_press(browse.into()),
-                )
-                .into(),
+            empty(
+                k,
+                Icon::Music,
+                "Listen to music",
+                "Browse albums, artists, songs and videos in your library.",
+            )
+            .action(
+                action(k, format!("Open {}", music.name))
+                    .lead()
+                    .id("home-browse-library")
+                    .on_press(browse.into()),
+            )
+            .into(),
         );
     }
     let feed = &state.catalog.feed;
@@ -573,18 +582,24 @@ pub(crate) fn empty_home(state: &State) -> Option<Element<'_, UiMessage>> {
             .into(),
         );
     }
-    let (library, _) = libraries(state).find(|(_, f)| f.family == "mixed_video")?;
+    let (library, _) =
+        libraries(state).find(|(_, f)| f.family == "mixed_video")?;
     let browse =
         UiShellMessage::SelectDestination(Destination::Browse(library));
     Some(
-        empty(k, Icon::Tv, "No anime yet", "New series and films appear here after matching and review.")
-            .action(
-                action(k, "Browse library")
-                    .lead()
-                    .id("home-browse-library")
-                    .on_press(browse.into()),
-            )
-            .into(),
+        empty(
+            k,
+            Icon::Tv,
+            "No anime yet",
+            "New series and films appear here after matching and review.",
+        )
+        .action(
+            action(k, "Browse library")
+                .lead()
+                .id("home-browse-library")
+                .on_press(browse.into()),
+        )
+        .into(),
     )
 }
 
