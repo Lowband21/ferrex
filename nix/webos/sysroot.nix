@@ -50,6 +50,9 @@ runCommand "ferrex-webos-sysroot-${version}"
     cp -a --remove-destination baseline/usr/lib/"$multi"/. "$out/usr/lib/"
     cp -a --remove-destination baseline/usr/include/"$multi"/. "$out/usr/include/"
     rm -r baseline/usr/include/"$multi"
+    # glibc 2.26 moved locale_t into bits/types. Buildroot's older header
+    # is still found by feature tests such as HarfBuzz's, redefining it.
+    rm -f "$out/usr/include/xlocale.h"
     cp -a --remove-destination baseline/usr/include/. "$out/usr/include/"
     for file in "$out"/usr/lib/*.so; do
       if [ -L "$file" ]; then

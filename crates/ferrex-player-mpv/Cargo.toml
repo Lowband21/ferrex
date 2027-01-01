@@ -21,6 +21,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
+# Only the separately built packet library exposes the TV output ABI.
+packet-output = ["linked"]
 # Link the production function table to the libmpv shared library. Keeping this
 # optional preserves backend-disabled builds and display-free unit tests.
 linked = ["dep:libmpv2-sys"]
@@ -33,6 +35,15 @@ vulkan-render = ["dep:ash"]
 ash = { version = "0.38", default-features = false, features = ["debug"], optional = true }
 libmpv2-sys = { version = "=4.0.1", optional = true }
 thiserror.workspace = true
+
+# The published pre-generated bindings assert 64-bit pointer sizes.
+# Generate from the crate's public libmpv headers using the ARM sysroot.
+[target.'cfg(all(target_os = "linux", target_arch = "arm"))'.dependencies]
+libmpv2-sys = { version = "=4.0.1", features = ["use-bindgen"], optional = true }
+
+[[example]]
+name = "packet-recorder"
+required-features = ["packet-output"]
 
 [build-dependencies]
 pkg-config = "0.3"

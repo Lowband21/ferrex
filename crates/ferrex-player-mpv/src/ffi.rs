@@ -82,6 +82,10 @@ pub struct MpvCompatibilityReport {
 /// Errors produced before the full mpv event/error mapper is available.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MpvFfiError {
+    /// The selected library does not expose the Ferrex packet ABI.
+    #[cfg(feature = "packet-output")]
+    #[error("this libmpv does not provide packet output")]
+    MissingPacketOutput,
     /// The loaded runtime has an incompatible client API.
     #[error(
         "incompatible libmpv client API {runtime}; Ferrex requires {minimum}"
@@ -127,6 +131,8 @@ pub struct MpvFunctionTable {
     destroy: DestroyFn,
     terminate_destroy: DestroyFn,
     control: Option<MpvControlApi>,
+    #[cfg(feature = "packet-output")]
+    register: Option<crate::packet::Register>,
 }
 
 impl fmt::Debug for MpvFunctionTable {
@@ -159,6 +165,8 @@ impl MpvFunctionTable {
             destroy,
             terminate_destroy,
             control: None,
+            #[cfg(feature = "packet-output")]
+            register: None,
         }
     }
 
@@ -201,6 +209,10 @@ impl MpvFunctionTable {
             destroy: linked_destroy,
             terminate_destroy: linked_terminate_destroy,
             control: Some(MpvControlApi::linked()),
+            #[cfg(all(feature = "packet-output", ferrex_packet_abi))]
+            register: Some(crate::packet::mpv_set_packet_sink),
+            #[cfg(all(feature = "packet-output", not(ferrex_packet_abi)))]
+            register: None,
         }
     }
 }
@@ -254,6 +266,9 @@ pub struct MpvHandle {
     report: MpvCompatibilityReport,
     state: HandleState,
     thread_affinity: PhantomData<Rc<()>>,
+    // Fields drop after our Drop implementation joins all native threads.
+    #[cfg(feature = "packet-output")]
+    packets: Option<crate::packet::Registration>,
 }
 
 impl fmt::Debug for MpvHandle {
@@ -291,7 +306,31 @@ impl MpvHandle {
             report,
             state: HandleState::Created,
             thread_affinity: PhantomData,
+            #[cfg(feature = "packet-output")]
+            packets: None,
         })
+    }
+
+    #[cfg(feature = "packet-output")]
+    pub(crate) fn register_packets(
+        &mut self,
+        to: crate::packet::Destination,
+    ) -> Result<(), MpvFfiError> {
+        if self.state != HandleState::Created || self.packets.is_some() {
+            return Err(MpvFfiError::AlreadyInitialized);
+        }
+        let register =
+            self.api.register.ok_or(MpvFfiError::MissingPacketOutput)?;
+        let raw = self.raw.ok_or(MpvFfiError::Destroyed)?;
+        // SAFETY: only the matching production function table has this
+        // symbol. No native thread can outlive the stored registration.
+        self.packets = Some(
+            unsafe {
+                crate::packet::Registration::attach(raw.as_ptr(), register, to)
+            }
+            .map_err(|code| MpvFfiError::InitializationFailed { code })?,
+        );
+        Ok(())
     }
 
     /// Initialize the playback core after all required options are set.

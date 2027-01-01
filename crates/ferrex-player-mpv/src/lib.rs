@@ -12,6 +12,8 @@ pub mod ffi;
 mod frame;
 mod node;
 mod owner;
+#[cfg(feature = "packet-output")]
+pub mod packet;
 mod raw;
 #[cfg(feature = "vulkan-render")]
 pub mod render;

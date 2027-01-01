@@ -3,6 +3,7 @@
 use std::{env, path::PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(ferrex_packet_abi)");
     println!("cargo:rerun-if-env-changed=LIBMPV_LIB_DIR");
     println!("cargo:rerun-if-env-changed=LIBMPV_INCLUDE_DIR");
     println!("cargo:rerun-if-env-changed=LIBMPV_DLL_DIR");
@@ -73,16 +74,25 @@ fn main() {
         return;
     }
 
-    if let Err(error) = pkg_config::Config::new()
+    let library=pkg_config::Config::new()
         .atleast_version("2.2.0")
-        .probe("mpv")
-    {
+        .probe("mpv").unwrap_or_else(|error| {
         panic!(
             "the `linked` feature requires libmpv client API 2.2 \
              (mpv >= 0.37) and its pkg-config metadata; install the development \
              package, enter `nix develop .#ferrex-player`, or disable the \
              higher-level `mpv` feature: {error}"
         );
+    });
+    if env::var_os("CARGO_FEATURE_PACKET_OUTPUT").is_some() {
+        for dir in &library.include_paths {
+            let header = dir.join("mpv/packet.h");
+            println!("cargo:rerun-if-changed={}", header.display());
+            if header.is_file() {
+                println!("cargo:rustc-cfg=ferrex_packet_abi");
+                break;
+            }
+        }
     }
 }
 

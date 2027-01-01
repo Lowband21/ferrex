@@ -32,3 +32,29 @@ libraries and link stubs out of the app package.
 
 Normal player builds enable the `desktop-integration` feature by default.
 It includes file dialogs, the Linux gamepad backend and the network portal.
+
+## Testing compressed playback
+
+```sh
+nix develop .#webos-cross -c bash scripts/qa/tv-packets
+```
+
+This builds two copies of the same libmpv with the private API in
+[packet.h](packet/packet.h). The recorder uses a simulated device clock. It
+checks each stream's configuration, keyframes, payload fingerprints, timing,
+pause, resume, seek and end on Linux and under QEMU. The fixtures include
+MP4, Matroska and a real Ferrex VOD playlist served over loopback. The stored
+[transcript](../../scripts/qa/tv-packets.d/transcript) uses microseconds.
+Inspect the detailed diff before changing it after a codec upgrade.
+
+The packet library uses the project's existing mpv and libplacebo pins.
+[install.py](packet/install.py) registers the extra drivers and checks every
+insertion point when building mpv. FFmpeg includes the container readers,
+bitstream filters and subtitle decoders. It has no picture or sound decoders.
+The decoder on the television consumes the compressed streams. The application
+must use the matching library and headers together. The normal desktop
+library and its render tests continue to use the original drivers.
+
+The new mpv drivers are available under LGPL-2.1-or-later. The packet build
+disables GPL options and links shared libraries. FFmpeg enables version 3 for
+OpenSSL. Retain the matching sources, build recipe and notices for distribution.

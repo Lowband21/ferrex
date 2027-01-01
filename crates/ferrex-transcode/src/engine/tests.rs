@@ -429,6 +429,38 @@ fn found_for(playlist: &Path, time: f64) -> f64 {
     text.trim().trim_end_matches(',').parse::<f64>().unwrap() - 10.0
 }
 
+async fn write_vod(session: &Session, directory: &Path) {
+    for name in ["main", "v0", "a0"].map(|name| format!("{name}.m3u8")) {
+        let asset = session.asset(&name, &|name| name.to_owned()).await;
+        let Ok(Asset::Playlist(text)) = asset else {
+            panic!()
+        };
+        write(directory, &name, &[text.into_bytes()]);
+    }
+    for track in ["v0", "a0"] {
+        let mut parts = all(session, track).await.into_iter();
+        let head = parts.next().unwrap();
+        write(directory, &format!("{track}.mp4"), &[head]);
+        for (n, part) in parts.enumerate() {
+            write(directory, &format!("{track}-{n}.m4s"), &[part]);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Only scripts/qa/tv-packets supplies the generated local input"]
+async fn packet_output_fixture() {
+    let _turn = crate::TRANSCODING.read().await;
+    let directory = PathBuf::from(
+        std::env::var_os("FERREX_PACKET_FIXTURES").expect("fixture directory"),
+    );
+    let input = directory.join("avc.mp4");
+    let dest = directory.join("vod");
+    std::fs::create_dir(&dest).unwrap();
+    let (_, session) = session(&input, VideoForm::Copy, None).await;
+    write_vod(&session, &dest).await;
+}
+
 /// mpv plays streams with the same reader.
 #[tokio::test(flavor = "multi_thread")]
 async fn ffmpeg_finds_every_place_in_a_stream() {
@@ -452,21 +484,7 @@ async fn ffmpeg_finds_every_place_in_a_stream() {
         let source = source(&path, &found);
         let session = Session::new(source, stream, &now().await).unwrap();
         let place = tempfile::tempdir().unwrap();
-        for name in ["main", "v0", "a0"].map(|name| format!("{name}.m3u8")) {
-            let asset = session.asset(&name, &|name| name.to_owned()).await;
-            let Ok(Asset::Playlist(text)) = asset else {
-                panic!()
-            };
-            write(place.path(), &name, &[text.into_bytes()]);
-        }
-        for track in ["v0", "a0"] {
-            let mut parts = all(&session, track).await.into_iter();
-            let head = parts.next().unwrap();
-            write(place.path(), &format!("{track}.mp4"), &[head]);
-            for (n, part) in parts.enumerate() {
-                write(place.path(), &format!("{track}-{n}.m4s"), &[part]);
-            }
-        }
+        write_vod(&session, place.path()).await;
         let main = place.path().join("main.m3u8");
         let grid = session.grid();
         for n in 0..grid.len() {

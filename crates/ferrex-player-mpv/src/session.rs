@@ -334,6 +334,8 @@ pub struct MpvSessionConfig {
     log_level: MpvLogLevel,
     node_limits: MpvNodeLimits,
     config_policy: MpvConfigPolicy,
+    #[cfg(feature = "packet-output")]
+    packets: Option<crate::packet::Destination>,
 }
 
 impl Default for MpvSessionConfig {
@@ -390,7 +392,40 @@ impl MpvSessionConfig {
             log_level: MpvLogLevel::Info,
             node_limits: MpvNodeLimits::default(),
             config_policy,
+            #[cfg(feature = "packet-output")]
+            packets: None,
         }
+    }
+
+    /// Select the TV decoder with compressed audio and a subtitle overlay.
+    #[cfg(feature = "packet-output")]
+    pub fn packets(
+        sink: std::sync::Arc<dyn crate::packet::PacketSink>,
+    ) -> Self {
+        let mut profile = Self::native_window();
+        profile
+            .options
+            .retain(|o| !matches!(o.name(), "vo" | "hwdec" | "ytdl" | "osc"));
+        for (name, value) in [
+            ("vo", "packet"),
+            ("ao", "packet"),
+            ("hwdec", "no"),
+            ("audio-display", "no"),
+            ("force-window", "no"),
+            ("osd-level", "0"),
+            ("initial-audio-sync", "no"),
+            ("audio-buffer", "0.25"),
+            ("framedrop", "no"),
+            ("hr-seek", "no"),
+            ("audio-pitch-correction", "no"),
+            ("demuxer-max-bytes", "24MiB"),
+            ("demuxer-max-back-bytes", "4MiB"),
+            ("tls-verify", "yes"),
+        ] {
+            profile.options.push(MpvOption::new(name, value));
+        }
+        profile.packets = Some(crate::packet::Destination(sink));
+        profile
     }
 
     /// Built-in profile for sound without any picture.
@@ -417,6 +452,8 @@ impl MpvSessionConfig {
             log_level: MpvLogLevel::Info,
             node_limits: MpvNodeLimits::default(),
             config_policy: MpvConfigPolicy::Deterministic,
+            #[cfg(feature = "packet-output")]
+            packets: None,
         }
     }
 
@@ -469,6 +506,8 @@ impl MpvSessionConfig {
             log_level: MpvLogLevel::Info,
             node_limits: MpvNodeLimits::default(),
             config_policy: MpvConfigPolicy::Deterministic,
+            #[cfg(feature = "packet-output")]
+            packets: None,
         }
     }
 
@@ -790,6 +829,10 @@ impl MpvSession {
             .control_api()
             .ok_or(MpvSessionError::MissingControlApi)?;
         let mut handle = MpvHandle::create(functions)?;
+        #[cfg(feature = "packet-output")]
+        if let Some(to) = config.packets.clone() {
+            handle.register_packets(to)?;
+        }
         let raw = handle
             .raw_ptr()
             .expect("newly created mpv handle must be present")

@@ -1,0 +1,19 @@
+avc.mp4
+Video h264 72 0..2958333 eof
+Audio aac 142 -21333..2986667 eof
+hevc.mkv
+Video hevc 72 0..2958000 eof
+Audio eac3 94 -5333..2970667 eof
+av1.mp4
+Video av1 72 0..2958333 eof
+Audio aac 142 -21333..2986667 eof
+vp9.mkv
+Video vp9 72 0..2958000 eof
+Audio ac3 94 -5333..2970667 eof
+Ferrex HLS
+Video h264 72 21333..2979666 eof
+Audio aac 142 0..3008000 eof
+jump
+Video h264 reset near 2s
+Audio aac reset near 2s
+pause held resume seek eof

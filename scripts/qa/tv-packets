@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Real libmpv with a recording sink on the host and under qemu-arm.
+# Run inside the webos-cross shell. All inputs are generated locally.
+set -euo pipefail
+: "${FERREX_WEBOS_TARGET:?enter the webos-cross shell}"
+export SQLX_OFFLINE=true TOKIO_WORKER_THREADS=3
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export FERREX_PACKET_FIXTURES="$work"
+root=$(realpath "${CARGO_TARGET_DIR:-target}")
+assets=$(cd "$(dirname "$0")/tv-packets.d" && pwd)
+pin=github:NixOS/nixpkgs/9ae611a455b90cf061d8f332b977e387bda8e1ca
+linux=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.webos.packetLinux)
+tv=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.webos.packetTV)
+codec=$(nix build --no-link --print-out-paths "$pin#ffmpeg-full")
+export PATH="$codec/bin:$PATH"
+for lib in "$linux" "$tv"; do
+    arm-webos-linux-gnueabi-nm -D "$lib/lib/libmpv.so" >"$work/exports"
+    grep ' T mpv_set_packet_sink$' "$work/exports"
+done
+args=(--locked -p ferrex-player-mpv --features packet-output --example packet-recorder)
+PKG_CONFIG_PATH="$linux/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" cargo build "${args[@]}"
+# Absolute Nix store prefixes in the bundled .pc files must not be rebased
+# onto the target sysroot a second time by pkg-config.
+PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabi="$tv/lib/pkgconfig" \
+    PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabi=/ \
+    PKG_CONFIG_PATH_armv7_unknown_linux_gnueabi="$tv/lib/pkgconfig" \
+    cargo build "${args[@]}" --target "$FERREX_WEBOS_TARGET"
+host="$root/debug/examples/packet-recorder"
+arm="$root/$FERREX_WEBOS_TARGET/debug/examples/packet-recorder"
+webos-run -E LD_LIBRARY_PATH="$tv/lib" -E LD_TRACE_LOADED_OBJECTS=1 "$arm" >"$work/linked"
+cat "$work/linked"
+if grep -Eq 'not found|lib(X11|wayland|GLX|vulkan)' "$work/linked"; then exit 1; fi
+
+clip() {
+    local name=$1 enc=$2 audio=$3
+    shift 3
+    ffmpeg -hide_banner -v error -nostdin \
+        -f lavfi -i testsrc2=size=160x96:rate=24 \
+        -f lavfi -i sine=frequency=700:sample_rate=48000 -t 3 \
+        -ac 2 -c:a "$audio" -b:a 128k -c:v "$enc" -threads:v 2 \
+        -g 24 -pix_fmt yuv420p "$@" "$work/$name"
+}
+clip avc.mp4 libx264 aac -bf 2 -sc_threshold 0
+clip hevc.mkv libx265 eac3 -x265-params 'pools=none:frame-threads=1:bframes=2:log-level=error:scenecut=0'
+clip av1.mp4 libaom-av1 aac -cpu-used 8 -crf 36
+clip vp9.mkv libvpx-vp9 ac3 -deadline realtime -cpu-used 8
+cargo test --locked -p ferrex-transcode --lib -- engine::tests::packet_output_fixture --ignored --exact --nocapture
+test -s "$work/vod/main.m3u8"
+python3 -B "$assets/verify.py" "$work" "$host" "$linux/lib" "$arm" "$tv/lib"

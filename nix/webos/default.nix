@@ -7,6 +7,8 @@ let
 in
 {
   inherit sysroot toolchain;
+  packetLinux = import ./libmpv.nix { inherit pkgs; };
+  packetTV = import ./libmpv.nix { inherit pkgs toolchain; };
   shells.webos-cross = pkgs.mkShell {
     name = "ferrex-webos-cross";
     nativeBuildInputs = [
