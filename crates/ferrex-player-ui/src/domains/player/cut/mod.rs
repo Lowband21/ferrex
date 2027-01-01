@@ -202,6 +202,9 @@ fn output_is_local(state: &State) -> bool {
 }
 
 pub(super) fn eligible(state: &State) -> bool {
+    if crate::domains::ui::playback_ui::orders::owns(state) {
+        return false;
+    }
     let p = &state.domains.player.state;
     matches!(
         p.current_media_id,

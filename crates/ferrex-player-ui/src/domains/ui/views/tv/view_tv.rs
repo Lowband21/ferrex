@@ -1346,7 +1346,7 @@ fn tv_actions(
 ) -> (Vec<DetailAction>, Option<DetailActionContext>) {
     let (view, targets, gate) =
         tv_action_view(&input, page::DetailSite::Episodes);
-    let actions = page::standard_actions(
+    let mut actions = page::standard_actions(
         &view,
         &targets,
         input.watch.as_ref(),
@@ -1397,6 +1397,10 @@ fn tv_actions(
         input.extras,
         gate,
     );
+    if let Some(state) = input.state
+        && let Some(id) = input.watch_target.or(input.save).or(targets.item) {
+        crate::domains::ui::playback_ui::orders::detail_actions(state, id, &mut actions);
+    }
     let context = input.target.map(|target| DetailActionContext {
         media_id: MediaID::Episode(target.id),
         start: primary_start(&view, &targets)

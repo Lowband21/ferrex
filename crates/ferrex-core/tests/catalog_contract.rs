@@ -15,6 +15,9 @@ use ferrex_core::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[path = "catalog_contract/independent_playback.rs"]
+mod independent_playback;
+
 #[path = "catalog_contract/recent_albums.rs"]
 mod recent_albums;
 

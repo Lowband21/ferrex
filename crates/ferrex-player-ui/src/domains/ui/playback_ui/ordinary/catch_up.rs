@@ -212,6 +212,20 @@ impl CatchUp {
             && start.position == Some(self.seconds())
     }
 
+    /// A confirmed switch can retire the earlier local decoder. Rebind
+    /// only that attempt, then repeat every visit, file and access check.
+    pub(crate) fn after_local_stop(
+        &mut self,
+        state: &State,
+        previous: u64,
+    ) -> bool {
+        if self.attempt != previous || !state.domains.player.state.idle() {
+            return false;
+        }
+        self.attempt = state.domains.player.state.playback_attempt;
+        self.activation(state).is_some()
+    }
+
     pub(crate) fn activation(&self, state: &State) -> Option<PlaybackMessage> {
         let ui = &state.domains.ui.state;
         if !self.current(state)

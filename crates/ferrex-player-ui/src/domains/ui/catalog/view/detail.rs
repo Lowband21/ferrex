@@ -160,7 +160,7 @@ fn reason(state: &State, s: &Surface, detail: &CatalogDetail) -> &'static str {
         "This source is unavailable."
     } else if dock::accepts(state, s) {
         "Something else is playing. Add this to its queue instead."
-    } else if !playback::can_start(state) {
+    } else if !playback::can_select(state) {
         "Finish the current session or pending save before playing."
     } else if !playback::ready(state, s) {
         playback::unavailable(s, detail)

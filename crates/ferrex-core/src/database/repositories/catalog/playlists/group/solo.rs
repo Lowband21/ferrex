@@ -37,13 +37,19 @@ impl PostgresCatalogRepository {
     ) -> Result<bool> {
         let account = corpus.account_id();
         let context=sqlx::query!(
-            "SELECT playlist_station,playlist_occurrence FROM ferrex.catalog_leases WHERE id=$1 AND account_id=$2",
+            "SELECT playlist_station,playlist_occurrence,progress_revision FROM ferrex.catalog_leases WHERE id=$1 AND account_id=$2",
             evidence.lease,account
         ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
         if context.playlist_occurrence.is_some() {
             return Err(missing());
         }
         let Some(station) = context.playlist_station else {
+            if context.progress_revision.is_some() {
+                Self::solo_checkpoint(tx, corpus, command, evidence, manifest)
+                    .await?;
+                return Ok(true);
+            }
+            // The short-lived grant predates per-playback receipts.
             return Ok(false);
         };
         let b = &command.bookmark;

@@ -208,6 +208,9 @@ pub(crate) struct Controller {
     pub(crate) connected_eof:
         Option<crate::companion_receiver_root::normal::DeferredEof>,
     legacy: legacy::Registry,
+    // A private working order retains its own place. This attempt must
+    // produce neither a library viewing nor compatibility checkpoints.
+    independent_attempt: Option<u64>,
     pub error: Option<PersonalChannelError>,
 }
 impl Controller {
@@ -219,6 +222,21 @@ impl Controller {
     /// ordinary ticket is pending or waiting for its previous delivery.
     pub(crate) fn starting(&self) -> bool {
         self.begin.is_some() || self.deferred.is_some()
+    }
+
+    /// A queue can wait for the existing viewing transaction. Retrying
+    /// must reuse this command even after a timeout on the network.
+    pub(super) fn queued_begin(
+        &self,
+        attempt: u64,
+        media: ferrex_model::MediaID,
+    ) -> Option<Uuid> {
+        let b = self.begin.as_ref()?;
+        (b.deliver
+            && b.previous.is_none()
+            && b.start.attempt == attempt
+            && b.request.media_id == media)
+            .then_some(b.request.command_id)
     }
 
     pub fn retry_available(&self) -> bool {
@@ -276,7 +294,7 @@ fn pending_samples(state: &State) -> bool {
         .values()
         .any(|queue| queue.pending().is_some())
 }
-fn update_player(
+pub(super) fn update_player(
     state: &mut State,
     value: PlayerMessage,
 ) -> Task<DomainMessage> {
@@ -399,6 +417,12 @@ fn install(
     );
     // The decoder gets its own attempt when the ordinary start is installed.
     // Bind only after that transition, never to an earlier lookup attempt.
+    state.orders.installed(
+        start.attempt,
+        media_id,
+        file,
+        state.domains.player.state.playback_attempt,
+    );
     finder::advance_admission(state, start.attempt, media_id, file, true);
     catch_up::installed(state, start.catch_up);
     task
@@ -479,6 +503,14 @@ fn start(
     // Begin. Legacy progress writes would bypass it, also in TV mode.
     let channel_occurrence = crate::remote::party::channel_occurrence(state);
     let require_identified = recovery.is_some() || channel_occurrence.is_some();
+    if !require_identified
+        && state.orders.independent_video(start.media.media_id)
+    {
+        tasks.push(install(state, start, None, None));
+        state.ordinary_playback.independent_attempt =
+            Some(state.domains.player.state.playback_attempt);
+        return Task::batch(tasks);
+    }
     let api = match capture_api(state) {
         Ok(api) => api,
         Err(error)
@@ -1346,6 +1378,20 @@ pub(crate) fn retain_identified_item(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) async fn uncertain_viewing() -> (State, ferrex_model::MediaID, Uuid)
+{
+    let (mut state, begin, _) = tests::fixture().await;
+    let id = begin.request.command_id;
+    let media = begin.request.media_id;
+    state.ordinary_playback.begin = Some(begin);
+    let _ = update(
+        &mut state,
+        Message::Began(id, Err(invalid(PersonalDelivery::Uncertain))),
+    );
+    (state, media, id)
+}
 
 /// Project only the acknowledged delivery and original reporter request.
 /// Snapshot/native and watch counters retain their independent owners.

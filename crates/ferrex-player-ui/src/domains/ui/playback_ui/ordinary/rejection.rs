@@ -101,6 +101,13 @@ pub(super) fn begin(
         && state.domains.player.state.ordinary_recovery_pending;
     let mut exit = Task::none();
     if recovering || begin.deliver && begin.fence.is_current(state) {
+        if !recovering {
+            super::super::orders::failed_video(
+                state,
+                begin.start.attempt,
+                begin.request.media_id,
+            );
+        }
         notice(
             state,
             match &error.code {

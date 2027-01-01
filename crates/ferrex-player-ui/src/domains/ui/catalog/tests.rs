@@ -15,9 +15,10 @@ use ferrex_core::player_prelude::{AuthToken, User};
 use ferrex_player_playback::contract::PlaybackState;
 use futures::StreamExt;
 use std::collections::VecDeque;
+mod mixed;
 
 async fn signed_in(endpoint: &str, id: &str, token: &str) -> State {
-    let mut state = State::new(endpoint.to_owned());
+    let state = State::new(endpoint.to_owned());
     let id = Uuid::parse_str(id).unwrap();
     let api = state.companion_api.clone();
     api.set_token(Some(AuthToken {
@@ -30,6 +31,11 @@ async fn signed_in(endpoint: &str, id: &str, token: &str) -> State {
         scope: Default::default(),
     }))
     .await;
+    enter(state, id).await
+}
+
+async fn enter(mut state: State, id: Uuid) -> State {
+    let api = state.companion_api.clone();
     let verified = api
         .verify_content_access(Uuid::new_v4().simple().to_string())
         .await
@@ -82,7 +88,9 @@ async fn client(endpoint: &str, id: &str, token: &str) -> State {
 }
 
 async fn drive(state: &mut State, task: Task<DomainMessage>) {
-    let mut queue = VecDeque::from([task, synchronize(state)]);
+    use crate::domains::ui::playback_ui::orders;
+    let mut queue =
+        VecDeque::from([task, synchronize(state), orders::synchronize(state)]);
     while let Some(task) = queue.pop_front() {
         let Some(mut stream) = iced_runtime::task::into_stream(task) else {
             continue;
@@ -96,6 +104,7 @@ async fn drive(state: &mut State, task: Task<DomainMessage>) {
                     input @ (UiMessage::Catalog(_)
                     | UiMessage::Shell(_)
                     | UiMessage::Settings(_)
+                    | UiMessage::Collections(_)
                     | UiMessage::Library(_)),
                 ) => crate::domains::ui::update::update_ui(state, input).task,
                 DomainMessage::Remote(input) => {
@@ -133,6 +142,7 @@ async fn drive(state: &mut State, task: Task<DomainMessage>) {
             };
             queue.push_back(task);
             queue.push_back(synchronize(state));
+            queue.push_back(orders::synchronize(state));
         }
     }
 }
@@ -227,6 +237,9 @@ fn press(state: &State, label: &str) -> UiMessage {
                     downloads::Event::Listen(..),
                 )),
             ) => Some(input),
+            DomainMessage::Ui(
+                input @ UiMessage::Shell(UiShellMessage::NavigateBack),
+            ) if saved_control && label == "music-minimize" => Some(input),
             _ if saved_control => None,
             DomainMessage::Ui(UiMessage::Library(
                 LibraryUiMessage::BrowseControls(
@@ -235,6 +248,8 @@ fn press(state: &State, label: &str) -> UiMessage {
             )) => None,
             DomainMessage::Ui(
                 input @ (UiMessage::Settings(_)
+                | UiMessage::Playback(_)
+                | UiMessage::Collections(_)
                 | UiMessage::Catalog(_)
                 | UiMessage::Library(_)
                 | UiMessage::Interaction(
@@ -1025,7 +1040,6 @@ async fn album_cover_trial(state: &mut State, library: LibraryId) {
     let s = surface(state);
     assert!(!s.editor.visible);
     assert!(s.detail.as_ref().unwrap().summary.cover_path.is_none());
-    album_playlist_trial(state).await;
     cancel_album_shuffle(state).await;
     let s = surface(state);
     assert_eq!(s.shelf, "albums");
@@ -1048,6 +1062,7 @@ async fn album_cover_trial(state: &mut State, library: LibraryId) {
         .find(|r| r.title == "Examples")
         .unwrap();
     assert!(album.cover_path.is_none());
+    album_playlist_trial(state, library).await;
 }
 
 // Go back before a shuffled order arrives. Verify that every recording
@@ -1085,74 +1100,123 @@ async fn cancel_album_shuffle(state: &mut State) {
     panic!("the complete album order did not arrive")
 }
 
-async fn album_playlist_trial(state: &mut State) {
-    click(state, "detail-menu-more").await;
-    click(state, "Add album to playlist…").await;
-    assert!(
-        playlists::group::summary(surface(state))
-            .is_some_and(|text| text.contains("2 tracks · Album order"))
-    );
-    click(state, "playlist-new").await;
-    let name = "Example record".to_string();
-    let token = surface(state).token();
-    send(
-        state,
-        Message::Click(token, Action::Lists(ListInput::Name(name.clone()))),
-    )
-    .await;
-    click(state, "playlist-submit").await;
+async fn album_playlist_trial(state: &mut State, library: LibraryId) {
+    use crate::domains::ui::collections::{
+        CollectionsMessage, ordered::Action as List,
+    };
+    let access = state.content_access.as_ref().unwrap();
+    let session = state
+        .api_service
+        .collection_authoring_session(access.account_id, access.server_id)
+        .await
+        .unwrap();
+    let name = "Example record";
+    let mut id = None;
     for repeats in 1..=2 {
-        let panel = &surface(state).lists;
-        assert_eq!(panel.selected.as_ref().unwrap().name, name);
-        let entries = &panel.page.as_ref().unwrap().entries;
-        assert_eq!(entries.len(), 2 * repeats);
-        assert_eq!(entries[0].title.title, "Calibration");
-        assert_eq!(entries[1].title.title, "Quiet");
-        if repeats == 2 {
-            assert_eq!(entries[0].title.target, entries[2].title.target);
-            assert_eq!(entries[1].title.target, entries[3].title.target);
-            assert_ne!(entries[0].id, entries[2].id);
-            let ids = |state: &State| {
-                surface(state)
-                    .lists
-                    .page
-                    .as_ref()
-                    .unwrap()
-                    .entries
-                    .iter()
-                    .map(|e| e.id.clone())
-                    .collect::<Vec<_>>()
-            };
-            let mut expected = ids(state);
-            click(state, "playlist-move-3").await;
-            click(state, "playlist-cancel-move").await;
-            assert_eq!(ids(state), expected);
-            click(state, "playlist-move-3").await;
-            click(state, "playlist-before-1").await;
-            expected[..3].rotate_right(1);
-            assert_eq!(ids(state), expected);
-            click(state, "playlist-move-1").await;
-            click(state, "playlist-to-end").await;
-            expected.rotate_left(1);
-            assert_eq!(ids(state), expected);
+        // Reopen the same album through Music after editing its saved order.
+        if surface(state).detail.is_none() {
+            if surface(state).shelf != "albums" {
+                click(state, "catalog-music-albums").await;
+            }
+            let s = surface(state);
+            let number = s
+                .page
+                .as_ref()
+                .unwrap()
+                .titles
+                .iter()
+                .position(|a| a.title == "Examples")
+                .unwrap();
+            let open = format!(
+                "poster-details-catalog-{}-{}-{}-{number}",
+                s.id,
+                s.nav.visit().serial,
+                library.0
+            );
+            click(state, &open).await;
         }
-        let task = back(state).task;
-        drive(state, task).await;
-        let task = back(state).task;
-        drive(state, task).await;
+        assert_eq!(
+            surface(state).detail.as_ref().unwrap().summary.title,
+            "Examples"
+        );
+        click(state, "detail-menu-more").await;
+        click(state, "Add album to playlist…").await;
+        // Do not touch the Album / Tracks selector. The Playlist action
+        // defaults to the two recordings, in disc order, on both visits.
+        let list = if let Some(list) = id {
+            click(state, &format!("ordered-destination-{list}")).await;
+            list
+        } else {
+            dispatch(
+                state,
+                CollectionsMessage::Ordered(List::Name(name.into())).into(),
+            )
+            .await;
+            click(state, "ordered-new").await;
+            let item = session
+                .ordered_directory()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|s| s.title == name)
+                .expect("created playlist");
+            assert!(item.playlist && item.editable);
+            id = Some(item.collection_id);
+            item.collection_id
+        };
+        assert_eq!(
+            session.ordered(list).await.unwrap().total,
+            2 * (repeats - 1)
+        );
+        click(state, "ordered-save").await;
+        let page = session.ordered(list).await.unwrap();
+        assert_eq!(page.title, name);
+        let entries = &page.entries;
+        assert_eq!(entries.len(), 2 * repeats);
+        assert_eq!(entries[0].title, "Calibration");
+        assert_eq!(entries[1].title, "Quiet");
+        assert!(entries.iter().all(|r| r.music.is_some()));
+        if repeats == 2 {
+            assert_eq!(entries[0].target, entries[2].target);
+            assert_eq!(entries[1].target, entries[3].target);
+            let repeated = entries[2].id;
+            assert_ne!(entries[0].id, repeated);
+            let keys=|p:&ferrex_core::api::types::collections::OrderedCollectionPage|p.entries.iter().map(|e|e.id).collect::<Vec<_>>();
+            let mut expected = keys(&page);
+            let up = format!("ordered-Move up-{repeated}");
+            click(state, "Edit").await;
+            click(state, &up).await;
+            click(state, "Cancel").await;
+            assert_eq!(keys(&session.ordered(list).await.unwrap()), expected);
+            click(state, "Edit").await;
+            for _ in 0..2 {
+                click(state, &up).await;
+            }
+            click(state, "ordered-save").await;
+            expected[..3].rotate_right(1);
+            assert_eq!(keys(&session.ordered(list).await.unwrap()), expected);
+            click(state, "Edit").await;
+            for _ in 0..3 {
+                click(state, &format!("ordered-Move down-{repeated}")).await;
+            }
+            click(state, "ordered-save").await;
+            expected.rotate_left(1);
+            assert_eq!(keys(&session.ordered(list).await.unwrap()), expected);
+        }
+        assert!(state.catalog.pending.is_none());
+        dispatch(
+            state,
+            UiShellMessage::SelectDestination(Destination::Browse(library))
+                .into(),
+        )
+        .await;
+        assert!(visible(state));
+        if surface(state).detail.is_some() {
+            let task = back(state).task;
+            drive(state, task).await;
+        }
         assert!(!surface(state).lists.visible);
         assert!(surface(state).sequence.lineup.current().is_none());
-        if repeats == 1 {
-            click(state, "detail-menu-more").await;
-            click(state, "Add album to playlist…").await;
-            let page = surface(state).lists.page.as_ref().unwrap();
-            let index = page
-                .lists
-                .iter()
-                .position(|list| list.name == name)
-                .unwrap();
-            click(state, &format!("playlist-add-{index}")).await;
-        }
     }
 }
 
@@ -1516,6 +1580,8 @@ async fn everyday_desktop(spectrum: bool) {
             let generation = state.domains.player.state.playback_generation;
             let attempt = state.domains.player.state.playback_attempt;
             let original = state.catalog.pending.as_ref().unwrap().id;
+            let (control_id, track) = remote_playback(&state).unwrap();
+            assert_eq!(track.id, original);
             let session = &state.domains.player.state;
             assert!(
                 session.playback_snapshot().unwrap().target.is_audio_only(),
@@ -1743,8 +1809,21 @@ async fn everyday_desktop(spectrum: bool) {
                 tokio::time::sleep(Duration::from_millis(75)).await;
             }
             assert_eq!(
-                output(&state).detail.as_ref().unwrap().summary.title,
-                "Quiet"
+                output(&state)
+                    .detail
+                    .as_ref()
+                    .map(|d| d.summary.title.as_str()),
+                Some("Quiet"),
+                "Next recording: pending {} · output {:?} · playback {:?} · queue {:?}",
+                state.catalog.pending.is_some(),
+                output(&state).notice,
+                state
+                    .domains
+                    .player
+                    .state
+                    .playback_snapshot()
+                    .map(|s| (s.state, s.position)),
+                state.orders
             );
             assert_eq!(
                 state.domains.player.state.playback_generation,
@@ -1752,6 +1831,10 @@ async fn everyday_desktop(spectrum: bool) {
             );
             assert_eq!(state.domains.player.state.playback_attempt, attempt);
             assert_ne!(state.catalog.pending.as_ref().unwrap().id, original);
+            let (continued, recording) = remote_playback(&state)
+                .expect("continuous playback retains the remote session");
+            assert_eq!(continued, control_id);
+            assert_ne!(recording.id, track.id);
             assert_eq!(output(&state).sequence.visualizing, spectrum);
             advance(&mut state, false, 1000).await;
             eprintln!(

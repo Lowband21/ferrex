@@ -356,6 +356,20 @@ impl Room {
             return false;
         }
         screen.health = health;
+        if self.host == key
+            && let Some(run) = &mut self.order
+        {
+            match health {
+                PartyHealth::Ready | PartyHealth::BestEffort => {
+                    run.ready_host = screen
+                        .link
+                        .zip(self.occurrence)
+                        .map(|(link, occurrence)| (key, link, occurrence));
+                }
+                PartyHealth::Aligning | PartyHealth::Buffering => {}
+                _ => run.ready_host = None,
+            }
+        }
         true
     }
 }

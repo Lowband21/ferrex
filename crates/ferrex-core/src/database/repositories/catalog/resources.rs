@@ -56,16 +56,17 @@ impl PostgresCatalogRepository {
         tx: &mut PgConnection,
         corpus: &AuthorizedCorpus,
         manifest: &Manifest,
+        revision: i64,
     ) -> Result<Lease> {
         let id = Uuid::new_v4();
         sqlx::query!("DELETE FROM ferrex.catalog_leases WHERE account_id=$1 AND expires_at<=now()",
             corpus.account_id()).execute(&mut *tx).await?;
         let expires_at=sqlx::query_scalar!(
             "INSERT INTO ferrex.catalog_leases(id,account_id,policy_revision,corpus_revision,
-                  library_id,item_id,edition_id,rendition_id,manifest_revision,expires_at)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '4 hours') RETURNING expires_at",
+                  library_id,item_id,edition_id,rendition_id,manifest_revision,expires_at,progress_revision,resume_rank)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '4 hours',$10,nextval('ferrex.catalog_resume_sequence')) RETURNING expires_at",
             id,corpus.account_id(),corpus.policy_revision(),corpus.corpus_revision(),
-            manifest.target.library.0,manifest.target.item.0,manifest.edition.0,manifest.rendition.0,manifest.revision
+            manifest.target.library.0,manifest.target.item.0,manifest.edition.0,manifest.rendition.0,manifest.revision,revision
         ).fetch_one(tx).await?;
         Ok(Lease {
             id,

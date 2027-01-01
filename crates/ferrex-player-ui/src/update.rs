@@ -558,6 +558,7 @@ pub fn update(
         state,
     ));
     tasks.push(crate::domains::ui::catalog::synchronize(state));
+    tasks.push(crate::domains::ui::playback_ui::orders::synchronize(state));
     let in_step = crate::activity::in_step(state);
     let together = crate::activity::together(state);
     state.domains.player.state.in_step = in_step;

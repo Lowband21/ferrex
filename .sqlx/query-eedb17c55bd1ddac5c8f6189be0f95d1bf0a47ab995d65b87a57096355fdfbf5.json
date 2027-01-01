@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT i.family,l.continued_session,l.played_before_ms,l.playlist_station FROM ferrex.catalog_leases l JOIN ferrex.catalog_items i\n               ON i.library_id=l.library_id AND i.id=l.item_id\n             WHERE l.id=$1 AND l.account_id=$2 AND l.library_id=$3 AND l.item_id=$4\n               AND l.edition_id=$5 AND l.rendition_id=$6 AND l.manifest_revision=$7\n               AND l.policy_revision=$8 AND l.corpus_revision=$9\n               AND l.expires_at > clock_timestamp() FOR SHARE OF l",
+  "query": "SELECT i.family,l.continued_session,l.played_before_ms,l.playlist_station,l.resume_rank FROM ferrex.catalog_leases l JOIN ferrex.catalog_items i\n               ON i.library_id=l.library_id AND i.id=l.item_id\n             WHERE l.id=$1 AND l.account_id=$2 AND l.library_id=$3 AND l.item_id=$4\n               AND l.edition_id=$5 AND l.rendition_id=$6 AND l.manifest_revision=$7\n               AND l.policy_revision=$8 AND l.corpus_revision=$9\n               AND l.expires_at > clock_timestamp() FOR SHARE OF l",
   "describe": {
     "columns": [
       {
@@ -22,6 +22,11 @@
         "ordinal": 3,
         "name": "playlist_station",
         "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "resume_rank",
+        "type_info": "Int8"
       }
     ],
     "parameters": {
@@ -41,8 +46,9 @@
       false,
       true,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "b4a8d2a61c443e4df0e7a4fbf0ad57b0b98e283bf40940ccdb32f1ceb5dfe84c"
+  "hash": "eedb17c55bd1ddac5c8f6189be0f95d1bf0a47ab995d65b87a57096355fdfbf5"
 }

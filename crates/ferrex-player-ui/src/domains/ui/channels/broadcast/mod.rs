@@ -7,7 +7,7 @@ mod view;
 mod window;
 pub(crate) use playback::{
     active, can_jump, clocks, growing_position, intercept, label, quick_action,
-    release_screen, seek_bar, switching, titles, transport, window_time,
+    release_screen, return_hint, seek_bar, switching, titles, transport, window_time,
 };
 pub use timer::TimerField;
 pub(crate) use view::{Grid, controls, entry, grid, view};
@@ -320,6 +320,17 @@ fn live(state: &State) -> &Live {
 fn live_mut(state: &mut State) -> &mut Live {
     &mut state.domains.ui.state.channels.broadcast
 }
+pub(super) fn destination(state:&State,message:&Message)->Option<(Uuid,u64,String)>{
+    let Message::Player(playback::Action::Watch(target))=message else{return None;};
+    let live=live(state);
+    match *target {
+        Tune::Channel{channel}=>Some((channel,0,live.guide.as_ref()?.channels.iter()
+            .find(|s|s.id==channel)?.name.clone())),
+        Tune::Recording{recording}=>Some((recording,0,live.recorder.as_ref()?.recordings.iter()
+            .find(|r|r.id==recording)?.programme.title.clone())),
+    }
+}
+
 fn epoch(state: &State) -> Uuid {
     state.domains.ui.state.channels.epoch
 }

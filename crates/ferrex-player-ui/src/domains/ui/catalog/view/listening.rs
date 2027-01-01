@@ -298,22 +298,32 @@ fn builder<'a>(
     s: &'a Surface,
     rule: &'a CatalogRule,
 ) -> Element<'a, UiMessage> {
-    use ferrex_player_kit::{choice, toggle};
     let token = s.token();
     let send = move |input| {
         UiMessage::Catalog(Message::Click(token, Action::Lists(input)))
     };
-    let selected = s
-        .rule_sources()
+    playlist_fields(k, s.local_video(), rule, s.busy, send)
+}
+
+pub(crate) fn playlist_fields<'a>(
+    k: &Kit,
+    video: bool,
+    rule: &'a CatalogRule,
+    busy: bool,
+    send: impl Fn(Input) -> UiMessage + Copy + 'static,
+) -> Element<'a, UiMessage> {
+    use ferrex_player_kit::{choice, toggle};
+    use playlists::rule_sources as sources;
+    let selected = sources(video)
         .find(|(key, _)| *key == rule.view)
         .map(|(key, _)| key);
-    let source = choice(k, s.rule_sources(), selected.as_ref(), move |key| {
+    let source = choice(k, sources(video), selected.as_ref(), move |key| {
         send(Input::Source(key))
     })
     .id("playlist-source")
     .width(Length::Fill)
-    .disabled(s.busy);
-    let tag = s.is_tag(&rule.view);
+    .disabled(busy);
+    let tag = playlists::playlist_field(video, &rule.view);
     let prompt = if tag {
         "Filter value"
     } else {
@@ -328,7 +338,7 @@ fn builder<'a>(
         })
         .on_input(move |v| send(Input::Match(v)))
         .on_submit(send(Input::Smart))
-        .locked(s.busy);
+        .locked(busy);
     let stars = choice(
         k,
         [
@@ -343,7 +353,7 @@ fn builder<'a>(
         move |n| send(Input::Minimum(n)),
     )
     .id("playlist-stars")
-    .disabled(s.busy);
+    .disabled(busy);
     let filters = row![
         stars,
         toggle(
@@ -353,7 +363,7 @@ fn builder<'a>(
             send(Input::Favorites)
         )
         .id("playlist-favorites")
-        .on_press_maybe((!s.busy).then(|| send(Input::Favorites))),
+        .on_press_maybe((!busy).then(|| send(Input::Favorites))),
         toggle(
             k,
             "Unplayed only",
@@ -362,7 +372,7 @@ fn builder<'a>(
         )
         .id("playlist-unplayed")
         .on_press_maybe(
-            (!s.busy
+            (!busy
                 && !matches!(rule.view.as_str(), "recent" | "resume" | "top"))
             .then(|| send(Input::Unplayed))
         )
@@ -370,7 +380,7 @@ fn builder<'a>(
     .spacing(k.px(8.))
     .align_y(Alignment::Center)
     .wrap();
-    let note = if s.local_video() {
+    let note = if video {
         "These rules update the playlist as the library changes."
     } else {
         "Each group session uses your current matches. Sharing can reveal changes in what you listen to."
@@ -432,7 +442,7 @@ fn directory<'a>(
     let mut body = column![].spacing(k.px(12.));
     let mut actions = row![].spacing(k.px(6.)).align_y(Alignment::Center);
     let can_play = playback::source_ready(state, !s.local_video())
-        && (playback::can_start(state)
+        && (playback::can_select(state)
             || minimized(state)
                 && p.selected
                     .as_ref()

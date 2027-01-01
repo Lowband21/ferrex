@@ -440,12 +440,62 @@ pub(super) fn details(state: &State, device: &Device) -> String {
         return "Playback".into();
     };
     if session.control_only {
-        return "Now playing".into();
+        // The other device's item is a per-playback token. It must
+        // never be resolved through this account's video catalog.
+        if state.remote.you == Some(device.key)
+            && crate::domains::ui::catalog::remote_item(state)
+                .is_some_and(|live| live.id == session.item.id)
+            && let Some(name) = state
+                .domains
+                .player
+                .state
+                .display_title()
+                .filter(|name| !name.trim().is_empty())
+        {
+            return name.to_owned();
+        }
+        return match session.item.kind {
+            Kind::Audio => "Audio",
+            Kind::Video => "Video",
+        }
+        .into();
     }
     if let Some(channel) = &session.channel {
         return channel.title.as_str().to_owned();
     }
     title(state, &session.item)
+}
+
+/// Distinguish simultaneous players, including two copies of the same
+/// track. Use the timeline already sent for this device or group.
+pub(super) fn choice_line(state: &State, d: &Device) -> String {
+    if d.presence == Presence::Reconnecting {
+        return "Reconnecting…".into();
+    }
+    let name = details(state, d);
+    let (status, time) = if let Some(group) = d.group() {
+        (
+            if group.playing { "Playing" } else { "Paused" },
+            group.transport.as_ref().map(|t| t.timeline),
+        )
+    } else if let Some(s) = &d.state.session {
+        let status = match s.rendering {
+            Rendering::Loading => "Opening",
+            Rendering::Buffering => "Buffering",
+            Rendering::Playing => "Playing",
+            Rendering::Paused => "Paused",
+        };
+        (status, Some(s.timeline))
+    } else {
+        return name;
+    };
+    if let Some(t) = time {
+        let at =
+            server_now(state).map_or(t.position_us, |now| t.position_at(now));
+        format!("{status} · {} · {name}", devices::clock(at / 1_000_000))
+    } else {
+        format!("{status} · {name}")
+    }
 }
 
 fn tell(input: PlaybackInput) -> DomainMessage {
@@ -541,11 +591,7 @@ pub(crate) fn switcher<'a>(
                 } else {
                     choice.name.clone()
                 };
-                let detail = if d.presence == Presence::Reconnecting {
-                    "Reconnecting…".to_string()
-                } else {
-                    details(state, d)
-                };
+                let detail = choice_line(state, d);
                 Some(
                     item(&k, label)
                         .icon(glyph)

@@ -108,8 +108,8 @@ struct Pin {
 struct Index {
     items: BTreeMap<String, Pin>,
     pending: VecDeque<CatalogOfflineEvent>,
-    #[serde(default)]
-    lists: BTreeMap<String, lists::Collection>,
+    #[serde(flatten)]
+    lists: lists::Orders,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limit_gib: Option<u16>,
     last_use: i64,
@@ -611,7 +611,13 @@ impl Shelf {
             true
         });
         self.index.pending.retain(|e| allowed(&e.target.library));
-        self.index.lists.retain(|_, list| allowed(&list.library));
+        // A playlist title or order can itself disclose membership. Retire
+        // the whole snapshot on lost library access, keeping unrelated pins.
+        let remaining = &self.index.items;
+        self.index.lists.retain(|_, list| {
+            list.library.as_deref().is_none_or(allowed)
+                && list.keys.iter().all(|key| remaining.contains_key(key))
+        });
         self.current = Some((grant.clone(), enabled.to_vec(), days));
         self.deferred.clear();
         self.index.last_use = now;

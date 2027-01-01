@@ -97,7 +97,7 @@ fn removable(d: &Device, control: &Control) -> Option<(String, Event)> {
             if d.list.is_none() && d.shelf.tab(d) != Section::Files {
                 return None;
             }
-            let local = at.checked_sub(d.page * 50)? as usize;
+            let local = super::visible_slot(d.page, *at)?;
             let item = d.rows.get(local).filter(|item| &item.key == key)?;
             Some((
                 format!(
@@ -191,14 +191,20 @@ fn bytes(reserved: u64) -> String {
 
 fn copy_row(
     k: &Kit,
-    d: &Device,
+    state: &State,
     at: u32,
     item: &Entry,
     now: i64,
     online: bool,
     narrow: bool,
 ) -> View {
+    let d = &state.catalog.downloads;
     let available = !d.busy && d.reader.is_none() && d.saving.is_none();
+    let switch = d.reader.is_some()
+        && !d.busy
+        && d.saving.is_none()
+        && !reader::failed(d)
+        && crate::domains::ui::playback_ui::orders::can_switch_copy(state);
     let complete = item.byte_len > 0 && item.received == item.byte_len;
     let ready = complete && item.expires_ms > now;
     let position = if item.byte_len > 0 {
@@ -263,9 +269,9 @@ fn copy_row(
         let btn = action(k, play)
             .quiet()
             .id(format!("saved-play-{at}"))
-            .on_press_maybe(
-                available.then(|| send(Event::Open(at, item.key.clone()))),
-            );
+            .on_press_maybe((available || switch).then(|| {
+                send(Event::Open(at, item.key.clone(), d.list.clone()))
+            }));
         actions = actions.push(if narrow {
             btn.only_icon(Icon::Play)
         } else {
@@ -528,7 +534,7 @@ pub(super) fn view(state: &State) -> View {
             rows = rows
                 .push(copy_row(
                     k,
-                    d,
+                    state,
                     d.page * 50 + i as u32,
                     item,
                     now,

@@ -87,41 +87,85 @@ struct Page {
     before: Option<String>,
 }
 
-impl Surface {
-    pub(super) fn rule_sources(
-        &self,
-    ) -> impl Iterator<Item = (&'static str, &'static str)> {
-        let kind = if self.local_video() {
-            [
-                ("all", "Films and episodes"),
-                ("films", "Films"),
-                ("episodes", "Episodes"),
-            ]
-        } else {
-            [
-                ("all", "Songs and music videos"),
-                ("songs", "Songs"),
-                ("videos", "Music videos"),
-            ]
-        };
-        kind.into_iter()
-            .chain([
-                ("top", "Most played"),
-                ("recent", "Recently played"),
-                ("resume", "In progress"),
-                ("genres", "Genre"),
-            ])
-            .chain(
-                self.refinements()
-                    .iter()
-                    .copied()
-                    .filter(|(k, _)| *k != "genres"),
-            )
-    }
+fn fields(video: bool) -> &'static [(&'static str, &'static str)] {
+    Surface::family_filters(Some(if video { "mixed_video" } else { "music" }))
+}
 
+pub(super) fn rule_sources(
+    video: bool,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let kind = if video {
+        [
+            ("all", "Films and episodes"),
+            ("films", "Films"),
+            ("episodes", "Episodes"),
+        ]
+    } else {
+        [
+            ("all", "Songs and music videos"),
+            ("songs", "Songs"),
+            ("videos", "Music videos"),
+        ]
+    };
+    kind.into_iter()
+        .chain([
+            ("top", "Most played"),
+            ("recent", "Recently played"),
+            ("resume", "In progress"),
+            ("genres", "Genre"),
+        ])
+        .chain(
+            fields(video)
+                .iter()
+                .copied()
+                .filter(|(k, _)| *k != "genres"),
+        )
+}
+
+pub(crate) fn playlist_field(video: bool, view: &str) -> bool {
+    view == "genres" || fields(video).iter().any(|(key, _)| *key == view)
+}
+
+/// Creation and later changes have exactly the same tag and activity rules.
+pub(crate) fn change_rule(
+    video: bool,
+    draft: &mut CatalogRule,
+    input: ListInput,
+) -> bool {
+    use ListInput as I;
+    match input {
+        I::Source(source) if rule_sources(video).any(|(k, _)| k == source) => {
+            if playlist_field(video, &draft.view)
+                != playlist_field(video, source)
+                || playlist_field(video, source) && draft.view != source
+            {
+                draft.query.clear();
+            }
+            draft.view = source.into();
+            if matches!(source, "top" | "recent" | "resume") {
+                draft.unplayed_only = false;
+            }
+        }
+        I::Minimum(n) if n <= 5 => draft.minimum_rating = n,
+        I::Match(text)
+            if text.len() <= 256 && !text.chars().any(char::is_control) =>
+        {
+            draft.query = text
+        }
+        I::Favorites => draft.favorites_only = !draft.favorites_only,
+        I::Unplayed
+            if !matches!(draft.view.as_str(), "top" | "recent" | "resume") =>
+        {
+            draft.unplayed_only = !draft.unplayed_only
+        }
+        _ => return false,
+    }
+    true
+}
+
+impl Surface {
     pub(super) fn is_tag(&self, view: &str) -> bool {
-        view == "genres"
-            || self.refinements().iter().any(|(key, _)| *key == view)
+        playlist_field(self.local_video(), view)
     }
 }
 
@@ -328,40 +372,10 @@ pub(super) fn act(
                 s.notice = None;
                 return Some(Task::none());
             }
-            let mut draft = s.lists.draft.clone()?;
-            match input {
-                I::Source(source)
-                    if s.rule_sources().any(|(k, _)| k == source) =>
-                {
-                    if s.is_tag(&draft.view) != s.is_tag(source)
-                        || s.is_tag(source) && draft.view != source
-                    {
-                        draft.query.clear();
-                    }
-                    draft.view = source.into();
-                    if matches!(source, "top" | "recent" | "resume") {
-                        draft.unplayed_only = false;
-                    }
-                }
-                I::Minimum(n) if n <= 5 => draft.minimum_rating = n,
-                I::Match(text)
-                    if text.len() <= 256
-                        && !text.chars().any(char::is_control) =>
-                {
-                    draft.query = text
-                }
-                I::Favorites => draft.favorites_only = !draft.favorites_only,
-                I::Unplayed
-                    if !matches!(
-                        draft.view.as_str(),
-                        "top" | "recent" | "resume"
-                    ) =>
-                {
-                    draft.unplayed_only = !draft.unplayed_only
-                }
-                _ => return Some(Task::none()),
+            let video = s.local_video();
+            if !change_rule(video, s.lists.draft.as_mut()?, input) {
+                return Some(Task::none());
             }
-            s.lists.draft = Some(draft);
             s.notice = None;
             return Some(Task::none());
         }
@@ -606,6 +620,19 @@ pub(super) fn received(
     page: CatalogPlaylists,
     next: Option<CatalogCall>,
 ) -> Task<DomainMessage> {
+    // Library filters still author live rules. Once saved, the ordered
+    // collection is the editor for this same playlist and stable ID.
+    if s.lists.editing
+        && s.lists.from_browse
+        && let [created] = page.lists.as_slice()
+        && s.browser.enabled
+        && !created.imported
+        && let Ok(id) = uuid::Uuid::parse_str(&created.id)
+    {
+        s.lists = Panel::default();
+        s.nav.refresh();
+        return play_order_ui::open_created(id);
+    }
     s.lists.form = false;
     s.lists.from_browse = false;
     s.lists.draft = None;
@@ -672,6 +699,7 @@ fn play(
             order.from_playlist(publication.as_ref()?).ok()?;
             let mut cursor = Some(first);
             let mut selected = None;
+            let mut members = Vec::new();
             let mut count = 0;
             while let Some(call) = cursor.take() {
                 let result = connection.exchange(&call).await.ok()?;
@@ -681,6 +709,7 @@ fn play(
                 let mut rows = Vec::with_capacity(page.entries.len());
                 for e in page.entries {
                     count += 1;
+                    members.push(Uuid::parse_str(&e.id).ok()?);
                     if e.id == start {
                         selected = Some(count);
                     }
@@ -690,6 +719,9 @@ fn play(
                     return None;
                 }
                 cursor = result.next;
+            }
+            if !order.bind_playlist_members(members) {
+                return None;
             }
             if !start.is_empty() {
                 order.choose(selected?)?;

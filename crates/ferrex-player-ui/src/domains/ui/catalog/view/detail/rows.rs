@@ -199,7 +199,7 @@ impl Rail<'_> {
     fn view(self, state: &State, s: &Surface, plan: &DetailLayoutPlan) -> Part {
         let sizes = &state.domains.ui.state.size_provider;
         let may_play = self.plays
-            && playback::can_start(state)
+            && playback::can_select(state)
             && (!s.video_profile() || viewing::ready(state));
         let music = self.titles.iter().all(|t| t.kind.starts_with("music."));
         let items = self.titles.iter().enumerate().map(|(at, title)| {
@@ -280,7 +280,7 @@ fn line(
     } else {
         Line::default()
     };
-    let ready = playback::can_start(state)
+    let ready = playback::can_select(state)
         && playback::title_ready(state, title)
         && plays_here(title)
         && (!s.video_profile() || viewing::ready(state));
@@ -395,6 +395,7 @@ fn line(
     let actions =
         dock::row_actions(state, s, title, at).unwrap_or_else(|| play.into());
     row![actions, container(entry).width(Length::Fill)]
+        .push(track_menu::button(state, s, title, at))
         .spacing(kit.px(4.0))
         .align_y(iced::Alignment::Center)
         .into()

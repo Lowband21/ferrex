@@ -194,7 +194,11 @@ pub(crate) fn panel(state: &State) -> Option<Element<'_, DomainMessage>> {
                 "Play"
             })
             .on_press_maybe((available && ready).then(|| send(
-                Event::Open(d.page * 50 + index as u32, row.key.clone())
+                Event::Open(
+                    d.page * 50 + index as u32,
+                    row.key.clone(),
+                    d.list.clone()
+                )
             ))),
             button(if complete { "Renew" } else { "Continue" }).on_press_maybe(
                 (available && online)

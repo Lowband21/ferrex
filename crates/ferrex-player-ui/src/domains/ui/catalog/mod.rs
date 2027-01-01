@@ -4,6 +4,8 @@
 mod artwork;
 pub(crate) mod audioviz;
 pub(crate) mod collection_covers;
+pub(crate) mod order_bridge;
+use super::playback_ui::orders as play_order_ui;
 mod cover_editor;
 #[cfg(test)]
 mod desktop_tests;
@@ -15,6 +17,7 @@ mod following;
 pub(crate) mod media_keys;
 pub(crate) mod member;
 pub(crate) mod search;
+mod track_menu;
 pub(crate) use dock::{
     background_video, bar, minimize_audio, minimized, restore_video,
 };
@@ -57,8 +60,9 @@ use ferrex_presentation::catalog::{
 };
 use iced::{Subscription, Task, widget::image};
 pub(crate) use page::{details, has_page, new_library, page};
-pub(crate) use playback::remote_item;
+pub(crate) use playback::{remote_item, remote_playback};
 pub use playlists::ListInput;
+pub(crate) use playlists::{change_rule, playlist_field};
 pub use sequence::Transport;
 pub(crate) use sequence::overlay;
 use std::{
@@ -68,6 +72,7 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+pub(crate) use view::playlist_fields;
 pub(crate) use view::{browse_targets, library_content};
 
 const WINDOW: u16 = 12;
@@ -83,6 +88,7 @@ pub(crate) struct Controller {
     // Consent to replace a minimized player is scoped to its exact
     // installation and this playlist visit, including the selected repeat.
     after_listening: Option<(Visit, Uuid, Instant, ListInput)>,
+    after_station: Option<order_bridge::AfterStation>,
     docked: bool,
     feed: feed::Feed,
     collection_covers: collection_covers::Covers,
@@ -122,6 +128,7 @@ struct Surface {
     previous: Vec<CatalogCall>,
     detail: Option<CatalogDetail>,
     inline: view::detail::Inline,
+    track_menu: Option<track_menu::Anchor>,
     covers: HashMap<String, image::Handle>,
     pictures: artwork::Loader,
     mode: ViewMode,
@@ -186,6 +193,7 @@ impl Surface {
             previous: vec![],
             detail: None,
             inline: Default::default(),
+            track_menu: None,
             covers: HashMap::new(),
             pictures: Default::default(),
             mode: ViewMode::Posters,
@@ -322,7 +330,12 @@ impl Surface {
     }
 
     fn refinements(&self) -> &'static [(&'static str, &'static str)] {
-        match self.selected().map(|f| f.family.as_str()) {
+        Self::family_filters(self.selected().map(|f| f.family.as_str()))
+    }
+    fn family_filters(
+        family: Option<&str>,
+    ) -> &'static [(&'static str, &'static str)] {
+        match family {
             Some("music") => &[
                 ("composers", "Composers"),
                 ("works", "Works"),
@@ -400,6 +413,7 @@ impl Surface {
         self.session.as_ref()
     }
     fn clear_page(&mut self) {
+        self.track_menu = None;
         self.forget_windows();
         self.refining = false;
         self.room_controls = false;
@@ -1078,7 +1092,7 @@ impl Surface {
                     )
                     .ok()?
             }
-            Enqueue(_) => return None,
+            Enqueue(_) | GroupNext(_) => return None,
             Bitrate => {
                 self.audio_kbps = match self.audio_kbps {
                     None => Some(256),
@@ -1130,9 +1144,8 @@ impl Surface {
                 && detail.media.as_ref().is_some_and(|n| !n.video)
             {
                 let choice = detail
-                    .choices
-                    .iter()
-                    .find(|c| c.playable && c.content == "audio")?;
+                    .preferred_playback()
+                    .filter(|c| c.content == "audio")?;
                 session
                     .open(
                         &detail.summary,
@@ -1206,6 +1219,7 @@ pub enum Action {
     ConfirmRoom,
     Room(MusicRoom, RoomAction),
     Enqueue(bool),
+    GroupNext((Uuid, u64)),
     Spectrum,
     Bitrate,
     Downloads,
@@ -1256,7 +1270,9 @@ pub enum Message {
     Collected(Visit, Box<playlists::group::Outcome>),
     Ordered(Visit, Option<Arc<CatalogLineup>>),
     StartWindow(Visit, Option<Arc<sequence::FirstPage>>),
+    EpisodeOrder(Visit, bool, Option<Arc<sequence::FirstPage>>),
     Insert(Visit, Visit, bool, Option<Arc<CatalogLineup>>),
+    Track(track_menu::Event),
     QueueTrack(Visit, Visit, usize, String, bool),
     Transport(Visit, Transport),
     TimingSaved(Visit, Uuid, Box<Result<CatalogAnswer, HistoryError>>),
@@ -1267,6 +1283,7 @@ pub enum Message {
     Ready(Visit, Option<Arc<playback::Prepared>>),
     Listen(Visit, bool, Option<Arc<dock::Continuation>>),
     Continue(Visit, Option<Arc<dock::Continuation>>, Option<u64>),
+    OrderPrepared(Uuid, Option<Arc<dock::Continuation>>),
     Preloaded(Uuid, u64, Option<Arc<dock::Continuation>>),
     Guard(Uuid, bool),
     TextFiles(Uuid, Arc<playback::SubtitleFiles>),
@@ -1712,7 +1729,12 @@ fn synchronize_online(state: &mut State) -> Task<DomainMessage> {
         s.browser.restore_after_player = true;
     }
     let status = playback::synchronize(state);
-    let play = Task::batch([status, dock::advance(state), feed::sync(state)]);
+    let play = Task::batch([
+        status,
+        dock::advance(state),
+        feed::sync(state),
+        order_bridge::left_station(state),
+    ]);
     if let Some((visit, id, started, next)) =
         state.catalog.after_listening.take()
     {
@@ -1960,6 +1982,9 @@ pub(crate) fn update(
     state: &mut State,
     message: Message,
 ) -> DomainUpdateResult {
+    if super::playback_ui::orders::admit_catalog(state, &message) {
+        return none();
+    }
     if matches!(message, Message::ListeningFrame) {
         if let Some(display) = sequence::display(state)
             && let Some(player) = state.domains.player.state.video_opt.as_mut()
@@ -2097,6 +2122,10 @@ pub(crate) fn update(
         let guard = playback::tick(state);
         return done(Task::batch([guard, dock::preload(state)]));
     }
+    if let Message::OrderPrepared(id, song) = message {
+        playback::order_prepared(state, id, song);
+        return none();
+    }
     if let Message::Preloaded(id, slot, next) = message {
         dock::preloaded(state, id, slot, next);
         return none();
@@ -2134,6 +2163,7 @@ pub(crate) fn update(
     let playing = plays(state) && !minimized(state);
     let s = state.catalog.surface.as_mut().expect("checked controller");
     match message {
+        Message::Track(event) if !playing => track_menu::input(state, event),
         Message::QueueTrack(visit, output, slot, item, next)
             if visit == token && !playing =>
         {
@@ -2160,6 +2190,17 @@ pub(crate) fn update(
         {
             exchange::received(s, &event);
             none()
+        }
+        Message::EpisodeOrder(visit, replay, rows)
+            if visit == token && !playing && s.busy =>
+        {
+            s.busy = false;
+            if !sequence::episode::attach(s, rows) {
+                return none();
+            }
+            // Re-enter ordinary admission using the same exact visit and
+            // replay flag, including any intervening renderer changes.
+            update(state, Message::Click(visit, Action::Play(replay)))
         }
         Message::StartWindow(visit, rows) if visit == token && !playing => {
             s.busy = false;
@@ -2200,6 +2241,10 @@ pub(crate) fn update(
             done(desktop::seek(state, id, mode, stop, height))
         }
         Message::Click(visit, command) if visit == token && !playing => {
+            if s.track_menu.take().is_some() && matches!(command, Action::Back)
+            {
+                return none();
+            }
             if s.watch.visible()
                 && !matches!(command, Action::Mark(_) | Action::Back)
             {
@@ -2361,7 +2406,45 @@ pub(crate) fn update(
             if matches!(command, Action::Viewing) && !s.busy {
                 return viewing::start(state, None);
             }
+            if matches!(command, Action::Lists(ListInput::Index))
+                && !s.busy
+                && !s.lists.visible
+                && s.is_collection()
+                && play_order_ui::offered(state)
+            {
+                if let Some(detail) = s.detail.as_ref()
+                    && detail.summary.available
+                    && !detail.choices.is_empty()
+                    && let Some(target) =
+                        order_bridge::reference(&detail.summary.target)
+                {
+                    return done(play_order_ui::add_to_playlist(
+                        None,
+                        vec![target],
+                        false,
+                    ));
+                }
+                return done(Task::done(DomainMessage::Ui(
+                    play_order_ui::playlists(),
+                )));
+            }
             if matches!(command, Action::SaveCollection) && !s.busy {
+                if play_order_ui::offered(state)
+                    && let Some(detail) = &s.detail
+                    && let Some(target) =
+                        order_bridge::reference(&detail.summary.target)
+                {
+                    let order = match detail.summary.kind.as_str() {
+                        "music.release" => Some("album"),
+                        "music.artist" => Some("songs"),
+                        "tv.season" => sequence::preferred(detail).map(|v| v.0),
+                        _ => None,
+                    };
+                    let season = detail.summary.kind == "tv.season";
+                    return done(play_order_ui::save_catalog(
+                        state, target, order, season,
+                    ));
+                }
                 return member::save(state);
             }
             if let Action::Theme(index) = command {
@@ -2385,7 +2468,42 @@ pub(crate) fn update(
             if let Action::Lists(ListInput::SaveDocked(output)) = command {
                 return done(playlists::save_docked(state, output));
             }
+            if let Action::GroupNext(scope) = command {
+                let Some(detail) = s.detail.as_ref().filter(|d| {
+                    !s.busy
+                        && d.summary.available
+                        && d.choices
+                            .iter()
+                            .any(|choice| choice.playable && choice.available)
+                }) else {
+                    return none();
+                };
+                let Some(item) =
+                    order_bridge::reference(&detail.summary.target)
+                else {
+                    return none();
+                };
+                let target =
+                    ferrex_core::api::types::catalog::PlayTarget::catalog(item);
+                return done(play_order_ui::offer_item(state, target, scope));
+            }
             if let Action::Enqueue(next) = command {
+                if play_order_ui::offered(state)
+                    && !s.busy
+                    && let Some(target) = s.detail.as_ref().and_then(|d| {
+                        order_bridge::reference(&d.summary.target)
+                    })
+                {
+                    let place = if next {
+                        play_order_ui::Place::Next
+                    } else {
+                        play_order_ui::Place::Append
+                    };
+                    return play_order_ui::apply(
+                        state,
+                        play_order_ui::Action::AddCatalog(target, place),
+                    );
+                }
                 return done(
                     dock::request_insert(state, next).unwrap_or_default(),
                 );
@@ -2414,6 +2532,15 @@ pub(crate) fn update(
                         }))
                 {
                     return none();
+                }
+                if state.domains.settings.playback.auto_play_next
+                    && play_order_ui::offered(state)
+                    && let Some(task) = sequence::episode::prepare(
+                        state.catalog.surface.as_mut().unwrap(),
+                        replay,
+                    )
+                {
+                    return done(task);
                 }
                 state.catalog.surface.as_mut().unwrap().replay = replay;
             }
@@ -2915,6 +3042,11 @@ pub(super) fn playlist_changed(
 }
 
 pub(crate) fn playlist_station(state: &State, visit: Visit) -> Option<Uuid> {
+    if let Some(station) =
+        super::collections::ordered::station(state, visit.0, visit.1)
+    {
+        return Some(station);
+    }
     let s = active(state)?;
     if !visible(state)
         || s.busy

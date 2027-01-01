@@ -239,9 +239,15 @@ pub(crate) fn toolbar(state: &State) -> Option<Toolbar> {
         back: (!titles || s.origin.is_some()).then(|| s.click(Action::Back)),
         music: s.music(),
         music_tabs: s.music_tabs(),
-        playlists: s
-            .is_collection()
-            .then(|| s.click(Action::Lists(ListInput::Index))),
+        playlists: s.is_collection().then(|| {
+            // The toolbar always opens the directory. Adding the
+            // displayed title is an explicit action in the detail view.
+            if s.music() || play_order_ui::offered(state) {
+                play_order_ui::playlists()
+            } else {
+                s.click(Action::Lists(ListInput::Index))
+            }
+        }),
         draft: s
             .can_draft_from_browse()
             .then(|| s.click(Action::Lists(ListInput::Draft))),

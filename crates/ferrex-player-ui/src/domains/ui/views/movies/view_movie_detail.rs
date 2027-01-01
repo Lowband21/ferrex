@@ -352,7 +352,7 @@ fn movie_actions(
     };
     // The page's controller shows these facts; a press steps it (I2).
     let (view, gate) = page::shown(state, page::DetailSite::Movie, &facts);
-    page::standard_actions(
+    let mut actions = page::standard_actions(
         &view,
         &targets,
         watch.as_ref(),
@@ -368,7 +368,9 @@ fn movie_actions(
         BarScope::Title,
         Vec::new(),
         Some(gate),
-    )
+    );
+    crate::domains::ui::playback_ui::orders::detail_actions(state, media_id, &mut actions);
+    actions
 }
 
 fn movie_fact_panel(

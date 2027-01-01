@@ -229,6 +229,14 @@ pub(super) async fn saved_album(endpoint: &str, library: LibraryId) {
         let task = downloads::toggle(&mut state);
         drive(&mut state, task).await;
     }
+    // A download may still be authorized when even cached library
+    // browsing has expired. Exercise the real grant-lapse transition.
+    if state.content_access.is_some() {
+        let elapsed = fixture::lapse(&mut state, 1000);
+        drive(&mut state, elapsed).await;
+    }
+    assert!(state.content_access.is_none());
+    assert!(!crate::domains::ui::playback_ui::orders::offered(&state));
     // Offline surfaces are private to the registered main window.
     state.windows.set(
         crate::domains::ui::windows::WindowKind::Main,
@@ -295,6 +303,24 @@ pub(super) async fn saved_album(endpoint: &str, library: LibraryId) {
     let attempt = state.domains.player.state.playback_attempt;
     let generation = state.domains.player.state.playback_generation;
     control(&mut state, PlayerMessage::Pause).await;
+    let paused = std::time::Instant::now();
+    loop {
+        control(&mut state, PlayerMessage::PlaybackEventsReady).await;
+        if state
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .is_some_and(|p| p.state == PlaybackState::Paused)
+        {
+            break;
+        }
+        assert!(
+            paused.elapsed() < std::time::Duration::from_secs(5),
+            "saved playback didn't pause"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
     let mut capture =
         if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
             use iced::advanced::renderer::Headless;
@@ -334,6 +360,8 @@ pub(super) async fn saved_album(endpoint: &str, library: LibraryId) {
         assert_eq!(state.domains.player.state.playback_generation, generation);
     }
     assert!(state.catalog.downloads.timed_lyrics());
+    let (saved_id, _) =
+        crate::media_keys::check_transport(&state, (false, true), None);
     click(&mut state, "saved-next").await;
     let change = std::time::Instant::now();
     loop {
@@ -346,6 +374,7 @@ pub(super) async fn saved_album(endpoint: &str, library: LibraryId) {
                 .playback_snapshot()
                 .is_some_and(|p| {
                     p.target.is_audio_only()
+                        && p.first_playing_position.is_some()
                         && p.is_playing()
                         && p.position >= std::time::Duration::from_millis(250)
                 })
@@ -362,8 +391,65 @@ pub(super) async fn saved_album(endpoint: &str, library: LibraryId) {
         state.connection.state(),
         Some(ConnectionState::Unavailable { .. })
     ));
+    drop(crate::media_keys::check_transport(
+        &state,
+        (true, false),
+        Some(saved_id),
+    ));
     eprintln!(
         "Offline order advanced with local sound, controls and timed lyrics"
+    );
+    // Switch from a minimized saved recording to a different saved copy
+    // while disconnected. The first prompt is cancelled on the old output.
+    control(&mut state, PlayerMessage::Pause).await;
+    let original = state.domains.player.state.playback_attempt;
+    click(&mut state, "music-minimize").await;
+    if !state.catalog.downloads.shown {
+        let task = downloads::toggle(&mut state);
+        drive(&mut state, task).await;
+    }
+    click(&mut state, "saved-play-0").await;
+    assert_eq!(state.domains.player.state.playback_attempt, original);
+    if let Some((renderer, dir)) = &mut capture {
+        desktop_tests::draw(
+            renderer,
+            &mut state,
+            &dir.join("saved-switch.jpg"),
+        );
+    }
+    click(&mut state, "queue-cancel").await;
+    assert_eq!(state.catalog.downloads.checked_song(), Some("Quiet"));
+    assert_eq!(state.domains.player.state.playback_attempt, original);
+    click(&mut state, "saved-play-0").await;
+    click(&mut state, "queue-confirm").await;
+    let started = std::time::Instant::now();
+    loop {
+        control(&mut state, PlayerMessage::PlaybackEventsReady).await;
+        if state.domains.player.state.playback_attempt != original
+            && state.catalog.downloads.checked_song() == Some("Calibration")
+            && state
+                .domains
+                .player
+                .state
+                .playback_snapshot()
+                .is_some_and(|s| s.is_playing())
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(12),
+            "saved replacement did not start"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+    }
+    assert!(matches!(
+        state.connection.state(),
+        Some(ConnectionState::Unavailable { .. })
+    ));
+    assert!(state.content_access.is_none());
+    assert!(state.orders.queue_id().is_none());
+    eprintln!(
+        "A cancelled switch kept the saved track. A confirmed switch played the selected copy offline."
     );
     fixture::unbind(&mut state);
     drive(&mut state, Task::none()).await;

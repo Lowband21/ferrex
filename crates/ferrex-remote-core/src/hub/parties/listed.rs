@@ -18,14 +18,38 @@ impl Room {
             .is_some_and(|o| o.plan.source.listed.is_some())
     }
 
+    // Starting a decoder and correcting an already audible clock both
+    // report Aligning. Only the latter can keep a listing alive. Transfers
+    // still require a settled successor and redemption rechecks access.
+    fn listening(&self, screen: &Screen) -> bool {
+        screen.link.is_some()
+            && !self.excluded(screen.key)
+            && (matches!(
+                screen.health,
+                PartyHealth::Ready | PartyHealth::BestEffort
+            ) || (screen.key == self.host
+                && matches!(
+                    screen.health,
+                    PartyHealth::Aligning | PartyHealth::Buffering
+                )
+                && self.order.as_ref().and_then(|o| o.ready_host).is_some_and(
+                    |(host, link, occurrence)| {
+                        screen.key == host
+                            && screen.link == Some(link)
+                            && self.occurrence == Some(occurrence)
+                    },
+                )))
+    }
+
     pub(super) fn offering(&self) -> bool {
         self.listed()
             && !self.blocked
             && self.queue.is_empty()
             && self.screens.len() < MAX_SCREENS
-            && self.screens.iter().any(|s| {
-                s.key == self.host && s.can_host && self.order_successor(s)
-            })
+            && self
+                .screens
+                .iter()
+                .any(|s| s.key == self.host && s.can_host && self.listening(s))
     }
 
     pub(super) fn lists(&self, collection: Uuid) -> bool {
@@ -147,14 +171,7 @@ impl HubCore {
                 let listening = room
                     .screens
                     .iter()
-                    .filter(|s| {
-                        s.link.is_some()
-                            && !room.excluded(s.key)
-                            && matches!(
-                                s.health,
-                                PartyHealth::Ready | PartyHealth::BestEffort
-                            )
-                    })
+                    .filter(|s| room.listening(s))
                     .map(|s| s.key.account_id)
                     .collect::<std::collections::BTreeSet<_>>()
                     .len() as u32;

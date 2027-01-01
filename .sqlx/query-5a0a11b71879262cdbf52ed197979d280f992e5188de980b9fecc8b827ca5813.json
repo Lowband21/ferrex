@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT old.id AS \"lease!\",old.expires_at,\n                              coalesce(old.continued_session,old.id) AS \"history!\",old.resume_rank,\n                              coalesce(q.position_ms,0) AS \"position!\",\n                              greatest(old.played_before_ms,coalesce(h.played_ms,0)) AS \"earned!\"\n                         FROM ferrex.catalog_play_queues q\n                         JOIN ferrex.catalog_leases old ON old.id=q.lease_id AND old.account_id=q.account_id\n                           AND old.library_id=q.library_id AND old.item_id=q.active_item\n                           AND old.manifest_revision=q.manifest_revision\n                         JOIN ferrex.catalog_leases dest ON dest.id=$5 AND dest.account_id=old.account_id\n                           AND dest.library_id=old.library_id AND dest.edition_id=old.edition_id\n                           AND dest.item_id=old.item_id AND dest.manifest_revision=old.manifest_revision\n                           AND dest.rendition_id=old.rendition_id AND dest.continued_session IS NULL\n                           AND old.playlist_occurrence IS NULL AND dest.playlist_occurrence IS NULL\n                           AND dest.playlist_station IS NOT DISTINCT FROM old.playlist_station\n                           AND dest.playlist_listens=old.playlist_listens AND dest.playlist_revision=0\n                           AND (dest.progress_revision IS NULL OR dest.progress_revision=$8)\n                         JOIN ferrex.catalog_editions e ON e.library_id=dest.library_id\n                           AND e.id=dest.edition_id AND e.revision=dest.manifest_revision\n                         LEFT JOIN ferrex.catalog_positions p ON p.account_id=q.account_id AND p.library_id=q.library_id\n                           AND p.item_id=q.active_item AND p.edition_id=dest.edition_id\n                         LEFT JOIN ferrex.catalog_history h ON h.account_id=q.account_id\n                           AND h.session_id=coalesce(old.continued_session,old.id)\n                        WHERE q.account_id=$1 AND q.library_id=$2 AND q.id=$3 AND q.sequence=$4 AND NOT q.synchronized AND NOT q.finished AND dest.id<>old.id AND dest.expires_at>clock_timestamp() AND old.expires_at>clock_timestamp()\n                          AND dest.policy_revision=$6 AND dest.corpus_revision=$7\n                          AND old.policy_revision=$6 AND old.corpus_revision=$7 AND CASE WHEN dest.playlist_station IS NULL THEN coalesce(p.revision,0) ELSE 0 END=$8\n                          AND NOT EXISTS (SELECT FROM ferrex.catalog_history past WHERE past.session_id=$5 AND past.account_id=$1)\n                        FOR UPDATE OF old,dest,q",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "lease!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 2,
+        "name": "history!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "resume_rank",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "position!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "earned!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "5a0a11b71879262cdbf52ed197979d280f992e5188de980b9fecc8b827ca5813"
+}

@@ -23,13 +23,15 @@ Choose **Shuffle album** (under **More** on smaller windows) to start with a ran
 
 ## Listen while browsing
 
-**Play album** leaves you on the album with a playback bar at the bottom. Open **Now playing** to see **Artwork** and **Up Next**. You can return to browsing while playback continues. Ferrex remembers your last available panel. Select a linked artist or album to open its page.
+**Play album** leaves you on the album with a playback bar at the bottom. Open **Now playing** and use the disc for **Artwork** or the list for **Up Next**. Point at a panel icon or focus it with Tab to see its name. You can return to browsing while playback continues. Ferrex remembers your last available panel. Select a linked artist or album to open its page.
 
 When a timed lyric file is available, **Lyrics** follows the current line. Select a line to jump to it. After browsing other lines, choose **Follow along** to return to the current one. Use **Lyrics earlier** or **Lyrics later** if the words are out of step. Open **Playback settings** without leaving the song.
 
 Choose **Visualizer** for **Bar**, **Circle Split**, **String**, **Wave** or **Polygon**. Use **Fullscreen** to expand the view. If an output cannot provide audio to the visualizer, playback continues. Choose **Artwork** to return to the cover.
 
 On Linux desktop, system media controls follow local playback. Use [Devices](/start/devices/) to control another screen.
+
+Choose the history icon (**Recent queues**) in **Playlists** to pick up an earlier session. To put a movie between songs, see [Make a queue for this session](/start/playback/#make-a-queue-for-this-session).
 
 ## Listen offline on desktop
 
@@ -55,7 +57,7 @@ After upgrading, a normal scan checks existing albums for local pictures. The op
 
 Choose **Series**, **Films** or **Episodes** in the library menu. Open a series to check the next episode and its resume time. Use **Seasons** to pick another episode. When the library has a story order, check it for films or specials that belong between episodes.
 
-On an episode page, **This season** shows nearby episodes when Ferrex can place that cut in the season. Open a different episode without starting it, or choose **View season** to see the full order. Your spoiler settings also apply here.
+On an episode page, **This season** shows nearby episodes when Ferrex can place that cut in the season. Open a different episode without starting it, or choose **View season** to see the full order. Your spoiler settings also apply here. In the [playback queue](/start/playback/#make-a-queue-for-this-session), expand the season to see individual episodes. A numbering gap or unavailable episode can interrupt automatic progression.
 
 To change watched status for your account, open a film or episode and choose **Mark watched** or **Mark unwatched**. Check **More** if the action is hidden. Marking an item watched removes it from Continue without erasing your position or earlier plays. Open the item to resume it. A new partial playback returns it to Continue.
 

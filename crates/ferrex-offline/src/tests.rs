@@ -609,3 +609,83 @@ fn downloaded_album_preserves_the_release_order_across_reopen_and_playlist_edits
     s.remove_list(&album.id).unwrap();
     assert_eq!(s.page(None, 0, 50).unwrap().rows.len(), 2);
 }
+
+#[test]
+fn mixed_collection_pins_require_all_libraries_and_preserve_each_repeat() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_key();
+    let mut s = start(dir.path(), &secret);
+    let mut audience = grant();
+    audience.permitted_libraries.push(id(20));
+    let libraries = audience.permitted_libraries.clone();
+    s.reconcile(&audience, &libraries, 7).unwrap();
+    let a = s.begin(copy(32), None).unwrap().key;
+    s.append(&a, &id(5), 0, &[0; 32]).unwrap();
+    let mut second = copy(32);
+    second.title.target.library = id(20);
+    second.permit = id(22);
+    let b = s.begin(second, None).unwrap().key;
+    assert_ne!(a, b);
+    let order = vec![a.clone(), b.clone(), a.clone()];
+    assert_eq!(
+        s.save_collection(id(40), "Trip".into(), order.clone(), false),
+        Err(Error::Incomplete)
+    );
+    s.append(&b, &id(22), 0, &[1; 32]).unwrap();
+    assert_eq!(
+        s.save_order(id(3), id(40), "Legacy".into(), order.clone(), false),
+        Err(Error::Denied)
+    );
+    s.save_list(id(3), id(40), "One library".into(), vec![a.clone()])
+        .unwrap();
+    s.save_collection(id(40), "Trip".into(), order.clone(), false)
+        .unwrap();
+    let local = s.page(None, 0, 10).unwrap();
+    assert_eq!(local.lists.len(), 2);
+    let key = local
+        .lists
+        .iter()
+        .find(|l| l.name == "Trip")
+        .unwrap()
+        .id
+        .clone();
+    let third = s.order(Some(&key), 2, &a).unwrap().steps.remove(2);
+    s.checkpoint_step(&third, &id(5), 5400, 4000, false, true)
+        .unwrap();
+    assert!(s.pending().unwrap().is_none());
+    let encoded = serde_json::to_value(&s.index).unwrap();
+    assert_eq!(encoded["lists"].as_object().unwrap().len(), 1);
+    assert_eq!(encoded["collection_orders"].as_object().unwrap().len(), 1);
+    let mut legacy = encoded;
+    legacy.as_object_mut().unwrap().remove("collection_orders");
+    assert!(
+        serde_json::from_value::<Index>(legacy)
+            .unwrap()
+            .valid_lists()
+    );
+    drop(s);
+    let mut s = Shelf::open(
+        dir.path(),
+        secret.to_vec(),
+        id(4),
+        id(1),
+        id(2),
+        3 * BLOCK,
+    )
+    .unwrap();
+    s.reconcile(&audience, &libraries, 7).unwrap();
+    s.save_collection(id(40), "Trip".into(), order, false)
+        .unwrap();
+    let rows = s.page(Some(&key), 0, 10).unwrap().rows;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].resume_ms, None);
+    assert_eq!(rows[1].key, b);
+    assert_eq!(rows[2].resume_ms, Some(5400));
+    s.reconcile(&grant(), &[id(3)], 7).unwrap();
+    let remaining = s.page(None, 0, 10).unwrap();
+    assert_eq!(remaining.lists.len(), 1);
+    assert_eq!(remaining.lists[0].name, "One library");
+    assert!(s.order(Some(&key), 0, &a).is_err());
+    assert!(s.open_item(&b).is_err());
+    assert!(s.open_item(&a).is_ok());
+}

@@ -2,35 +2,162 @@
 //! from the following occurrence until the final receipt arrives.
 use super::*;
 
+// The preload token identifies a single network request. Neither the
+// selected queue occurrence nor the progress writer changes on delivery.
+pub(super) struct Lookahead {
+    id: Uuid,
+    proposal: play_order_ui::Transition,
+    spectrum: bool,
+    kbps: Option<u16>,
+    song: Option<Arc<dock::Continuation>>,
+}
+
+impl Lookahead {
+    fn fits(&self, state: &State, s: &Surface) -> bool {
+        self.proposal.fits(state)
+            && self.spectrum == s.sequence.spectrum
+            && self.kbps == s.audio_kbps
+            && self.song.as_ref().is_none_or(|r| r.prepared.fresh())
+    }
+}
+
+pub(in super::super) fn preload_order(
+    state: &mut State,
+) -> Task<DomainMessage> {
+    let Some(s) = state.catalog.output() else {
+        return Task::none();
+    };
+    if state
+        .catalog
+        .pending
+        .as_ref()
+        .and_then(|p| p.lookahead.as_ref())
+        .is_some_and(|a| a.fits(state, s))
+    {
+        return Task::none();
+    }
+    let Some(proposal) = play_order_ui::Transition::candidate(state) else {
+        return Task::none();
+    };
+    let Some(session) = s.session().cloned() else {
+        return Task::none();
+    };
+    let (spectrum, kbps) = (s.sequence.spectrum, s.audio_kbps);
+    let connection = s.connection.clone();
+    let grant = s.grant.clone();
+    let Some(p) = state
+        .catalog
+        .pending
+        .as_mut()
+        .filter(|p| !p.completed && !p.uncertain && p.active.is_some())
+    else {
+        return Task::none();
+    };
+    let id = Uuid::new_v4();
+    p.lookahead = Some(Lookahead {
+        id,
+        proposal,
+        spectrum,
+        kbps,
+        song: None,
+    });
+    Task::perform(
+        async move {
+            let (start, source) =
+                proposal.authorize(connection.clone(), grant).await?;
+            order_bridge::open(
+                session, connection, start, source, kbps, spectrum, true,
+            )
+            .await
+        },
+        move |song| msg(Message::OrderPrepared(id, song)),
+    )
+}
+
+pub(in super::super) fn order_prepared(
+    state: &mut State,
+    id: Uuid,
+    song: Option<Arc<dock::Continuation>>,
+) {
+    if let Some(p) = state
+        .catalog
+        .pending
+        .as_mut()
+        .filter(|p| p.active.is_some() && !p.completed)
+        && let Some(a) = p.lookahead.as_mut().filter(|a| a.id == id)
+    {
+        a.song = song;
+    }
+}
+
+enum Destination {
+    Lineup { current: u64, next: u64 },
+    Order(play_order_ui::Transition),
+}
+
 pub(super) struct Armed {
     ticket: Uuid,
-    current: u64,
-    next: u64,
+    destination: Destination,
     spectrum: bool,
     song: Arc<dock::Continuation>,
     source: PlaybackSource,
 }
 
-fn eligible(s: &Surface, arm: &Armed) -> bool {
+fn eligible(state: &State, s: &Surface, arm: &Armed) -> bool {
     let sequence = &s.sequence;
-    sequence.next.is_none()
-        && arm.spectrum == sequence.spectrum
-        && arm.song.prepared.fresh()
-        && sequence
-            .lineup
-            .current()
-            .is_some_and(|c| c.number == arm.current)
-        && sequence.lineup.upcoming().is_some_and(|c| {
-            c.number == arm.next
-                && c.title.target == arm.song.detail.summary.target
-        })
-        && sequence.prepared.as_ref().is_some_and(|(slot, song)| {
-            *slot == arm.next && Arc::ptr_eq(&arm.song, song)
-        })
+    if sequence.next.is_some()
+        || arm.spectrum != sequence.spectrum
+        || !arm.song.prepared.fresh()
+    {
+        return false;
+    }
+    match arm.destination {
+        Destination::Order(proposal) => state
+            .catalog
+            .pending
+            .as_ref()
+            .and_then(|p| p.lookahead.as_ref())
+            .is_some_and(|a| {
+                a.proposal == proposal
+                    && a.fits(state, s)
+                    && order_bridge::reference(&arm.song.detail.summary.target)
+                        == Some(proposal.target())
+                    && a.song
+                        .as_ref()
+                        .is_some_and(|song| Arc::ptr_eq(&arm.song, song))
+            }),
+        Destination::Lineup { current, next } => {
+            !play_order_ui::owns(state)
+                && sequence
+                    .lineup
+                    .current()
+                    .is_some_and(|c| c.number == current)
+                && sequence.lineup.upcoming().is_some_and(|c| {
+                    c.number == next
+                        && c.title.target == arm.song.detail.summary.target
+                })
+                && sequence.prepared.as_ref().is_some_and(|(slot, song)| {
+                    *slot == next && Arc::ptr_eq(&arm.song, song)
+                })
+        }
+    }
 }
 
-fn candidate(s: &Surface) -> Option<Armed> {
-    let (number, song) = s.sequence.prepared.as_ref()?;
+fn candidate(state: &State, s: &Surface) -> Option<Armed> {
+    let current = s.sequence.lineup.current()?;
+    let (destination, song) = if play_order_ui::owns(state) {
+        let a = state.catalog.pending.as_ref()?.lookahead.as_ref()?;
+        (Destination::Order(a.proposal), a.song.as_ref()?)
+    } else {
+        let (next, song) = s.sequence.prepared.as_ref()?;
+        (
+            Destination::Lineup {
+                current: current.number,
+                next: *next,
+            },
+            song,
+        )
+    };
     let next = &song.prepared;
     if next.playback.video
         || !next.fresh()
@@ -44,7 +171,6 @@ fn candidate(s: &Surface) -> Option<Armed> {
     {
         return None;
     }
-    let current = s.sequence.lineup.current()?;
     // A replay of the exact same item needs the preceding position receipt
     // before its next lease is opened. Use the ordinary confirmed path.
     if current.title.target == song.detail.summary.target {
@@ -52,8 +178,7 @@ fn candidate(s: &Surface) -> Option<Armed> {
     }
     let arm = Armed {
         ticket: Uuid::new_v4(),
-        current: current.number,
-        next: *number,
+        destination,
         spectrum: s.sequence.spectrum,
         song: song.clone(),
         source: PlaybackSource::new(next.local.url().clone())
@@ -64,7 +189,7 @@ fn candidate(s: &Surface) -> Option<Armed> {
             .with_music_format(next.music_format(song.detail.media.as_ref()))
             .with_title(song.detail.summary.title.clone()),
     };
-    eligible(s, &arm).then_some(arm)
+    eligible(state, s, &arm).then_some(arm)
 }
 
 pub(super) fn synchronize(state: &mut State) -> Option<Task<DomainMessage>> {
@@ -95,7 +220,7 @@ pub(super) fn synchronize(state: &mut State) -> Option<Task<DomainMessage>> {
     });
     if let Some(armed) = &p.armed {
         let crossed = snapshot.state == PlaybackState::Loading;
-        if eligible(surface, armed)
+        if eligible(state, surface, armed)
             && !p.uncertain
             && (crossed || playing && near)
         {
@@ -116,9 +241,11 @@ pub(super) fn synchronize(state: &mut State) -> Option<Task<DomainMessage>> {
         s.sequence.prepared = None;
         s.sequence.probing = None;
     } else if playing
+        && !crate::remote::party::active(state)
+        && !crate::remote::party::sharing_order(state)
         && near
         && !p.uncertain
-        && let Some(arm) = candidate(surface)
+        && let Some(arm) = candidate(state, surface)
         && state
             .domains
             .player
@@ -137,18 +264,46 @@ fn commit(state: &mut State, ticket: Uuid) -> Option<Task<DomainMessage>> {
     let old = state.catalog.pending.as_mut()?;
     let attempt = old.attempt;
     let arm = old.armed.take()?;
-    let s = state.catalog.output_mut()?;
+    let s = state.catalog.output()?;
     if ticket != arm.ticket
-        || !eligible(s, &arm)
-        || !s.sequence.lineup.commit_upcoming(arm.current, arm.next)
+        || !eligible(state, s, &arm)
+        || !matches!(s.nav.visit().route, CatalogRoute::Playing { .. })
     {
         return None;
     }
     let detail = &arm.song.detail;
     let target = &detail.summary.target;
-    if !matches!(s.nav.visit().route, CatalogRoute::Playing { .. }) {
-        return None;
-    }
+    let independent = match arm.destination {
+        Destination::Lineup { current, next } => {
+            let s = state.catalog.output_mut()?;
+            if !s.sequence.lineup.commit_upcoming(current, next) {
+                return None;
+            }
+            false
+        }
+        Destination::Order(proposal) => {
+            // The native player hosts only the current recording. All
+            // remaining rows and edits belong to the mixed order.
+            let mut lineup = CatalogLineup::default();
+            if !lineup.insert(vec![detail.summary.clone()], false) {
+                return None;
+            }
+            let grant = &state.catalog.output()?.grant;
+            let version = arm
+                .song
+                .prepared
+                .plan
+                .summary(grant)
+                .ok()?
+                .rendition
+                .parse()
+                .ok()?;
+            let independent = proposal.advance(state, version)?;
+            state.catalog.output_mut()?.sequence.lineup = lineup;
+            independent
+        }
+    };
+    let s = state.catalog.output_mut()?;
     let from = s.nav.back(s.nav.visit().serial)?;
     s.nav.back(from.serial)?;
     let next = s.nav.push(
@@ -184,6 +339,7 @@ fn commit(state: &mut State, ticket: Uuid) -> Option<Task<DomainMessage>> {
         sequence::panels::present(s, panel);
     }
     let mut now = Session::for_source(s, arm.song.prepared.clone(), attempt);
+    now.independent = independent;
     let player = &mut state.domains.player.state;
     player.last_valid_duration =
         arm.song.prepared.playback.duration_ms.unwrap_or_default() as f64
@@ -191,7 +347,9 @@ fn commit(state: &mut State, ticket: Uuid) -> Option<Task<DomainMessage>> {
     player.pending_resume_position = None;
     player.set_playback_source(arm.source);
     let mut old = state.catalog.pending.take()?;
+    now.remote_session = old.remote_session;
     old.completed = true;
+    old.lookahead = None;
     old.active = None;
     old.writer.finish();
     let flush = old.write(true);

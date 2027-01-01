@@ -491,15 +491,63 @@ pub(super) fn draw(
     state: &mut State,
     path: &std::path::Path,
 ) {
-    draw_at(renderer, state, path, None)
+    draw_at(renderer, state, path, Pointer::Idle)
+}
+
+enum Pointer {
+    Idle,
+    Jump(iced::Point),
+    Hint(iced::Point),
+}
+
+/// Point at the actual control and advance the redraw clock past the
+/// tooltip delay, without holding the running decoder or blocking input.
+pub(super) fn draw_hint(
+    renderer: &mut iced::Renderer,
+    state: &mut State,
+    path: &std::path::Path,
+    id: &'static str,
+) {
+    let window = state.windows.get(WindowKind::Main).unwrap();
+    let position = {
+        use iced::advanced::widget::{Id, Operation, operation};
+        use iced_test::Selector;
+        let mut ui = iced_runtime::UserInterface::build(
+            crate::view::view(state, window),
+            state.window_size,
+            iced_runtime::user_interface::Cache::default(),
+            renderer,
+        );
+        let target = Id::new(id);
+        let mut finder = target.find();
+        ui.operate(renderer, &mut operation::black_box(&mut finder));
+        let operation::Outcome::Some(control) = finder.finish() else {
+            panic!("missing {id}")
+        };
+        let bounds =
+            control.unwrap().visible_bounds().expect("visible control");
+        assert!(
+            bounds.height > 0.
+                && bounds.width > 0.
+                && bounds.y + bounds.height <= state.window_size.height + 1.,
+            "{id} {bounds:?}"
+        );
+        bounds.center()
+    };
+    draw_at(renderer, state, path, Pointer::Hint(position))
 }
 
 fn draw_at(
     renderer: &mut iced::Renderer,
     state: &mut State,
     path: &std::path::Path,
-    pointer: Option<iced::Point>,
+    action: Pointer,
 ) {
+    let (pointer, delay) = match action {
+        Pointer::Idle => (None, std::time::Duration::ZERO),
+        Pointer::Jump(p) => (Some(p), std::time::Duration::ZERO),
+        Pointer::Hint(p) => (Some(p), std::time::Duration::from_secs(1)),
+    };
     use super::super::{
         library_ui::LibraryUiMessage, theme::MediaServerTheme,
         views::browse_controls,
@@ -533,7 +581,7 @@ fn draw_at(
         }
         let _ = tree.update(
             &[iced::Event::Window(iced::window::Event::RedrawRequested(
-                Instant::now(),
+                Instant::now() + delay,
             ))],
             cursor,
             renderer,
@@ -566,7 +614,7 @@ fn draw_at(
             }
         }
     }
-    if pointer.is_some() {
+    if matches!(action, Pointer::Jump(_)) {
         let mut tree = iced_runtime::UserInterface::build(
             crate::view::view(state, window),
             size,
@@ -761,7 +809,7 @@ async fn capture_catalog_desktop() {
             &mut renderer,
             &mut state,
             &dir.join(format!("{family}-jump.jpg")),
-            Some(iced::Point::new(1434., 670.)),
+            Pointer::Jump(iced::Point::new(1434., 670.)),
         );
         desktop::example(&mut state, music);
         draw(

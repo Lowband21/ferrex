@@ -260,7 +260,9 @@ pub struct SavedPosition {
 #[serde(deny_unknown_fields)]
 pub struct SavePosition {
     pub operation_id: Uuid,
-    /// Zero creates a new position.
+    /// For playback this starts at the revision in the open plan, then
+    /// follows receipts for that same lease. A save without a lease uses
+    /// the item's edition revision, with zero for a new position.
     pub expected_revision: i64,
     pub rendition: RenditionId,
     pub bookmark: Bookmark,
@@ -269,6 +271,8 @@ pub struct SavePosition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PositionReceipt {
     pub operation_id: Uuid,
+    /// Use only for the next write on this same playback or save sequence.
+    /// A new player reads the edition bookmark again.
     pub revision: i64,
 }
 

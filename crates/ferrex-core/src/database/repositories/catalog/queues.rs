@@ -138,7 +138,7 @@ impl PostgresCatalogRepository {
                 // A conflicting edit or device checkpoint aborts the transfer.
                 let old=sqlx::query!(
                     r#"SELECT old.id AS "lease!",old.expires_at,
-                              coalesce(old.continued_session,old.id) AS "history!",
+                              coalesce(old.continued_session,old.id) AS "history!",old.resume_rank,
                               coalesce(q.position_ms,0) AS "position!",
                               greatest(old.played_before_ms,coalesce(h.played_ms,0)) AS "earned!"
                          FROM ferrex.catalog_play_queues q
@@ -152,6 +152,7 @@ impl PostgresCatalogRepository {
                            AND old.playlist_occurrence IS NULL AND dest.playlist_occurrence IS NULL
                            AND dest.playlist_station IS NOT DISTINCT FROM old.playlist_station
                            AND dest.playlist_listens=old.playlist_listens AND dest.playlist_revision=0
+                           AND (dest.progress_revision IS NULL OR dest.progress_revision=$8)
                          JOIN ferrex.catalog_editions e ON e.library_id=dest.library_id
                            AND e.id=dest.edition_id AND e.revision=dest.manifest_revision
                          LEFT JOIN ferrex.catalog_positions p ON p.account_id=q.account_id AND p.library_id=q.library_id
@@ -175,8 +176,11 @@ impl PostgresCatalogRepository {
                 if accepted != 1 {
                     return Err(conflict());
                 }
-                sqlx::query!("UPDATE ferrex.catalog_leases SET continued_session=$2,played_before_ms=$3 WHERE id=$1",
-                    lease,old.history,old.earned).execute(&mut *tx).await?;
+                // Moving a play keeps its listening credit and its precedence
+                // relative to the other outputs on this account.
+                sqlx::query!("UPDATE ferrex.catalog_leases SET continued_session=$2,played_before_ms=$3,
+                               resume_rank=coalesce(nullif($4::bigint,0),resume_rank) WHERE id=$1",
+                    lease,old.history,old.earned,old.resume_rank).execute(&mut *tx).await?;
                 sqlx::query!(
                     "DELETE FROM ferrex.catalog_leases WHERE id=$1",
                     old.lease
@@ -220,7 +224,7 @@ impl PostgresCatalogRepository {
                 // Both sides are live resources for this login. A client
                 // clock can seek, but only acknowledged samples earn time.
                 let link=sqlx::query!(
-                    r#"SELECT coalesce(src.continued_session,src.id) AS "history!",
+                    r#"SELECT coalesce(src.continued_session,src.id) AS "history!",src.resume_rank,
                               greatest(src.played_before_ms,coalesce(h.played_ms,0)) AS "played!",
                               dst.item_id, dst.manifest_revision,
                               least($8::bigint,links.duration_ms - 1) AS "ms!"
@@ -239,7 +243,8 @@ impl PostgresCatalogRepository {
                            AND h.session_id=coalesce(src.continued_session,src.id)
                         WHERE src.id=$1 AND src.playlist_occurrence IS NULL AND dst.playlist_occurrence IS NULL
                           AND dst.playlist_station IS NOT DISTINCT FROM src.playlist_station
-                          AND dst.playlist_listens=src.playlist_listens AND dst.playlist_revision=0 AND src.account_id=$3 AND src.library_id=$4 AND NOT coalesce(h.finished,false)
+                          AND dst.playlist_listens=src.playlist_listens AND dst.playlist_revision=0
+                          AND (dst.progress_revision IS NULL OR dst.progress_revision=$7) AND src.account_id=$3 AND src.library_id=$4 AND NOT coalesce(h.finished,false)
                           AND src.policy_revision=$5 AND dst.policy_revision=$5
                           AND src.corpus_revision=$6 AND dst.corpus_revision=$6
                           AND src.expires_at>clock_timestamp() AND dst.expires_at>clock_timestamp()
@@ -251,9 +256,10 @@ impl PostgresCatalogRepository {
                 ).fetch_optional(&mut *tx).await?.ok_or_else(conflict)?;
                 sqlx::query!(
                     "UPDATE ferrex.catalog_leases
-                        SET continued_session=$2,played_before_ms=$3,switched_from=$4,switch_ms=$5
+                        SET continued_session=$2,played_before_ms=$3,switched_from=$4,switch_ms=$5,
+                            resume_rank=coalesce(nullif($6::bigint,0),resume_rank)
                       WHERE id=$1",
-                    lease,link.history,link.played,from,link.ms
+                    lease,link.history,link.played,from,link.ms,link.resume_rank
                 ).execute(&mut *tx).await?;
                 // The player need not have published an order before a
                 // very early switch. Preserve an existing order at once

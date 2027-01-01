@@ -26,6 +26,10 @@ mod common;
 #[path = "fixtures/console.rs"]
 mod console;
 
+#[allow(dead_code, unused_imports)]
+#[path = "fixtures/screens.rs"]
+mod screens;
+
 impl Console {
     async fn send(
         &self,
@@ -1525,9 +1529,6 @@ async fn music_provider(pool: PgPool, case: MusicCase) -> Result<()> {
             let request = json!({"url":url.as_str(),"key":made.key,"item":item,"lists":exported});
             pipe.write_all(request.to_string().as_bytes()).await?;
             drop(pipe);
-            // The upstream client asks for lyrics one song at a time,
-            // including a second pass through an entire album. Bound the
-            // complete exercise separately from an individual request.
             let outcome = tokio::time::timeout(
                 std::time::Duration::from_secs(300),
                 check.wait(),
@@ -1589,16 +1590,166 @@ async fn music_provider(pool: PgPool, case: MusicCase) -> Result<()> {
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 #[ignore = "needs the ferrex-player-ui mpv unit test executable in FERREX_CATALOG_TRIAL"]
 async fn catalog_regular_desktop(pool: PgPool) -> Result<()> {
-    everyday_desktop(pool, false).await
+    everyday_desktop(pool, DesktopTrial::Regular).await
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 #[ignore = "needs FERREX_CATALOG_TRIAL and the Ferrex libmpv stereo tap"]
 async fn catalog_spectrum_desktop(pool: PgPool) -> Result<()> {
-    everyday_desktop(pool, true).await
+    everyday_desktop(pool, DesktopTrial::Spectrum).await
 }
 
-async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "requires the ferrex-player-ui mpv test binary in FERREX_CATALOG_TRIAL"]
+async fn catalog_mixed_desktop(pool: PgPool) -> Result<()> {
+    everyday_desktop(pool, DesktopTrial::Mixed).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "requires the ferrex-player-ui mpv test binary in FERREX_CATALOG_TRIAL"]
+async fn catalog_episode_desktop(pool: PgPool) -> Result<()> {
+    everyday_desktop(pool, DesktopTrial::Series).await
+}
+
+/// Exercise the ordinary video route and its viewing proof, including
+/// resuming a saved order on an output that has never loaded the movie.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "run with FERREX_CATALOG_TRIAL"]
+async fn catalog_movie_desktop(pool: PgPool) -> Result<()> {
+    everyday_desktop(pool, DesktopTrial::Movie).await
+}
+
+/// A regular Series collection gets its finite episode order from the
+/// server. This desktop starts without a single cached episode.
+async fn queue_series(
+    pool: &PgPool,
+    media: &Path,
+    input: &Path,
+    account: uuid::Uuid,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::{catalog::collection_video_id, collections::*},
+        database::repositories::{
+            catalog::CatalogFeatures, collections::PostgresCollectionRepository,
+        },
+        player_prelude::LibraryId,
+    };
+    use uuid::Uuid;
+    let root = media.join("Shows");
+    fs::create_dir_all(&root)?;
+    let library = Uuid::from_u128(52400);
+    let show = Uuid::from_u128(52401);
+    sqlx::query("INSERT INTO ferrex.libraries(id,name,library_type,paths,auto_scan,watch_for_changes)
+        VALUES($1,'Shows','tvshows',ARRAY[$2::text],false,false)")
+        .bind(library).bind(root.to_str().unwrap()).execute(pool).await?;
+    sqlx::query("INSERT INTO ferrex.series(id,library_id,tmdb_id,title) VALUES($1,$2,9099002,'The ferry')")
+        .bind(show).bind(library).execute(pool).await?;
+    for s in [1_i16, 2] {
+        let season = Uuid::from_u128(52410 + s as u128);
+        sqlx::query("INSERT INTO ferrex.season_references(id,series_id,library_id,season_number,tmdb_series_id)
+            VALUES($1,$2,$3,$4,9099002)").bind(season).bind(show).bind(library).bind(s).execute(pool).await?;
+        for n in 1..=(3 - s) {
+            let id = Uuid::from_u128(52500 + 10 * s as u128 + n as u128);
+            let file = Uuid::new_v4();
+            let name = format!("Ferry S{s:02}E{n:02}.mkv");
+            let path = root.join(&name);
+            let size = i64::try_from(fs::copy(input, &path)?)?;
+            sqlx::query("INSERT INTO ferrex.media_files(id,library_id,media_id,media_type,file_path,filename,file_size)
+                VALUES($1,$2,$3,'episode',$4,$5,$6)")
+                .bind(file).bind(library).bind(id).bind(path.to_str().unwrap()).bind(name).bind(size).execute(pool).await?;
+            sqlx::query("INSERT INTO ferrex.episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id)
+                VALUES($1,$2,$3,$4,$5,$6,9099002)")
+                .bind(id).bind(show).bind(season).bind(file).bind(s).bind(n).execute(pool).await?;
+        }
+    }
+    let list = CollectionId(Uuid::from_u128(52420));
+    sqlx::query("INSERT INTO ferrex.collection_definitions(id,stable_key,title,owner_type,owner_user_id)
+                VALUES($1,$2,'Ferry crossings','user',$3)")
+        .bind(list.0).bind(list.stable_key()).bind(account).execute(pool).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let features = CatalogFeatures::default();
+    let page = repo.ordered_page(account, list, 0, features).await?;
+    let target = CollectionTarget::Video {
+        library: LibraryId(library),
+        media_id: collection_video_id("series", show).unwrap(),
+    };
+    repo.edit_ordered(
+        account,
+        list,
+        EditOrderedCollection {
+            operation_id: Uuid::new_v4(),
+            expected_revision: page.revision,
+            observation: page.observation,
+            edits: vec![OrderedCollectionEdit::Save { target }],
+            keep_all: false,
+        },
+        features,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A conventional movie, with an ordinary bookmark and file. It has
+/// no catalog_items row and must use the production viewing admission.
+async fn queue_movie(
+    pool: &PgPool,
+    media: &Path,
+    input: &Path,
+    account: uuid::Uuid,
+) -> Result<()> {
+    let root = media.join("Movies");
+    fs::create_dir_all(&root)?;
+    let film = root.join("Ferry.mkv");
+    let output = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-stream_loop", "8", "-i"])
+        .arg(input)
+        .args(["-c", "copy", "-t", "180"])
+        .arg(&film)
+        .status()?;
+    assert!(output.success());
+    let library = uuid::Uuid::now_v7();
+    let file = uuid::Uuid::now_v7();
+    let id = uuid::Uuid::from_u128(52381);
+    let bytes = i64::try_from(fs::metadata(&film)?.len())?;
+    let technical = json!({"duration":180.0,"width":256,"height":144,"video_codec":"mpeg4",
+        "audio_codec":"aac","bitrate":500000,"framerate":12.0,"file_size":bytes,"bit_depth":8});
+    sqlx::query("INSERT INTO ferrex.libraries(id,name,library_type,paths,auto_scan,watch_for_changes)
+        VALUES($1,'Short films','movies',ARRAY[$2::text],false,false)")
+        .bind(library).bind(root.to_str().unwrap()).execute(pool).await?;
+    sqlx::query("INSERT INTO ferrex.media_files(id,library_id,media_id,media_type,file_path,filename,file_size,technical_metadata)
+        VALUES($1,$2,$3,'movie',$4,'Ferry.mkv',$5,$6)")
+        .bind(file).bind(library).bind(id).bind(film.to_str().unwrap()).bind(bytes).bind(technical)
+        .execute(pool).await?;
+    sqlx::query("INSERT INTO ferrex.movie_references(id,library_id,file_id,tmdb_id,title)
+        VALUES($1,$2,$3,9099001,'Ferry')")
+        .bind(id).bind(library).bind(file).execute(pool).await?;
+    sqlx::query("INSERT INTO ferrex.media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at)
+        VALUES('movie',$1,9099001,$2,now())").bind(id)
+        .bind(json!({"id":9099001,"title":"Ferry","runtime":3,"overview":"A generated clip",
+            "images":{"posters":[],"backdrops":[],"logos":[],"stills":[]},"cast":[],"crew":[],"external_ids":{}}))
+        .execute(pool).await?;
+    sqlx::query("INSERT INTO ferrex.user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at)
+        VALUES ($1,$2,0,40,180,100,100)").bind(account).bind(id).execute(pool).await?;
+    let mut db = pool.acquire().await?;
+    use ferrex_core::database::catalog_projection::{publish, stage_next};
+    while let Some(staged) = stage_next(&mut db).await? {
+        publish(pool, staged).await?;
+    }
+    Ok(())
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum DesktopTrial {
+    Regular,
+    Spectrum,
+    Mixed,
+    Series,
+    Movie,
+}
+
+async fn everyday_desktop(pool: PgPool, trial: DesktopTrial) -> Result<()> {
+    let spectrum = trial == DesktopTrial::Spectrum;
+    let episodes = trial == DesktopTrial::Series;
     use ferrex_core::{
         api::types::catalog::LibraryFamily,
         database::repositories::catalog::{
@@ -1625,6 +1776,26 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
     let music = root.join("Audio");
     fs::create_dir_all(&music)?;
     fs::create_dir_all(&anime)?;
+    // The mixed trial follows real scanner artwork through the queue,
+    // collection editor and Now Playing, including a thumbnail on hover.
+    // Leave the other trials without an image to exercise the fallback.
+    if trial == DesktopTrial::Mixed {
+        let art = ::image::RgbImage::from_fn(480, 480, |x, y| {
+            let (x, y) = (x as f32 / 480., y as f32 / 480.);
+            let horizon = (x * 5.).cos() * 0.08 + 0.58;
+            let color = if y > horizon + 0.13 + (x * 8.).sin() * 0.07 {
+                [17, 42, 59]
+            } else if y > horizon {
+                [27, 96, 107]
+            } else if (x - 0.62).hypot(y - 0.39) < 0.195 {
+                [255, 226, 158]
+            } else {
+                [212, (93. + 74. * y) as u8, 79]
+            };
+            ::image::Rgb(color)
+        });
+        art.save(music.join("cover.png"))?;
+    }
     let audio = Command::new("ffmpeg")
         .current_dir(&music)
         .args([
@@ -1734,7 +1905,11 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=size=256x144:rate=12:duration=20",
+            if episodes {
+                "testsrc2=size=256x144:rate=12:duration=4"
+            } else {
+                "testsrc2=size=256x144:rate=12:duration=20"
+            },
             "-f",
             "lavfi",
             "-i",
@@ -1750,15 +1925,33 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
         ])
         .status()?;
     assert!(video.success());
-    fs::write(
-        anime.join("Harbor - 013v2.en.srt"),
-        "1\n00:00:00,100 --> 00:00:03,800\nPier\n\n",
-    )?;
-    fs::write(
-        anime.join("Harbor - 013v2.nfo"),
-        "<episodedetails><title>Tide</title></episodedetails>",
-    )?;
-
+    if episodes {
+        let source = anime.join("Harbor - 013v2.mkv");
+        for (season, episode, title) in [
+            (1, 1, "East bank"),
+            (1, 2, "Inlet"),
+            (1, 3, "Promenade"),
+            (2, 1, "Marina"),
+            (2, 3, "Open sea"),
+        ] {
+            let file =
+                anime.join(format!("Harbor S{season:02}E{episode:02}.mkv"));
+            fs::copy(&source, &file)?;
+            fs::write(file.with_extension("ferrex.json"),json!({
+                "series":"Harbor","season":season,"episode":episode.to_string(),"title":title
+            }).to_string())?;
+        }
+        fs::remove_file(source)?;
+    } else {
+        fs::write(
+            anime.join("Harbor - 013v2.en.srt"),
+            "1\n00:00:00,100 --> 00:00:03,800\nPier\n\n",
+        )?;
+        fs::write(
+            anime.join("Harbor - 013v2.nfo"),
+            "<episodedetails><title>Tide</title></episodedetails>",
+        )?;
+    }
     let console = presets_with_downloads(
         &pool,
         &media,
@@ -1782,7 +1975,12 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
     );
     for (name, kind, family, folder) in [
         ("Records", Kind::Music, LibraryFamily::Music, music),
-        ("Animation", Kind::Anime, LibraryFamily::MixedVideo, anime),
+        (
+            "Animation",
+            Kind::Anime,
+            LibraryFamily::MixedVideo,
+            anime.clone(),
+        ),
     ] {
         let mut library = wanted(name, &[&folder]);
         library.kind = kind;
@@ -1809,8 +2007,9 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
             .await?;
         assert_eq!(report.published, if name == "Records" { 3 } else { 0 });
         if name == "Animation" {
-            assert_eq!(report.awaiting_review, 1);
-            approve_anime(&console, id).await?;
+            let expected = if episodes { 5 } else { 1 };
+            assert_eq!(report.awaiting_review, expected);
+            approve_anime(&console, id, expected as usize).await?;
         }
     }
 
@@ -1818,13 +2017,33 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
         sqlx::query_scalar("SELECT id FROM users WHERE username='anna'")
             .fetch_one(&pool)
             .await?;
+    if trial == DesktopTrial::Movie {
+        let clip = anime.join("Harbor - 013v2.mkv");
+        queue_series(&pool, &media, &clip, account).await?;
+        queue_movie(&pool, &media, &clip, account).await?;
+    }
     let url = console.server.server_address().unwrap();
-    let token = console.bearer.strip_prefix("Bearer ").unwrap();
+    let device = if trial == DesktopTrial::Mixed || episodes {
+        Some(screens::device_login(&console, "anna").await?)
+    } else {
+        None
+    };
+    let token = device
+        .as_deref()
+        .unwrap_or(&console.bearer)
+        .strip_prefix("Bearer ")
+        .unwrap();
     let mut child = Command::new(test)
         .args([
             "--ignored",
             "--exact",
-            if spectrum {
+            if trial == DesktopTrial::Movie {
+                "domains::ui::catalog::tests::mixed::catalog_movie_desktop"
+            } else if episodes {
+                "domains::ui::catalog::tests::mixed::catalog_episode_desktop"
+            } else if trial == DesktopTrial::Mixed {
+                "domains::ui::catalog::tests::mixed::catalog_mixed_desktop"
+            } else if spectrum {
                 "domains::ui::catalog::tests::catalog_spectrum_desktop"
             } else {
                 "domains::ui::catalog::tests::catalog_regular_desktop"
@@ -1840,11 +2059,17 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
         .env("XDG_STATE_HOME", root.join("client/state"))
         .stdin(Stdio::piped())
         .spawn()?;
-    writeln!(
-        child.stdin.take().unwrap(),
-        "{} {account} {token}",
-        url.as_str().trim_end_matches('/')
-    )?;
+    let address = url.as_str().trim_end_matches('/');
+    if trial == DesktopTrial::Movie {
+        // Register the actual player on each cold sign-in so Begin
+        // and subsequent delivery receipts describe the same device.
+        writeln!(
+            child.stdin.take().unwrap(),
+            "{address} {account} anna Password#123"
+        )?;
+    } else {
+        writeln!(child.stdin.take().unwrap(), "{address} {account} {token}")?;
+    }
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -1857,6 +2082,39 @@ async fn everyday_desktop(pool: PgPool, spectrum: bool) -> Result<()> {
             panic!("desktop playback timed out");
         }
         tokio::time::sleep(Duration::from_millis(70)).await;
+    }
+    if trial == DesktopTrial::Movie {
+        let saved=sqlx::query_as::<_,(i64,i64)>(
+            "SELECT total::bigint, cursor_index::bigint FROM ferrex.working_orders WHERE account_id=$1 AND show_recent"
+        ).bind(account).fetch_all(&pool).await?;
+        assert_eq!(saved, [(3, 2)]);
+        let position=sqlx::query_scalar::<_,f32>(
+            "SELECT position FROM ferrex.user_watch_progress WHERE user_id=$1 AND media_uuid=$2 AND media_type=0"
+        ).bind(account).bind(uuid::Uuid::from_u128(52381)).fetch_one(&pool).await?;
+        assert!(position >= 40.0);
+        console.state.context().remote().shutdown();
+        return console::finish_server(console, pool).await;
+    }
+    if episodes {
+        let watched=sqlx::query_scalar::<_,String>("SELECT i.title FROM ferrex.catalog_viewers v
+            JOIN ferrex.catalog_items i ON i.library_id=v.library_id AND i.id=v.item_id
+            WHERE v.account_id=$1 AND i.kind='tv.episode' AND v.last_play IS NOT NULL
+            ORDER BY i.title").bind(account).fetch_all(&pool).await?;
+        assert_eq!(watched, ["Inlet", "Promenade"]);
+        console.state.context().remote().shutdown();
+        return console::finish_server(console, pool).await;
+    }
+    if trial == DesktopTrial::Mixed {
+        let saved=sqlx::query_as::<_,(i64,i64,i64)>(
+            "SELECT total::bigint, cursor_index::bigint, (cursor_state->>'position_ms')::bigint
+               FROM ferrex.working_orders WHERE account_id=$1 AND show_recent ORDER BY cursor_index"
+        ).bind(account).fetch_all(&pool).await?;
+        assert_eq!(saved.len(), 2);
+        assert_eq!((saved[0].0, saved[0].1), (3, 1));
+        assert_eq!((saved[1].0, saved[1].1), (3, 2));
+        assert!(saved.iter().all(|r| r.2 > 0));
+        console.state.context().remote().shutdown();
+        return console::finish_server(console, pool).await;
     }
     let total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM ferrex.catalog_positions WHERE account_id=$1",
@@ -2357,7 +2615,11 @@ async fn catalog_local_video_profile_needs_review_before_publication(
     console::finish_server(console, pool).await
 }
 
-async fn approve_anime(console: &Console, library: uuid::Uuid) -> Result<()> {
+async fn approve_anime(
+    console: &Console,
+    library: uuid::Uuid,
+    count: usize,
+) -> Result<()> {
     use ferrex_console::review::local::PATH;
     use ferrex_core::api::types::catalog::{
         LocalReviewPage, LocalRevision, ReviewLocal, ReviewLocalRequest,
@@ -2386,21 +2648,31 @@ async fn approve_anime(console: &Console, library: uuid::Uuid) -> Result<()> {
         },
     )
     .await;
-    assert_eq!(pending.entries.len(), 1);
-    assert!(pending.entries[0].awaiting_review);
+    assert_eq!(pending.entries.len(), count);
+    assert!(pending.entries.iter().all(|entry| entry.awaiting_review));
     for commit in [false, true] {
         let result = send(
             console,
             library,
             ReviewLocal::Revise {
-                targets: vec![pending.entries[0].target.clone()],
+                targets: pending
+                    .entries
+                    .iter()
+                    .map(|entry| entry.target.clone())
+                    .collect(),
                 revision: LocalRevision::Publish,
                 commit,
             },
         )
         .await;
         assert_eq!(result.applied, commit);
-        assert_eq!(result.entries[0].awaiting_review, !commit);
+        assert_eq!(result.entries.len(), count);
+        assert!(
+            result
+                .entries
+                .iter()
+                .all(|entry| entry.awaiting_review != commit)
+        );
     }
     Ok(())
 }

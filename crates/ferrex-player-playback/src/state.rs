@@ -118,6 +118,9 @@ pub struct PlayerDomainState {
     /// Local request identity allocated before asynchronous source resolution.
     pub playback_attempt: u64,
     pub last_finished_attempt: Option<u64>,
+    /// Source teardown can precede the final position delivery and its
+    /// ResetAttempt. Do not admit the next queue item in that interval.
+    pub(crate) awaiting_exit_reset: bool,
     pub pending_source_attempt: Option<u64>,
     pub pending_eof: Option<(u64, PlaybackSnapshot)>,
     pub delivered_eof: Option<(u64, SessionGeneration)>,
@@ -408,6 +411,7 @@ impl Default for PlayerDomainState {
             cues: Default::default(),
             playback_attempt: 0,
             last_finished_attempt: None,
+            awaiting_exit_reset: false,
             pending_source_attempt: None,
             pending_eof: None,
             delivered_eof: None,
@@ -623,6 +627,7 @@ impl PlayerDomainState {
         self.invalidate_companion_execution();
         self.pending_source_attempt = None;
         self.last_finished_attempt = None;
+        self.awaiting_exit_reset = false;
         let next = self.playback_attempt.checked_add(1)?;
         self.playback_attempt = next;
         self.channel_seek_after = None;
@@ -634,9 +639,17 @@ impl PlayerDomainState {
         Some(next)
     }
 
-    /// Whether nothing plays here, and nothing is about to.
+    /// The local decoder has closed, but its final position and reset
+    /// still have to be processed before another session can start.
+    pub fn awaiting_exit_reset(&self) -> bool {
+        self.awaiting_exit_reset
+    }
+
+    /// Whether this output can start a new session without waiting for
+    /// a pending start or the previous player's final reset.
     pub fn idle(&self) -> bool {
-        self.current_source.is_none()
+        !self.awaiting_exit_reset
+            && self.current_source.is_none()
             && self.pending_source_attempt.is_none()
             && self.pending_identified_playback.is_none()
             && self.pending_channel_ticket.is_none()

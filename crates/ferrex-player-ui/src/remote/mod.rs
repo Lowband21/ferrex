@@ -2260,7 +2260,8 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             state.remote.continuation = None;
         }
     }
-    let resource = crate::domains::ui::catalog::remote_item(state);
+    let (catalog_session, resource) =
+        crate::domains::ui::catalog::remote_playback(state).unzip();
     let current_id = resource.as_ref().map(|i| i.id).or_else(|| {
         state
             .domains
@@ -2310,7 +2311,17 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 id: continuing
                     .as_ref()
                     .map(|s| s.id)
-                    .unwrap_or(SessionId(Uuid::new_v4())),
+                    .or_else(|| {
+                        if !shared && channel.is_none() {
+                            state.orders.control_session(
+                                state.domains.player.state.playback_attempt,
+                            )
+                        } else {
+                            None
+                        }
+                    })
+                    .or(catalog_session)
+                    .unwrap_or_else(|| SessionId(Uuid::new_v4())),
                 owner_rev: continuing
                     .as_ref()
                     .map(|s| s.owner_rev)
@@ -2423,6 +2434,16 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                     .unwrap_or_else(|| state.remote.state.clone());
                 state.remote.state.volume_ppm =
                     (snapshot.volume.clamp(0.0, 1.0) * 1_000_000.0) as u32;
+                if !shared
+                    && native.role == Role::Leader
+                    && native.channel.is_none()
+                    && native.owner_rev == OwnerRev::LOCAL
+                {
+                    state.orders.bind_session(
+                        state.domains.player.state.playback_attempt,
+                        native.id,
+                    );
+                }
                 state.remote.state.session = Some(native.clone());
                 state.remote.template = Some(native.clone());
                 let discontinuity = state

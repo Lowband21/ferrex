@@ -373,6 +373,13 @@ fn settled(state: &mut State) -> Task<DomainMessage> {
     let device = &mut state.catalog.downloads;
     let completed = device.reader.take().is_some_and(|r| r.completed);
     device.synced = None;
+    // A confirmed replacement owns the next decoder. Finishing the saved
+    // write must not advance this order or reopen the shelf over its target.
+    if state.orders.replacing_output() {
+        device.order = None;
+        device.shown = false;
+        return Task::none();
+    }
     if let Some(step) = device.order.as_mut().and_then(|q| q.advance(completed))
     {
         return open(state, step);

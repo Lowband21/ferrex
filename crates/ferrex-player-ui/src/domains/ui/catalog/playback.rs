@@ -10,6 +10,7 @@ use ferrex_presentation::catalog::{CatalogCheckpoint, CatalogProgress};
 use std::io;
 
 mod continuous;
+pub(super) use continuous::{order_prepared, preload_order};
 mod subtitles;
 mod watch_party;
 use ferrex_player_playback::channel_mode::{
@@ -22,13 +23,7 @@ pub(crate) use watch_party::{
     start_programme,
 };
 
-pub(in crate::domains::ui) fn backend_request() -> BackendRequest {
-    #[cfg(all(test, feature = "mpv"))]
-    if std::env::var("FERREX_TEST_NULL_OUTPUT").as_deref() == Ok("1") {
-        return BackendRequest::NativeWindowProbe;
-    }
-    BackendRequest::Auto
-}
+pub(in crate::domains::ui) use super::super::playback_ui::update::backend_request;
 
 // The desktop trials reserve the window probe for pictures. Their null
 // audio sink is configured independently by the mpv adapter. Using that
@@ -75,8 +70,13 @@ pub(super) fn ready(state: &State, s: &Surface) -> bool {
     source_ready(state, audio)
 }
 
-pub(super) fn source_ready(state: &State, audio: bool) -> bool {
+pub(in crate::domains::ui) fn source_ready(state: &State, audio: bool) -> bool {
     availability(state, audio).is_ok()
+        // The active picture can own the only rendering device. It is
+        // released after switch confirmation, before the final open.
+        || (!audio && play_order_ui::can_offer_switch(state)
+            && state.domains.player.state.playback_snapshot().is_some_and(|s|
+                s.generation==state.domains.player.state.playback_generation && s.video.is_some()))
 }
 
 fn availability(state: &State, audio: bool) -> Result<(), String> {
@@ -98,6 +98,10 @@ pub(super) fn unavailable(s: &Surface, detail: &CatalogDetail) -> &'static str {
 
 /// Recheck on the tap and after asynchronous open and range work. Never
 /// displace a newly admitted movie, channel or party with an older reply.
+pub(super) fn can_select(state: &State) -> bool {
+    can_start(state) || play_order_ui::can_offer_switch(state)
+}
+
 pub(in crate::domains::ui) fn can_start(state: &State) -> bool {
     state.catalog.listening.is_none() && available(state)
 }
@@ -248,6 +252,9 @@ pub(super) async fn prepare_destination(
 
 pub(super) struct Session {
     pub(super) id: Uuid,
+    // A private control session spans consecutive recordings in this
+    // decoder. Each recording keeps its own seek and admission token.
+    remote_session: ferrex_remote_core::wire::SessionId,
     authority: ContentTaskAuthority,
     connection: CatalogConnection,
     grant: FeatureGrant,
@@ -256,6 +263,8 @@ pub(super) struct Session {
     attempt: u64,
     part: String,
     writer: CatalogProgress,
+    acknowledged_sample: Option<Uuid>,
+    pub(super) independent: bool,
     started: Instant,
     last_ok: Instant,
     checking: Option<Instant>,
@@ -263,6 +272,7 @@ pub(super) struct Session {
     uncertain: bool,
     retry_notice: bool,
     completed: bool,
+    lookahead: Option<continuous::Lookahead>,
     armed: Option<continuous::Armed>,
     previous: Option<Box<Session>>,
     subtitles: Option<Arc<SubtitleFiles>>,
@@ -279,6 +289,7 @@ impl Session {
         let start = Instant::now();
         Self {
             id: Uuid::new_v4(),
+            remote_session: ferrex_remote_core::wire::SessionId(Uuid::new_v4()),
             connection: surface.connection.clone(),
             authority: surface.authority.clone(),
             grant: surface.grant.clone(),
@@ -286,6 +297,8 @@ impl Session {
             plan: prepared.plan.clone(),
             attempt,
             part: playback.part.clone(),
+            independent: false,
+            acknowledged_sample: None,
             writer: CatalogProgress::new(
                 playback.revision,
                 playback.duration_ms,
@@ -298,6 +311,7 @@ impl Session {
             uncertain: false,
             retry_notice: false,
             completed: false,
+            lookahead: None,
             armed: None,
             previous: None,
             subtitles: None,
@@ -306,7 +320,8 @@ impl Session {
     }
 
     fn settled(&self) -> bool {
-        self.previous.is_none() && !self.writer.unsettled()
+        self.previous.is_none()
+            && (self.independent || !self.writer.unsettled())
     }
 
     fn current(&self, state: &State) -> bool {
@@ -315,6 +330,9 @@ impl Session {
             && state.is_authenticated
     }
     fn write(&mut self, flush: bool) -> Task<DomainMessage> {
+        if self.independent {
+            return Task::none();
+        }
         let time =
             self.started.elapsed().as_micros().min(u64::MAX as u128) as u64;
         let Some(sample) =
@@ -535,8 +553,16 @@ fn start_output(
     player.last_valid_duration =
         playback.duration_ms.unwrap_or_default() as f64 / 1000.;
     let video = playback.video;
-    let session =
+    let mut session =
         Session::for_source(surface, prepared, player.playback_attempt);
+    session.independent = state.orders.presented(
+        surface.id,
+        surface
+            .detail
+            .as_ref()
+            .and_then(|detail| order_bridge::reference(&detail.summary.target)),
+        player.playback_attempt,
+    );
     let words = if video && surface.is_collection() {
         subtitles::fetch(&session)
     } else {
@@ -631,6 +657,29 @@ pub(super) fn observe_decoder(
     }
 }
 
+// Once another renderer owns the next transition, do not leave a
+// speculative track in the old decoder. A ticket which already crossed
+// must be processed by the matching playback session before any handoff.
+pub(super) fn disarm(state: &mut State) -> bool {
+    let Some(session) = state.catalog.pending.as_mut() else {
+        return true;
+    };
+    if session.armed.is_some()
+        && !state
+            .domains
+            .player
+            .state
+            .video_opt
+            .as_mut()
+            .is_some_and(|player| player.clear_recording())
+    {
+        return false;
+    }
+    session.armed = None;
+    session.lookahead = None;
+    true
+}
+
 pub(super) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     let Some(p) = state.catalog.pending.as_ref() else {
         return Task::none();
@@ -645,7 +694,11 @@ pub(super) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     // a separate lease for this occurrence. Keep the solo position writer
     // until start_guest retires it. Range and access checks still run.
     if crate::remote::party::adopting_queue(state) {
-        return Task::none();
+        return if disarm(state) {
+            Task::none()
+        } else {
+            revoke(state)
+        };
     }
     if crate::remote::party::active(state)
         && p.plan.party_selection(&p.grant).is_err()
@@ -663,11 +716,14 @@ pub(super) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         if plays(state) && player.current_source.is_none() {
             state.domains.player.state.untitled = None;
         }
+        let managed =
+            super::super::playback_ui::orders::owns_attempt(state, p.attempt);
         crate::remote::catalog_output(state, false);
         let pending = state.catalog.pending.as_mut().unwrap();
-        let completed = pending.completed;
+        let completed = pending.completed && !managed;
         pending.active = None;
         pending.armed = None;
+        pending.lookahead = None;
         let write = pending.write(true);
         if pending.settled() {
             state.catalog.pending = None;
@@ -921,6 +977,7 @@ pub(super) fn saved(
                 && p.writer.acknowledge(&operation, ack.revision) =>
         {
             p.uncertain = false;
+            p.acknowledged_sample = Uuid::parse_str(&operation).ok();
             // A routine acknowledgement can arrive over the next track.
             // Confirm only a save the listener explicitly retried.
             if std::mem::take(&mut p.retry_notice) {
@@ -993,6 +1050,36 @@ pub(super) fn retry(state: &mut State) -> Task<DomainMessage> {
     }
     Task::none()
 }
+/// A group can continue a qualifying play by identifying the last
+/// accepted observation. Never forward a stream lease to another device.
+pub(super) fn prior_sample(
+    state: &mut State,
+) -> Result<Option<Uuid>, Task<DomainMessage>> {
+    let Some(pending) = state.catalog.pending.as_ref() else {
+        return Ok(None);
+    };
+    if pending.active.is_none()
+        || !pending.current(state)
+        || pending.attempt != state.domains.player.state.playback_attempt
+    {
+        return Ok(None);
+    }
+    if pending.independent {
+        return Ok(None);
+    }
+    if let Some(event) = pending.acknowledged_sample {
+        return Ok(Some(event));
+    }
+    observe(state, &PlayerMessage::PlaybackEventsReady);
+    let Some(session) = state.catalog.pending.as_mut() else {
+        return Ok(None);
+    };
+    if session.writer.unsettled() {
+        return Err(session.write(true));
+    }
+    Ok(None)
+}
+
 pub(super) fn uncertain(state: &State) -> bool {
     state.catalog.pending.as_ref().is_some_and(|p| {
         p.uncertain || p.previous.as_ref().is_some_and(|prev| prev.uncertain)
@@ -1004,17 +1091,29 @@ pub(super) fn uncertain(state: &State) -> bool {
 pub(crate) fn remote_item(
     state: &State,
 ) -> Option<ferrex_remote_core::wire::Item> {
+    remote_playback(state).map(|(_, item)| item)
+}
+
+pub(crate) fn remote_playback(
+    state: &State,
+) -> Option<(
+    ferrex_remote_core::wire::SessionId,
+    ferrex_remote_core::wire::Item,
+)> {
     use ferrex_remote_core::wire::{Item, Kind};
     let p = state.catalog.pending.as_ref()?;
     let source = p.active.as_ref()?;
-    (plays(state) && p.current(state)).then_some(Item {
-        id: p.id,
-        kind: if source.playback.video {
-            Kind::Video
-        } else {
-            Kind::Audio
+    (plays(state) && p.current(state)).then_some((
+        p.remote_session,
+        Item {
+            id: p.id,
+            kind: if source.playback.video {
+                Kind::Video
+            } else {
+                Kind::Audio
+            },
         },
-    })
+    ))
 }
 
 /// The same live player must still own the acknowledged order when a

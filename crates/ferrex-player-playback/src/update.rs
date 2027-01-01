@@ -2983,6 +2983,11 @@ fn begin_ordinary_exit<P: PlaybackUpdatePort + 'static>(
         None
     };
     state.begin_playback_attempt();
+    // Stop returns a sequence. A final observation can be processed
+    // after the decoder closes but before ResetAttempt is delivered.
+    // That reset also advances the attempt used to authorize the next
+    // item, so a queue must wait until the reset has actually landed.
+    state.awaiting_exit_reset = true;
     state.current_source = None;
     state.current_url = None;
     state.is_resolving_stream_url = false;
@@ -3931,6 +3936,38 @@ mod tests {
             ]
         );
         assert_eq!(ui.error, None);
+    }
+
+    #[test]
+    fn queued_start_waits_for_the_exact_exit_reset() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        for message in [
+            PlayerMessage::Stop,
+            PlayerMessage::StopForNavigation,
+            PlayerMessage::NavigateBack,
+            PlayerMessage::NavigateHome,
+        ] {
+            let mut ui = TestUi::default();
+            let mut state = playing_trailer(&mut ui);
+            let previous = state.playback_attempt;
+            record_update(&mut state, &mut ui, message);
+            let closing = state.playback_attempt;
+            assert_ne!(closing, previous);
+            assert!(state.current_source.is_none());
+            assert!(!state.idle());
+
+            record_update(&mut state, &mut ui, PlayerMessage::ResetAttempt(previous));
+            assert!(!state.idle());
+            record_update(&mut state, &mut ui, PlayerMessage::ResetAttempt(closing));
+            assert!(state.idle());
+            assert_eq!(state.last_finished_attempt, Some(closing));
+
+            let next = state.begin_playback_attempt().unwrap();
+            state.pending_source_attempt = Some(next);
+            record_update(&mut state, &mut ui, PlayerMessage::ResetAttempt(closing));
+            assert_eq!(state.pending_source_attempt, Some(next));
+            assert!(!state.idle());
+        }
     }
 
     #[test]

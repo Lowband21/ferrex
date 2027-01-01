@@ -91,6 +91,7 @@ pub struct State {
     #[cfg(all(feature = "desktop-integration", target_os = "linux"))]
     pub(crate) media_keys: crate::media_keys::Bridge,
     pub(crate) background_player: crate::domains::ui::playback_ui::background::Controller,
+    pub(crate) orders: crate::domains::ui::playback_ui::orders::Controller,
     pub(crate) cut: crate::domains::player::cut::Controller,
     pub(crate) story: crate::domains::player::story::Controller,
     pub(crate) ordinary_playback: crate::domains::ui::playback_ui::ordinary::Controller,
@@ -484,6 +485,7 @@ impl State {
             #[cfg(all(feature = "desktop-integration", target_os = "linux"))]
             media_keys: Default::default(),
             background_player: Default::default(),
+            orders: Default::default(),
             cut: Default::default(),
             story: Default::default(),
             ordinary_playback: Default::default(),

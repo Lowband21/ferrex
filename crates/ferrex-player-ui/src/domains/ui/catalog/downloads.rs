@@ -13,6 +13,7 @@ mod panel;
 mod shelf;
 pub(crate) use listening::strip as listening_bar;
 pub(super) use listening::{analysis_id, profile, unsupported};
+pub(crate) mod collection;
 mod reader;
 mod transfer;
 
@@ -68,7 +69,7 @@ pub enum Event {
     Limit(u16),
     LimitSaved(bool),
     Cancel,
-    Open(u32, String),
+    Open(u32, String, Option<String>),
     List(Option<String>),
     Forget(String),
     Ordered(Option<Arc<offline::CatalogLocalOrder>>),
@@ -83,6 +84,102 @@ pub enum Event {
     Removed(bool),
     Ready(Option<Arc<reader::Prepared>>),
     Written(Uuid, bool, bool),
+}
+
+/// Saved list positions are absolute. Never reinterpret a stale slot on
+/// a different page, even when the same recording occurs there.
+fn visible_slot(page: u32, at: u32) -> Option<usize> {
+    let n = at.checked_sub(page.checked_mul(50)?)?;
+    (n < 50).then_some(n as usize)
+}
+
+impl Device {
+    fn selected_copy(
+        &self,
+        at: u32,
+        key: &str,
+        list: Option<&str>,
+    ) -> Option<&Entry> {
+        if self.list.as_deref() != list || self.busy || self.saving.is_some() {
+            return None;
+        }
+        let row = self.rows.get(visible_slot(self.page, at)?)?;
+        (row.key == key
+            && row.received == row.byte_len
+            && row.received > 0
+            && row.expires_ms > chrono::Utc::now().timestamp_millis())
+        .then_some(row)
+    }
+}
+
+pub(in crate::domains::ui) fn switch_unavailable(state: &mut State) {
+    if state.catalog.downloads.matches(state) {
+        state.catalog.downloads.notice = Some(
+            "Check the saved copy before switching. Playback hasn’t changed.",
+        );
+        state.catalog.downloads.shown = true;
+    }
+}
+
+pub(super) fn open_title(
+    state: &State,
+    stamp: Uuid,
+    event: &Event,
+) -> Option<String> {
+    let Event::Open(at, key, list) = event else {
+        return None;
+    };
+    let d = &state.catalog.downloads;
+    if d.stamp != stamp || !d.matches(state) {
+        return None;
+    }
+    Some(
+        d.selected_copy(*at, key, list.as_deref())?
+            .title
+            .title
+            .clone(),
+    )
+}
+
+/// Check a fresh snapshot of the exact selected occurrence, including its
+/// on-disk length and local grant, without opening a decoder or a server URL.
+pub(super) fn check_saved(
+    state: &State,
+    stamp: Uuid,
+    event: &Event,
+) -> Option<impl std::future::Future<Output = bool> + Send + use<>> {
+    open_title(state, stamp, event)?;
+    let Event::Open(at, key, list) = event else {
+        return None;
+    };
+    let store = state.catalog.downloads.store.clone()?;
+    let (at, key, list) = (*at, key.clone(), list.clone());
+    Some(async move {
+        access(&store, move |s| {
+            let order = s.order(list.as_deref(), at, &key)?;
+            let Some(step) = order.steps.get(order.index as usize) else {
+                return Ok(false);
+            };
+            if step.slot != at || step.key != key {
+                return Ok(false);
+            }
+            let (_, expiry) = s.step_label(step)?;
+            Ok(expiry > chrono::Utc::now().timestamp_millis())
+        })
+        .await
+            == Some(true)
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn saved_switch_checks_page_before_using_local_row() {
+    assert_eq!(visible_slot(0, 49), Some(49));
+    assert_eq!(visible_slot(1, 50), Some(0));
+    assert_eq!(visible_slot(1, 99), Some(49));
+    assert_eq!(visible_slot(1, 49), None);
+    assert_eq!(visible_slot(1, 100), None);
+    assert_eq!(visible_slot(u32::MAX, 0), None);
 }
 
 impl std::fmt::Debug for Event {
@@ -240,6 +337,7 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
 enum Selection {
     Title(CatalogTitle, bool),
     List(CatalogPlaylist),
+    Order(Box<collection::Snapshot>),
 }
 
 pub(super) fn download(state: &mut State) -> Task<DomainMessage> {
@@ -489,13 +587,13 @@ pub(super) fn handle(
                 job.cancel();
             }
         }
-        Event::Open(at, key)
-            if !d.busy && d.reader.is_none() && d.saving.is_none() =>
+        Event::Open(at, key, list)
+            if d.reader.is_none()
+                && d.selected_copy(at, &key, list.as_deref()).is_some() =>
         {
             let Some(store) = d.store.clone() else {
                 return none();
             };
-            let list = d.list.clone();
             d.busy = true;
             return done(Task::perform(
                 async move {
@@ -625,7 +723,14 @@ impl Device {
                 .collect::<Vec<_>>(),
             ["Calibration", "Quiet"]
         );
-        Message::Device(self.stamp, Event::Open(0, self.rows[0].key.clone()))
+        Message::Device(
+            self.stamp,
+            Event::Open(
+                self.page * 50,
+                self.rows[0].key.clone(),
+                self.list.clone(),
+            ),
+        )
     }
     pub(super) fn checked_panel(&self, key: &str) {
         self.reader
@@ -648,6 +753,13 @@ impl Device {
             });
         assert_eq!(row.received, row.byte_len);
         assert!(row.video && row.received > 0);
-        Message::Device(self.stamp, Event::Open(at as u32, row.key.clone()))
+        Message::Device(
+            self.stamp,
+            Event::Open(
+                self.page * 50 + at as u32,
+                row.key.clone(),
+                self.list.clone(),
+            ),
+        )
     }
 }

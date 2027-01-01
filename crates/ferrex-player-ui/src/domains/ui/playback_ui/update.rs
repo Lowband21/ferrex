@@ -129,6 +129,9 @@ pub fn update_playback_ui(
     if let PlaybackMessage::Background(attempt, action) = message {
         return super::background::update(state, attempt, action);
     }
+    if let PlaybackMessage::Order(action) = message {
+        return super::orders::apply(state, *action);
+    }
     start(state, message, Starter::Person)
 }
 
@@ -157,7 +160,7 @@ pub(crate) fn launch_at(
     )
 }
 
-fn start_from(
+pub(super) fn start_from(
     state: &mut State,
     message: PlaybackMessage,
     starter: Starter,
@@ -181,6 +184,11 @@ fn start_from(
             crate::remote::party::offer_playback(state, &message)
     {
         return DomainUpdateResult::task(offer);
+    }
+    if starter == Starter::Person
+        && super::orders::admit_video(state, &message, point)
+    {
+        return DomainUpdateResult::task(Task::none());
     }
     // A personal channel closes first, and then this start comes again. It has
     // to come whole: a title that another device sends waits for that device.
@@ -416,8 +424,18 @@ fn still_asked(
     }
 }
 
+// Ordinary video and library playback use the same display choice,
+// including the headless video target in native desktop tests.
+pub(in crate::domains::ui) fn backend_request() -> BackendRequest {
+    #[cfg(all(test, feature = "mpv"))]
+    if std::env::var("FERREX_TEST_NULL_OUTPUT").as_deref() == Ok("1") {
+        return BackendRequest::NativeWindowProbe;
+    }
+    BackendRequest::Auto
+}
+
 fn open(state: &mut State, opening: Opening) -> DomainUpdateResult {
-    state.domains.player.state.backend_request = BackendRequest::Auto;
+    state.domains.player.state.backend_request = backend_request();
     match state.domains.ui.state.repo_accessor.get(&opening.media) {
         Ok(media) => hand_over(state, opening, media),
         Err(_) => fetch(state, opening),
@@ -478,17 +496,26 @@ fn arrived(state: &mut State, fetched: Fetched) -> DomainUpdateResult {
         .and_then(|item| item.media.zip(item.library_id));
     let Some((media, library)) = found else {
         log::error!("Failed to get media with id {}", opening.media);
-        return unavailable(state);
+        return rejected(state, &opening);
     };
     let library_domain = &state.domains.library.state;
     if let Err(error) = library_domain.repo_accessor.upsert(media, &library) {
         log::error!("Could not keep {}: {error}", opening.media);
-        return unavailable(state);
+        return rejected(state, &opening);
     }
     match state.domains.ui.state.repo_accessor.get(&opening.media) {
         Ok(media) => hand_over(state, opening, media),
-        Err(_) => unavailable(state),
+        Err(_) => rejected(state, &opening),
     }
+}
+
+fn rejected(state: &mut State, opening: &Opening) -> DomainUpdateResult {
+    if matches!(opening.point, super::start::Point::Queue { .. })
+        && super::orders::failed_video(state, opening.attempt, opening.media)
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    unavailable(state)
 }
 
 /// Give the player a title that this device holds. The attempt fences even the
@@ -508,6 +535,18 @@ fn hand_over(
             return unavailable(state);
         }
     };
+    if let super::start::Point::Queue {
+        library,
+        file: expected,
+        ..
+    } = opening.point
+        && (file.id.is_nil()
+            || file.media_id != id
+            || file.library_id != library
+            || expected.is_some_and(|selected| file.id != selected))
+    {
+        return rejected(state, &opening);
+    }
     // A failed presenter can require a fresh catalog read. The paused
     // frame belongs only to the selected file, including after hydration.
     if let super::start::Point::HeldFrame(expected) = opening.point
@@ -737,7 +776,19 @@ mod resume_tests {
             decision: None,
             catch_up: None,
         };
+        let entry = state.domains.ui.state.repo_accessor.get(&media).unwrap();
+        let ferrex_core::player_prelude::Media::Episode(item) = entry else {
+            panic!()
+        };
+        let library = item.library_id;
+        let queued = |library, file, bookmark| Point::Queue {
+            library,
+            file: Some(file),
+            bookmark,
+        };
         for (point, at, proof) in [
+            (queued(library, file, true), 7150., Some(7_150_000)),
+            (queued(library, file, false), 7153., None),
             (Point::Saved, 7150., Some(7_150_000)),
             (Point::HeldFrame(file), 7153., None),
         ] {
@@ -766,6 +817,22 @@ mod resume_tests {
             );
         }
         let episode = state.domains.ui.state.repo_accessor.get(&media).unwrap();
+        for changed in [
+            queued(library, Uuid::new_v4(), false),
+            queued(
+                ferrex_core::player_prelude::LibraryId(Uuid::new_v4()),
+                file,
+                true,
+            ),
+        ] {
+            let episode =
+                state.domains.ui.state.repo_accessor.get(&media).unwrap();
+            let unavailable =
+                hand_over(&mut state, opening(changed, 7150.), episode);
+            assert!(
+                iced_runtime::task::into_stream(unavailable.task).is_none()
+            );
+        }
         let other = opening(Point::HeldFrame(Uuid::new_v4()), 7153.);
         let rejected = hand_over(&mut state, other, episode);
         assert!(iced_runtime::task::into_stream(rejected.task).is_none());

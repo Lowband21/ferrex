@@ -885,6 +885,17 @@ fn play(s: &mut Surface, place: usize, item: &str) -> Task<DomainMessage> {
     if !rows::plays_here(&title) {
         return Task::none();
     }
+    if s.browser.enabled && order_bridge::source_block(s).is_some() {
+        // Preserve the selected occurrence, including duplicates in the
+        // displayed order. Its bound cursor can carry more discs/episodes.
+        let titles = rows.titles.clone();
+        let seasons = rows.cards.iter().map(|card| card.season).collect();
+        let cursor = rows.next.clone();
+        let scheme = rows.scheme;
+        if let Some(task) = sequence::from_visible(s, titles, seasons, cursor, place, scheme) {
+            return task;
+        }
+    }
     open(s, &title, Some(place))
 }
 

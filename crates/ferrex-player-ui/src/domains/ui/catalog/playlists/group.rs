@@ -214,6 +214,7 @@ pub(in super::super) fn received(
     state: &mut State,
     result: Outcome,
 ) -> DomainUpdateResult {
+    let ordered = play_order_ui::offered(state);
     let Some(s) = state.catalog.surface.as_mut() else {
         return none();
     };
@@ -221,6 +222,17 @@ pub(in super::super) fn received(
     match result {
         Outcome::Ready(selection) if scheme(s)==Some(selection.order)
             && s.detail.as_ref().is_some_and(|d|d.summary.target==selection.parent)=>{
+            if ordered {
+                let grouped = s.detail.as_ref().is_some_and(|d| matches!((selection.order,d.summary.kind.as_str()),
+                    ("album","music.release") | ("songs","music.artist") | ("episode","tv.season")));
+                let container = grouped.then(|| order_bridge::reference(&selection.parent)).flatten();
+                let Some(items) = selection.items.iter().map(order_bridge::reference).collect::<Option<Vec<_>>>() else {
+                    s.notice=Some("Couldn’t verify the selected items. Refresh the list and try again.".into());
+                    return none();
+                };
+                let season = grouped && s.detail.as_ref().is_some_and(|d| d.summary.kind == "tv.season");
+                return done(play_order_ui::add_to_playlist(container, items, season));
+            }
             s.lists.group=Some(selection);
             return done(ask(s,CatalogListAction::Index).unwrap_or_default());
         }

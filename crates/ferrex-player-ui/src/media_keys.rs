@@ -135,11 +135,14 @@ impl Now {
             .then_some(p.source_duration.unwrap_or(p.last_valid_duration))
             .and_then(micros)
             .filter(|&d| d > 0);
-        let (previous, next) = catalog.steps.unwrap_or_else(|| {
-            p.queue.as_ref().map_or((false, false), |queue| {
-                (queue.can_previous, queue.can_next)
-            })
-        });
+        let (previous, next) =
+            crate::domains::ui::playback_ui::orders::steps(state)
+                .or(catalog.steps)
+                .unwrap_or_else(|| {
+                    p.queue.as_ref().map_or((false, false), |queue| {
+                        (queue.can_previous, queue.can_next)
+                    })
+                });
         let rate = if sample.speed.is_finite() && sample.speed > 0. {
             sample.speed
         } else {
@@ -386,4 +389,42 @@ pub(crate) fn admit(state: &State, request: Request) -> Option<DomainMessage> {
         return Some(step);
     }
     Some(DomainMessage::Player(accepted))
+}
+
+/// Feed the same snapshot, identity and action paths used by the Linux
+/// desktop bus. No bus or media service is touched in the decoder tests.
+#[cfg(all(test, feature = "mpv"))]
+pub(crate) fn check_transport(
+    state: &State,
+    directions: (bool, bool),
+    prior: Option<Uuid>,
+) -> (Uuid, Option<DomainMessage>) {
+    drop(subscription(state));
+    let live=state.media_keys.latest.borrow().clone().unwrap_or_else(||{
+        let p=&state.domains.player.state;
+        panic!("missing local media controls {directions:?}, signed in {}, local {}, saved {}, catalog {}, exposed {}, video mode {}, draining {}, suspended {}, story {}, recovering {}, preview {}, internal {}, sample {:?}",
+            state.is_authenticated,crate::remote::standalone_output(state),catalog::media_keys::saved(state),
+            catalog::plays(state),catalog::media_keys::current(state).is_some(),state.interface_mode.is_tenfoot(),
+            state.endpoint.draining(),p.channel_suspended,p.story.open,p.ordinary_recovery_pending,ordinary::cues::previewing(state),
+            p.has_internal_session(),p.playback_snapshot().map(|s| (s.state,s.generation==p.playback_generation,s.first_playing_position.is_some())))
+    });
+    assert_eq!((live.previous, live.next), directions);
+    if catalog::media_keys::saved(state) {
+        assert!(
+            live.title.is_none(),
+            "offline labels must not reach the system bus"
+        );
+    }
+    if let Some(old) = prior {
+        assert_ne!(
+            old, live.token,
+            "a new playback occurrence needs a new track ID"
+        );
+        assert!(admit(state, Request::new(old, Control::Stop)).is_none());
+    }
+    let jump = |input| admit(state, Request::new(live.token, input));
+    assert_eq!(jump(Control::Previous).is_some(), directions.0);
+    let next = jump(Control::Next);
+    assert_eq!(next.is_some(), directions.1);
+    (live.token, next)
 }

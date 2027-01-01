@@ -3,13 +3,17 @@ title: Share a Music playlist
 description: Start a group, join at the current track or listen on your own.
 ---
 
-Open **Playlists** inside a Music library. Create a list, save your queue, or save a smart playlist from a filtered view. Add the same track twice to hear it twice. Ferrex keeps each entry in its own place.
+Open **Playlists** in a Music library to find your own lists, shared selections, smart playlists and M3U imports. On desktop, a playlist opens in the [collection editor](/start/collections/#edit-the-saved-order). You can give a collection a Playlist layout when you create it.
 
-To add a whole album on desktop, open it and choose **More → Add album to playlist…**. Check the track count and order, then select **Add** beside an editable playlist or choose **New playlist**. Ferrex keeps repeated tracks and leaves the playing queue alone. If a track is unavailable or the selection exceeds 2,048 entries, add a smaller selection. For a single song use **More → Add to playlist…**.
+On desktop, hover over a control or move keyboard focus to it to see its name. Select a title to play from there or point at the cover for **Play**. On a shared list you can choose how to join. The list arrow puts a selection next in the queue. The plus adds it to the end.
 
-From an artist page choose **More → Add songs to playlist…**. To include music videos, open the **Music videos** tab on an artist or **Videos** on an album. **Play videos**, **Add to queue** and **Add videos to playlist…** use that tab’s recordings.
+For one song choose **More → Add to playlist…**. To add an album, choose **More → Add album to playlist…**. Check the number of tracks. The playlist action adds individual tracks in disc order. Choose **Whole album** to keep it together as a single entry in a compatible collection. An artist and a season have similar choices. Ferrex shows eligible destinations for your selection. You can create a new playlist or review the change to a saved one.
 
-On desktop, open a manual playlist you own. Choose **Move to…** beside an entry, then **Place before** beside the destination or **Move to end**. You can change pages while choosing. This moves only that copy of a repeated track. **Cancel** leaves the order unchanged. The same controls work for episodes and films in Anime playlists.
+From an artist page choose **More → Add songs to playlist…**. To include music videos, open **Music videos** on an artist or **Videos** on an album. **Play videos**, **Add to queue** and **Add videos to playlist…** use that tab’s recordings.
+
+A repeated track keeps its own place in the saved order. You can move one copy without disturbing the other. For a temporary change, edit [the playback queue](/start/playback/#make-a-queue-for-this-session).
+
+For a playlist created from one library, choose **More → Playlist settings**. Rename it there or confirm **Delete playlist**. The media stays in your library. On a smart playlist, **More → Edit rules** opens the same filters you used to create it. Save to update future plays. A group already listening keeps the tracks it started with.
 
 Use a current player for shared or Independent playlists. Older players can still open imported lists and ordinary private playlists. The server hides Independent queues from clients that would resume them with history turned on. A queue that was already open on an older device retains the settings it started with.
 
@@ -29,7 +33,11 @@ Every listener needs permission to use the library and play the recording. To in
 
 ## Start or join
 
-Choose **Play on my devices** on a Private playlist or **Play together** on a Shared or Public playlist. If someone is listening, you join at the current track and time. Otherwise, you start a group at its saved place. The server checks your group playback permissions. No code is needed.
+On a shared collection choose **Play together**. When groups are already active, **Join** shows their hosts and the number of people in each. Select a group to follow its current item or start another group. Eligible readers can find these groups without a code.
+
+For a private session, open **Queue** and choose the people icon (**Play together**) to invite people by code. A group started from your personal queue stays private even when the queue began with a shared playlist. **Play on my devices** keeps playback on your account's screens.
+
+A Music playlist with a saved group position has **Join or start group**. For a private playlist use **Play on my devices**.
 
 The group gets the order at the time it starts, including repeats. A new group gets the current order. Editing the saved list or playing a song that changes a smart filter leaves the current group's order alone.
 
@@ -38,7 +46,9 @@ Selecting a track in the library offers two choices.
 - **Join** follows the group. Selecting a different track this way does not skip anyone ahead.
 - **Play on my own** starts a separate queue at your selection on this device. You can edit, resume or move that queue without changing the group bookmark.
 
-To pick a different track for everyone, open the group controls, choose **Group playlist**, select a track and confirm **Play for everyone**. Manual previous and next actions also ask first. If playback has changed since you opened the prompt, select again. Unavailable entries are skipped during ordinary progression. A confirmed pick never substitutes a different song. The numbers in the list and confirmation follow the group’s saved order, so you can distinguish repeated entries. A gap in the numbers means a track is unavailable.
+If the next entry in a mixed queue is unavailable to some viewers, playback pauses for the host. The host can skip it for everyone or continue with eligible viewers.
+
+To pick a different track for everyone in a group playlist, open the group controls, choose **Group playlist**, select a track and confirm **Play for everyone**. Manual previous and next actions also ask first. If playback has changed since you opened the prompt, select again. Unavailable entries are skipped during ordinary progression. A confirmed pick never substitutes a different song. The numbers in the list and confirmation follow the group’s saved order, so you can distinguish repeated entries. A gap in the numbers means a track is unavailable.
 
 ## Use another device
 
@@ -58,7 +68,7 @@ A group never gives you control of a different account’s devices. If the desti
 
 ## Choose progress and history separately
 
-Private playlists use Individual progress. The same account keeps its place when switching between devices. Publishing with Shared progress gives the group its own saved place.
+On a playlist with a progress setting, **Individual** keeps a personal place. Private playlists use Individual progress. The same account keeps its place when switching between devices. Publishing with Shared progress gives the group its own saved place.
 
 | Playlist progress | Who controls playback | Where the next group starts |
 | --- | --- | --- |
@@ -67,7 +77,7 @@ Private playlists use Individual progress. The same account keeps its place when
 
 The first listener can be someone other than the owner. In an Individual group, another ready device on the first listener’s account can take over. When that account’s last device leaves, the group ends. In Shared mode another eligible screen can take over. **Stop for everyone** closes the group. Leaving your own player releases just your screen when other eligible listeners can continue.
 
-- **Library history** credits a listen after an account has played half the recording or four minutes, whichever comes first. Two screens signed in to the same account can earn one listen for the same group play. Joining late or skipping ahead does not credit the minutes you missed. Replaying the track later starts another listen.
+- **Library history** credits a listen after an account has played half the recording or four minutes, whichever comes first. Two screens signed in to the same account can earn one listen for the same group play. Joining late or skipping ahead does not credit the minutes you missed. Replaying the track later starts another listen. If you start two separate plays of the same recording, each can earn a listen on its own. Moving an existing play to another screen keeps its listening time.
 - **Independent** keeps your place without changing library history. This setting also follows a private queue started from the playlist, including tracks you add to that queue. Open a recording directly from the library to listen under your ordinary history settings.
 
 A downloaded playlist keeps the order and history setting it had when you saved it. Independent plays from that list stay on this device. Download the list again to pick up a new setting. Renewing the same Independent list keeps your place when its files and order are unchanged. A new order starts with a fresh bookmark. Individual downloads follow the library’s offline permit and can be opened separately.
@@ -76,7 +86,7 @@ Removing someone's access disconnects them. Making the list private, deleting th
 
 ## Include a playlist in Music Assistant
 
-When the operator has enabled [Music Assistant](/operator/music-and-anime/), each key for this Music library can read imported M3U lists. Your saved playlists start with access off. To include one, choose **Public** in its visibility settings, turn on **Include in Music Assistant** and save. On desktop select **Include playlist** under **Music Assistant**.
+When the operator has enabled [Music Assistant](/operator/music-and-anime/), each key for this Music library can read imported M3U lists. Your saved playlists start with access off. To include one, choose **Public** in its visibility settings, turn on **Include in Music Assistant** and save. On a library playlist select **Include playlist** under **Music Assistant**. For a public collection on desktop choose **More → Listening options** (or **Independent**). Review the included songs and the omitted entries. Choose **Include library** for each Music library you want to share and select **Save changes**.
 
 Keys can read the name and current playable audio tracks. If a list contains songs and videos, Music Assistant gets the songs in order, including repeats. The videos stay in Ferrex. A video-only list is omitted. A smart selection can reveal changes in your listening. People using the connection may have no Ferrex account. The connection cannot edit your list or add to your Ferrex history.
 

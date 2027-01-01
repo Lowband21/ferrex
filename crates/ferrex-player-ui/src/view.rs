@@ -84,6 +84,9 @@ pub fn view(
         .windows
         .get_kind(window_id)
         .unwrap_or(ui::windows::WindowKind::Main);
+    let content = if kind == ui::windows::WindowKind::Main {
+        ui::playback_ui::orders::overlay(state, content)
+    } else { content };
     container(ui::feedback_ui::alerts::window(
         state, kind, content, detail,
     ))

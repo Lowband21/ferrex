@@ -73,6 +73,28 @@ Your server can also play titles from a [provider or a friend's server](/operato
 
 Your own file always plays first. If a title has several sources, you can choose another one in the player.
 
+## Keep watching while you browse
+
+On desktop, go **Back** during a video to browse with a small picture. The bar at the bottom controls the same player. Choose **Hide picture** to keep the sound, **Show picture** to see the video again or **Restore player** to return to the full view. Use **Stop** to end playback. To control a different screen, open [Devices](/start/devices/#choose-a-playback).
+
+### Play the same title on two screens
+
+When you play the same recording or Anime episode separately on two devices, each playback has its own clock. **Resume** on the title follows the newer play once it reports progress. Pausing or stopping the earlier one leaves that position alone. To continue a particular queue, use **Recent queues**. Each edition keeps its own bookmark.
+
+## Make a queue for this session
+
+Suppose you're halfway through an album and want to watch a movie before hearing the next track. Open the movie and choose **Play next**. The current song finishes, the movie plays, then the album continues. To put the film after the whole album, choose **Add to queue** instead. Both titles need to be available to your account on this server.
+
+Open **Queue → Up next** to check the order. On the desktop music player, the pencil in **Up Next** opens the queue editor. Hover over an icon or use Tab to read its label. Choose the double arrow (**Move to…**) on an upcoming item, then **Place before** on its destination or **Move to end**. In long queues you can enter an item number and choose **Go** to find the destination. Moving a folded season keeps the episodes together. Expand it to move one episode.
+
+Choose **Remove from queue** to take out just that occurrence. **Undo** reverses the last edit. **Shuffle songs** leaves movies and episodes in their slots. **Restore song order** puts the tracks back.
+
+With autoplay on, a season appears as one expandable row. **Expand** shows the episodes. Additions go after the season unless you use **Play next** or move an entry between episodes. At the season boundary, choose **Add next season** to continue. If Ferrex encounters a numbering gap or an unavailable episode, open the series and check where to resume.
+
+Starting a different title directly can replace the whole queue. **Save and switch** keeps your previous place. **Cancel** leaves the current player running. **Queue → Recent** shows up to 12 recent queues for 14 days. When no player is open, choose **Recent queues** from [Devices](/start/devices/) or from **Playlists** in Music. Use **Resume** to return or **Discard queue** to remove a queue you no longer need.
+
+To keep an order longer, choose **Save** in the queue or the disk icon in **Up Next**. Check **Whole queue** or **Remaining**, then **Choose collection**. Repeated entries stay separate. Playback position, repeat mode and group membership stay with the session. You can also [edit the saved order](/start/collections/#edit-the-saved-order).
+
 ## Go back to an ending
 
 When one episode runs into the next, choose **Back to episode 3’s ending**. The number follows what you watched. If the shortcut has faded, bring up the player controls to find it again. Ferrex pauses the new episode right where you are.

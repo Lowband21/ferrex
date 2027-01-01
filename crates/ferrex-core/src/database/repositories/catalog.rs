@@ -283,7 +283,11 @@ impl PostgresCatalogRepository {
         let mut lease = match delivery {
             Delivery::FilmTicket => None,
             Delivery::CatalogResource => {
-                Some(Self::lease_on(&mut tx, corpus, &manifest).await?)
+                let revision = position.as_ref().map_or(0, |p| p.revision);
+                Some(
+                    Self::lease_on(&mut tx, corpus, &manifest, revision)
+                        .await?,
+                )
             }
         };
         if let Some(source) = personal {

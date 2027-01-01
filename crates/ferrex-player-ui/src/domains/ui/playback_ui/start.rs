@@ -23,13 +23,29 @@ pub enum Point {
     LastPosition,
     /// A deliberate destination, such as a Find result.
     Manual,
+    /// A recovered queue can refer to an as-yet unloaded title.
+    /// Verify both identities after hydration. Retain the ordinary
+    /// end-of-film checks when borrowing a personal bookmark.
+    Queue {
+        library: ferrex_core::player_prelude::LibraryId,
+        file: Option<uuid::Uuid>,
+        bookmark: bool,
+    },
     /// Reopen the frame held on this file after its presenter failed.
     HeldFrame(uuid::Uuid),
 }
 
 impl Point {
     pub(super) fn explicit(self) -> bool {
-        matches!(self, Self::Manual | Self::HeldFrame(_))
+        matches!(
+            self,
+            Self::Manual
+                | Self::HeldFrame(_)
+                | Self::Queue {
+                    bookmark: false,
+                    ..
+                }
+        )
     }
 
     /// Require Begin to verify the cached offset against the current physical

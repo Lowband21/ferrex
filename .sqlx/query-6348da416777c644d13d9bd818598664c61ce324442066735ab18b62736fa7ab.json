@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH admitted AS (\n                 UPDATE ferrex.catalog_leases AS l SET progress_revision=progress_revision+1\n                  WHERE l.id=$1 AND l.account_id=$2 AND l.library_id=$3 AND l.item_id=$4\n                    AND l.edition_id=$5 AND l.rendition_id=$6 AND l.manifest_revision=$7\n                    AND l.policy_revision=$8 AND l.corpus_revision=$9 AND l.progress_revision=$10\n                    AND l.playlist_station IS NULL AND l.playlist_occurrence IS NULL\n                    AND l.expires_at>clock_timestamp()\n                  RETURNING l.resume_rank\n               ), published AS (\n                 INSERT INTO ferrex.catalog_positions AS p\n                      (account_id,library_id,item_id,edition_id,revision,manifest_revision,location,resume_rank)\n                 SELECT $2,$3,$4,$5,1,$7,$11,resume_rank FROM admitted\n                 ON CONFLICT (account_id,library_id,item_id,edition_id) DO UPDATE\n                    SET revision=p.revision+1,manifest_revision=excluded.manifest_revision,\n                        location=excluded.location,resume_rank=excluded.resume_rank,updated_at=clock_timestamp()\n                  WHERE p.resume_rank<=excluded.resume_rank\n                 RETURNING item_id\n               )\n               SELECT EXISTS (SELECT FROM published) AS \"current!\" FROM admitted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "current!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6348da416777c644d13d9bd818598664c61ce324442066735ab18b62736fa7ab"
+}

@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_leases(id,account_id,policy_revision,corpus_revision,\n                  library_id,item_id,edition_id,rendition_id,manifest_revision,expires_at,progress_revision,resume_rank)\n             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '4 hours',$10,nextval('ferrex.catalog_resume_sequence')) RETURNING expires_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5daa33aab863d5c46d05912e2d621519f83f66978bbf0c04311aed0e8ba7a468"
+}

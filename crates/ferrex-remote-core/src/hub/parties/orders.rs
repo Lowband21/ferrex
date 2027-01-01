@@ -80,6 +80,9 @@ pub(super) enum Candidate {
 #[derive(Debug)]
 pub(super) struct Run {
     pub ordinal: Option<u32>,
+    // A brief sync correction on the same host, connection and
+    // occurrence does not invalidate the reader's Join choice.
+    pub ready_host: Option<(DeviceKey, LinkId, Uuid)>,
     pub plan: OrderPlan,
     pub music: Option<PlaylistLink>,
     pub waiting: Vec<Uuid>,
@@ -103,6 +106,7 @@ impl Run {
         }
         Some(Self {
             ordinal: None,
+            ready_host: None,
             plan,
             current,
             music: answer.music,

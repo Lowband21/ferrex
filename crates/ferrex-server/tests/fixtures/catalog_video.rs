@@ -155,7 +155,7 @@ async fn catalog_embedded_subtitles(pool: PgPool) -> Result<()> {
         })
         .await?;
     assert_eq!((report.published, report.awaiting_review), (0, 1));
-    super::approve_anime(&console, id).await?;
+    super::approve_anime(&console, id, 1).await?;
     let post = |path: &str| {
         console
             .server

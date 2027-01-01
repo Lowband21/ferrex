@@ -387,6 +387,9 @@ pub(crate) fn compose<'a>(state: &'a State, base: View<'a>) -> View<'a> {
             send(attempt, Action::Settings),
         ));
     }
+    if width >= 510. && state.orders.has_items() && super::orders::can_offer_switch(state) {
+        line = line.push(super::orders::bar_button(state));
+    }
     let show = picture_available(state);
     if show {
         let (name, icon) = if state.background_player.hidden {

@@ -1,5 +1,5 @@
 //! Position writes bind one operation ID to its exact command. Claim the
-//! receipt and compare-and-swap the bookmark in the same transaction. A lost
+//! receipt and advance the applicable revision in one transaction. A lost
 //! response can be retried without rewinding a subsequent bookmark.
 use super::*;
 use crate::database::repositories::transaction_retry::{
@@ -31,6 +31,47 @@ impl PostgresCatalogRepository {
             })
         })
         .transpose()
+    }
+
+    /// Each player acknowledges the revision it saw when it opened this cut,
+    /// then its own successive receipts. Only the latest session with actual
+    /// playback can move Resume. History still verifies the grant, exact file,
+    /// and played time for both the foreground and the older session.
+    pub(super) async fn solo_checkpoint(
+        tx: &mut PgConnection,
+        corpus: &AuthorizedCorpus,
+        command: &SavePosition,
+        evidence: &PlaybackEvidence,
+        manifest: &Manifest,
+    ) -> Result<()> {
+        let b = &command.bookmark;
+        let location = serde_json::to_value(&b.location)?;
+        let current=sqlx::query_scalar!(
+            r#"WITH admitted AS (
+                 UPDATE ferrex.catalog_leases AS l SET progress_revision=progress_revision+1
+                  WHERE l.id=$1 AND l.account_id=$2 AND l.library_id=$3 AND l.item_id=$4
+                    AND l.edition_id=$5 AND l.rendition_id=$6 AND l.manifest_revision=$7
+                    AND l.policy_revision=$8 AND l.corpus_revision=$9 AND l.progress_revision=$10
+                    AND l.playlist_station IS NULL AND l.playlist_occurrence IS NULL
+                    AND l.expires_at>clock_timestamp()
+                  RETURNING l.resume_rank
+               ), published AS (
+                 INSERT INTO ferrex.catalog_positions AS p
+                      (account_id,library_id,item_id,edition_id,revision,manifest_revision,location,resume_rank)
+                 SELECT $2,$3,$4,$5,1,$7,$11,resume_rank FROM admitted
+                 ON CONFLICT (account_id,library_id,item_id,edition_id) DO UPDATE
+                    SET revision=p.revision+1,manifest_revision=excluded.manifest_revision,
+                        location=excluded.location,resume_rank=excluded.resume_rank,updated_at=clock_timestamp()
+                  WHERE p.resume_rank<=excluded.resume_rank
+                 RETURNING item_id
+               )
+               SELECT EXISTS (SELECT FROM published) AS "current!" FROM admitted"#,
+            evidence.lease,corpus.account_id(),b.target.library.0,b.target.item.0,b.edition.0,
+            command.rendition.0,b.manifest_revision,corpus.policy_revision(),corpus.corpus_revision(),
+            command.expected_revision,location
+        ).fetch_optional(&mut *tx).await?.ok_or_else(conflict)?;
+        Self::record_history(tx, corpus, command, evidence, manifest, current)
+            .await
     }
 
     pub async fn save_position(
@@ -166,7 +207,7 @@ impl PostgresCatalogRepository {
         } else {
             sqlx::query!(
                 "UPDATE ferrex.catalog_positions SET revision=revision+1,manifest_revision=$5,
-                        location=$6,updated_at=now()
+                        location=$6,updated_at=now(),resume_rank=nextval('ferrex.catalog_resume_sequence')
                   WHERE account_id=$1 AND library_id=$2 AND item_id=$3 AND edition_id=$4 AND revision=$7",
                 account,target.library.0,target.item.0,edition.0,revision,location,command.expected_revision
             ).execute(&mut *tx).await?

@@ -24,16 +24,30 @@ pub(in super::super) fn reveal(state: &State) -> Task<DomainMessage> {
 impl Player<'_> {
     pub(super) fn queue(
         &self,
-        window: CatalogWindow,
+        mut window: CatalogWindow,
         size: Size,
         video: bool,
     ) -> View<'static> {
         let k = &self.k;
         let p = &self.s.sequence;
+        let mixed = play_order_ui::owns(self.state);
+        play_order_ui::project(self.state, &mut window);
         let start = window.start;
         let end = start + window.rows.len() as u32;
         let mut tools = row![].spacing(k.px(4.)).align_y(Alignment::Center);
-        if start > 0 || end < window.total {
+        if !mixed
+            && play_order_ui::offered(self.state)
+            && self.state.orders.has_items()
+        {
+            tools = tools.push(
+                action(k, "Edit queue")
+                    .only_icon(Icon::Pencil)
+                    .quiet()
+                    .id("music-edit-queue")
+                    .on_press(self.send(Transport::OpenQueue)),
+            );
+        }
+        if !mixed && (start > 0 || end < window.total) {
             let page = |offset| self.send(Transport::QueuePage(offset));
             tools = tools
                 .push(
@@ -58,7 +72,7 @@ impl Player<'_> {
                         ),
                 );
         }
-        if window.total > 5 {
+        if !mixed && window.total > 5 {
             tools = tools.push(
                 action(k, "Now playing")
                     .bare()
@@ -75,28 +89,41 @@ impl Player<'_> {
         }
         if let Some(minutes) = window.sleep_minutes {
             let title = if minutes == 0 {
-                "Finish this item".to_owned()
+                "End of item".to_owned()
             } else {
-                format!("Sleep in {minutes} min")
+                format!("{minutes} min")
             };
             tools = tools.push(
                 action(k, title)
-                    .icon(Icon::X)
+                    .icon(Icon::Moon)
                     .on(true)
                     .quiet()
-                    .explained("Cancel timer")
+                    .explained("Cancel sleep timer")
+                    .named("Cancel sleep timer")
                     .on_press(self.send(Transport::Sleep(None))),
             );
         } else if !video {
             tools = tools.push(
                 action(k, "Sleep timer")
-                    .icon(Icon::Moon)
+                    .only_icon(Icon::Moon)
                     .quiet()
                     .on(p.timer)
                     .on_press(self.send(Transport::Timer)),
             );
         }
-        let mut body = column![tools.wrap()].spacing(k.px(6.));
+        if mixed {
+            tools = play_order_ui::up_next_actions(
+                self.state,
+                tools,
+                size.width < k.px(1120.),
+            );
+        }
+        let mut body = if mixed {
+            column![tools]
+        } else {
+            column![tools.wrap()]
+        }
+        .spacing(k.px(6.));
         if p.timer && !video && window.sleep_minutes.is_none() {
             let choices = [
                 (0, "Finish this item"),
@@ -114,6 +141,13 @@ impl Player<'_> {
                 .wrap(),
             );
         }
+        if let Some(queue) = play_order_ui::up_next(
+            self.state,
+            (size.height - k.px(if p.timer { 424. } else { 364. }))
+                .max(k.px(110.)),
+        ) {
+            return body.push(queue).into();
+        }
         if video {
             body = body.push(
                 row![
@@ -125,7 +159,7 @@ impl Player<'_> {
                             "Shuffle"
                         }
                     )
-                    .icon(Icon::Shuffle)
+                    .only_icon(Icon::Shuffle)
                     .on(window.shuffled)
                     .on_press(self.send(Transport::Shuffle)),
                     action(
@@ -136,6 +170,12 @@ impl Player<'_> {
                             CatalogRepeat::All => "Repeat all",
                         }
                     )
+                    .only_icon(if window.repeat == CatalogRepeat::One {
+                        Icon::Repeat1
+                    } else {
+                        Icon::Repeat
+                    })
+                    .on(window.repeat != CatalogRepeat::Off)
                     .on_press(self.send(Transport::Repeat))
                 ]
                 .spacing(k.px(6.))
@@ -197,7 +237,7 @@ impl Player<'_> {
                 if t.available {
                     line = line.push(edit(
                         "Play next",
-                        Icon::ListPlus,
+                        Icon::ListStart,
                         Transport::PlayNext(id),
                     ));
                 }

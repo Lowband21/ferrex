@@ -93,7 +93,8 @@ impl Player<'_> {
                     .on_press(self.send(Transport::Group)),
             );
         } else if !party::active(self.state) {
-            if self.s.controls.resume_queue
+            if !play_order_ui::owns(self.state)
+                && self.s.controls.resume_queue
                 && playback::device_order(self.state).is_some()
             {
                 body = body.push(
@@ -102,7 +103,19 @@ impl Player<'_> {
                         .on_press(self.send(Transport::Devices)),
                 );
             }
-            let timer = p.lineup.window(0, 0).sleep_minutes;
+            if (play_order_ui::owns(self.state)
+                || !self.s.controls.resume_queue)
+                && let Some(share) = play_order_ui::devices(self.state)
+            {
+                body = body.push(
+                    action(k, "Play on my devices")
+                        .icon(Icon::MonitorSpeaker)
+                        .on_press(share),
+                );
+            }
+            let mut window = p.lineup.window(0, 0);
+            play_order_ui::project(self.state, &mut window);
+            let timer = window.sleep_minutes;
             let mut choices = row![].spacing(k.px(6.));
             for (minutes, text) in [
                 (None, "Off"),

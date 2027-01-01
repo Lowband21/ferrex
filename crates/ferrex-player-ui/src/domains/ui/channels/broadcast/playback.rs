@@ -241,6 +241,13 @@ fn current(state: &State) -> Option<&Session> {
     })
 }
 
+pub(crate) fn return_hint(state:&State)->Option<&'static str>{
+    Some(match current(state)?.target {
+        Tune::Channel{..}=>"The live buffer ends when you switch. Tune in again at the live edge.",
+        Tune::Recording{..}=>"You can return to this recording in the guide.",
+    })
+}
+
 pub(crate) fn active(state: &State) -> bool {
     current(state).is_some()
 }

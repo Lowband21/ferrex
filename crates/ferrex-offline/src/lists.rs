@@ -6,6 +6,64 @@ use super::*;
 const MAX_LISTS: usize = 256;
 const MAX_SLOTS: usize = 32_768;
 
+/// Native collections can span several libraries. Keep the old single-library
+/// JSON map and its validation intact. Older readers can continue to open all
+/// of their lists and pins without misinterpreting a cross-library order.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Orders {
+    #[serde(default)]
+    lists: BTreeMap<String, Collection>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    collection_orders: BTreeMap<String, Collection>,
+}
+
+impl Orders {
+    fn iter(&self) -> impl Iterator<Item = (&String, &Collection)> {
+        self.lists.iter().chain(&self.collection_orders)
+    }
+    fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut Collection)> {
+        self.lists.iter_mut().chain(&mut self.collection_orders)
+    }
+    fn values(&self) -> impl Iterator<Item = &Collection> {
+        self.lists.values().chain(self.collection_orders.values())
+    }
+    fn len(&self) -> usize {
+        self.lists.len() + self.collection_orders.len()
+    }
+    fn get(&self, key: &str) -> Option<&Collection> {
+        self.lists
+            .get(key)
+            .or_else(|| self.collection_orders.get(key))
+    }
+    fn get_mut(&mut self, key: &str) -> Option<&mut Collection> {
+        self.lists
+            .get_mut(key)
+            .or_else(|| self.collection_orders.get_mut(key))
+    }
+    fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+    fn remove(&mut self, key: &str) -> Option<Collection> {
+        self.lists
+            .remove(key)
+            .or_else(|| self.collection_orders.remove(key))
+    }
+    fn insert(&mut self, key: String, list: Collection) -> Option<Collection> {
+        if list.library.is_some() {
+            self.lists.insert(key, list)
+        } else {
+            self.collection_orders.insert(key, list)
+        }
+    }
+    pub(super) fn retain(
+        &mut self,
+        mut keep: impl FnMut(&String, &mut Collection) -> bool,
+    ) {
+        self.lists.retain(&mut keep);
+        self.collection_orders.retain(keep);
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Collection {
     // Older indexes contain only lists made with ordinary library history.
@@ -15,7 +73,8 @@ pub(super) struct Collection {
     // user playlist containing the same files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     album: bool,
-    pub(super) library: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) library: Option<String>,
     name: String,
     pub(super) keys: Vec<String>,
 }
@@ -133,7 +192,16 @@ impl Index {
                 <= MAX_SLOTS
             && self.lists.iter().all(|(key, list)| {
                 key.len() == 64
-                    && uuid(&list.library)
+                    && match &list.library {
+                        Some(library) => {
+                            uuid(library)
+                                && !self
+                                    .lists
+                                    .collection_orders
+                                    .contains_key(key)
+                        }
+                        None => !self.lists.lists.contains_key(key),
+                    }
                     && !list.keys.is_empty()
                     && list.independent.as_ref().is_none_or(|mark| {
                         uuid(&mark.version)
@@ -148,7 +216,9 @@ impl Index {
                     && !list.name.chars().any(char::is_control)
                     && list.keys.iter().all(|k| {
                         self.items.get(k).is_some_and(|p| {
-                            p.summary.title.target.library == list.library
+                            list.library.as_ref().is_none_or(|l| {
+                                &p.summary.title.target.library == l
+                            })
                         })
                     })
             })
@@ -177,8 +247,21 @@ impl Shelf {
         keys: Vec<String>,
         record_listens: bool,
     ) -> Result<()> {
-        self.write_order(library, id, name, keys, record_listens, false)
+        self.write_order(Some(library), id, name, keys, record_listens, false)
     }
+
+    /// Link completed, independently authorized pins to a saved collection.
+    /// Materialized play order has its own slot identities and local progress.
+    pub fn save_collection(
+        &mut self,
+        id: String,
+        name: String,
+        keys: Vec<String>,
+        record_listens: bool,
+    ) -> Result<()> {
+        self.write_order(None, id, name, keys, record_listens, false)
+    }
+
     /// Publish the album only after all tracks are pinned. Use a distinct
     /// key space so an album cannot replace an independent playlist.
     pub fn save_album(
@@ -188,12 +271,12 @@ impl Shelf {
         name: String,
         keys: Vec<String>,
     ) -> Result<()> {
-        self.write_order(library, id, name, keys, true, true)
+        self.write_order(Some(library), id, name, keys, true, true)
     }
 
     fn write_order(
         &mut self,
-        library: String,
+        library: Option<String>,
         id: String,
         name: String,
         keys: Vec<String>,
@@ -201,18 +284,23 @@ impl Shelf {
         album: bool,
     ) -> Result<()> {
         if !uuid(&id)
-            || !uuid(&library)
+            || library.as_deref().is_some_and(|l| !uuid(l))
             || keys.is_empty()
             || keys.len() > MAX_SLOTS
         {
             return Err(Error::Invalid);
         }
-        let (_, enabled, days) = self.current.as_ref().ok_or(Error::Denied)?;
-        if *days == 0 || !enabled.contains(&library) {
+        let (grant, enabled, days) =
+            self.current.as_ref().ok_or(Error::Denied)?;
+        if *days == 0 {
             return Err(Error::Denied);
         }
-        let key =
-            digest(&[if album { "album" } else { "list" }, &library, &id]);
+        let key = match &library {
+            Some(library) => {
+                digest(&[if album { "album" } else { "list" }, library, &id])
+            }
+            None => digest(&["collection", &id]),
+        };
         if self.index.lists.len() >= MAX_LISTS
             && !self.index.lists.contains_key(&key)
         {
@@ -220,7 +308,14 @@ impl Shelf {
         }
         for entry in &keys {
             let pin = self.pin(entry)?;
-            if pin.summary.title.target.library != library {
+            let shelf = &pin.summary.title.target.library;
+            if library.as_ref().is_some_and(|scope| shelf != scope)
+                || !enabled.contains(shelf)
+                || !grant
+                    .permitted_libraries
+                    .iter()
+                    .any(|l| l.eq_ignore_ascii_case(shelf))
+            {
                 return Err(Error::Denied);
             }
             if pin.summary.received != pin.summary.byte_len {

@@ -81,6 +81,7 @@ pub(super) struct PlayerEpisodeNavigator {
 }
 
 pub(super) fn navigator(state: &State) -> PlayerEpisodeNavigator {
+    let managed = crate::domains::ui::playback_ui::orders::owns(state);
     let sequence = episode_sequence(state).cloned();
     let stop = sequence.as_ref().is_some_and(|order| {
         matches!(state.domains.player.state.current_media_id,
@@ -90,7 +91,7 @@ pub(super) fn navigator(state: &State) -> PlayerEpisodeNavigator {
         accessor: state.domains.ui.state.repo_accessor.clone(),
         present_ending: super::cut::eligible(state),
         sequence,
-        auto_play_next: !stop
+        auto_play_next: !managed && !stop
             && state.domains.settings.playback.auto_play_next
             && activity(state) != Activity::Party,
         unknown_end: series::unknown_end(state),
@@ -326,6 +327,10 @@ pub fn update_player(
     if crate::remote::defer_follower_eof(state, &message) {
         return DomainUpdateResult::task(iced::Task::none());
     }
+    if let Some(result) = crate::domains::ui::playback_ui::orders::transport(state, &message) {
+        return result;
+    }
+    crate::domains::ui::playback_ui::orders::observe(state, &message);
     if matches!(message, PlayerMessage::OpenOutputPicker) {
         return DomainUpdateResult::task(crate::remote::update(
             state,

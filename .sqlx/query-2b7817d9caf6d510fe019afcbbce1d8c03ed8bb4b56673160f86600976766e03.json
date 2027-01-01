@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT playlist_station,playlist_occurrence FROM ferrex.catalog_leases WHERE id=$1 AND account_id=$2",
+  "query": "SELECT playlist_station,playlist_occurrence,progress_revision FROM ferrex.catalog_leases WHERE id=$1 AND account_id=$2",
   "describe": {
     "columns": [
       {
@@ -12,6 +12,11 @@
         "ordinal": 1,
         "name": "playlist_occurrence",
         "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "progress_revision",
+        "type_info": "Int8"
       }
     ],
     "parameters": {
@@ -22,8 +27,9 @@
     },
     "nullable": [
       true,
+      true,
       true
     ]
   },
-  "hash": "a016bcbab9148b6874ff864de28a8f9c86a3d363424204399eba34c5d8b76f51"
+  "hash": "2b7817d9caf6d510fe019afcbbce1d8c03ed8bb4b56673160f86600976766e03"
 }

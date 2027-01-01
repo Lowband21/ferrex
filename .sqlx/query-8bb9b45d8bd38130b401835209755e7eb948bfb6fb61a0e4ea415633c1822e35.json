@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_leases SET continued_session=$2,played_before_ms=$3,\n                               resume_rank=coalesce(nullif($4::bigint,0),resume_rank) WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8bb9b45d8bd38130b401835209755e7eb948bfb6fb61a0e4ea415633c1822e35"
+}

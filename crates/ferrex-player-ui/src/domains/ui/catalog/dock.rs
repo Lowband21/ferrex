@@ -400,6 +400,15 @@ pub(super) fn advance(state: &mut State) -> Task<DomainMessage> {
         // During a track change only the hub can supply the next occurrence.
         return Task::none();
     }
+    // Keep the next occurrence or linked cut while the previous player
+    // drains its position. Recheck ownership and availability after reset.
+    if s.sequence.next.is_some()
+        && s.current(state)
+        && state.domains.player.state.awaiting_exit_reset()
+        && !crate::remote::party::active(state)
+    {
+        return Task::none();
+    }
     if !s.current(state) || !playback::available(state) {
         finish(state, false);
         return Task::none();
@@ -677,6 +686,9 @@ pub(super) fn preload(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     }
     let id = pending.id;
+    if play_order_ui::owns(state) {
+        return playback::preload_order(state);
+    }
     let Some(s) = state.catalog.output_mut() else {
         return Task::none();
     };
@@ -773,7 +785,18 @@ pub(super) fn row_actions(
                 active.token(),
                 Transport::Pause,
             )));
-        return Some(container(toggle).center_x(k.px(80.)).into());
+        return Some(
+            container(toggle)
+                .center_x(k.px(if play_order_ui::offered(state) {
+                    44.
+                } else {
+                    80.
+                }))
+                .into(),
+        );
+    }
+    if play_order_ui::offered(state) {
+        return None;
     }
     let output = destination(state, s)?;
     let control = |name, icon, next| {

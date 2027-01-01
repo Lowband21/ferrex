@@ -123,9 +123,12 @@ impl Network {
         };
         let mut album_revision = None;
         let (first, list) = match selection {
+            Selection::Order(order) => {
+                return order.save(self, store, kbps, job).await;
+            }
             Selection::Title(title, false) => {
                 return self
-                    .save_item(store, &title, kbps, job)
+                    .save_item(store, &title.target, kbps, job)
                     .await
                     .map(|_| ());
             }
@@ -148,7 +151,8 @@ impl Network {
         };
         let mut request = Some(first);
         let mut keys = Vec::new();
-        let mut done = std::collections::HashMap::<String, String>::new();
+        let mut done =
+            std::collections::HashMap::<(String, String), String>::new();
         while let Some(call) = request {
             if job.cancelled() {
                 return None;
@@ -192,11 +196,14 @@ impl Network {
                 if keys.len() >= 32_768 || job.cancelled() {
                     return None;
                 }
-                let key = if let Some(stored) = done.get(&item.target.item) {
+                let identity =
+                    (item.target.library.clone(), item.target.item.clone());
+                let key = if let Some(stored) = done.get(&identity) {
                     stored.clone()
                 } else {
-                    let saved = self.save_item(store, &item, kbps, job).await?;
-                    done.insert(item.target.item, saved.clone());
+                    let saved =
+                        self.save_item(store, &item.target, kbps, job).await?;
+                    done.insert(identity, saved.clone());
                     saved
                 };
                 keys.push(key);
@@ -221,22 +228,25 @@ impl Network {
         Some(())
     }
 
-    async fn save_item(
+    pub(super) async fn save_item(
         &self,
         store: &Arc<SavedLibrary>,
-        title: &CatalogTitle,
+        subject: &CatalogTarget,
         kbps: Option<u16>,
         job: &Transfer,
     ) -> Option<String> {
         if job.cancelled() || !self.current() {
             return None;
         }
-        let detail = self.directory.detail(&title.target).ok()?;
+        let detail = self.directory.detail(subject).ok()?;
         let CatalogData::Detail(detail) =
             self.connection.exchange(&detail).await.ok()?.data
         else {
             return None;
         };
+        if &detail.summary.target != subject || !detail.summary.available {
+            return None;
+        }
         let open = self.directory.for_download(&detail).ok()?;
         let CatalogData::Opened(original) =
             self.connection.exchange(&open).await.ok()?.data

@@ -261,7 +261,7 @@ fn party_action(input: party::Input) -> Message {
     Message::Party(Box::new(input))
 }
 
-fn clock(seconds: u64) -> String {
+pub(super) fn clock(seconds: u64) -> String {
     if seconds < 3600 {
         format!("{}:{:02}", seconds / 60, seconds % 60)
     } else {
@@ -316,14 +316,8 @@ fn playback<'a>(
             .as_ref()
             .map_or_else(|| "Between titles".into(), |t| t.as_str().to_owned())
     } else {
-        let s = session?;
-        if s.control_only {
-            "Now playing".into()
-        } else if let Some(channel) = &s.channel {
-            channel.title.as_str().to_owned()
-        } else {
-            title(state, &s.item)
-        }
+        session?;
+        targeting::details(state, device)
     };
     let together = room
         .map(|r| r.members.len())
@@ -1248,6 +1242,19 @@ fn desktop<'a>(
         .flush()
         .scrolls("remote-devices-scroll")
         .width(720.0);
+    let picker =
+        if !staged && crate::domains::ui::playback_ui::orders::offered(state) {
+            picker.action(
+                action(kit, "Recent queues")
+                    .icon(Icon::ListMusic)
+                    .id("recent-queues")
+                    .on_press(
+                        crate::domains::ui::playback_ui::orders::from_devices(),
+                    ),
+            )
+        } else {
+            picker
+        };
     if !offers_party(state) {
         return picker;
     }
@@ -1335,7 +1342,7 @@ fn rows<'a>(state: &'a State, ui: &Layout<'_>) -> Body<'a> {
                     let label = format!(
                         "{} · {}",
                         option.name,
-                        targeting::details(state, device)
+                        targeting::choice_line(state, device)
                     );
                     body = body.push(ui.action(
                         glyph,

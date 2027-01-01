@@ -139,9 +139,12 @@ impl<'a> Frame<'a> {
         } = self;
         let width = size.width / k.scale();
         let height = size.height / k.scale();
-        let compact = width < 620.;
         let pane = content.is_some();
-        let side = if compact || height < 460. {
+        let compact = width < 620. || (pane && width < 760.);
+        let short = height < 570. && pane;
+        let side = if short {
+            k.px(48.)
+        } else if compact || height < 460. {
             k.px(76.)
         } else {
             k.px((width * if pane { 0.33 } else { 0.55 })
@@ -149,7 +152,7 @@ impl<'a> Frame<'a> {
                 .clamp(104., 420.))
         };
         let art = artwork(side);
-        let main: View<'a> = if compact || height < 460. {
+        let main: View<'a> = if compact || short {
             column![
                 row![art, info]
                     .align_y(Alignment::Center)
@@ -157,7 +160,7 @@ impl<'a> Frame<'a> {
                 tabs
             ]
             .push(content)
-            .spacing(k.px(16.))
+            .spacing(k.px(if short { 6. } else { 12. }))
             .into()
         } else if let Some(body) = content {
             row![
@@ -175,7 +178,7 @@ impl<'a> Frame<'a> {
         };
         let center = container(main)
             .max_width(k.px(1160.))
-            .padding(k.pad(14., 16.));
+            .padding(k.pad(if short { 2. } else { 14. }, 16.));
         let body = scroll(k, container(center).center_x(Length::Fill))
             .height(Length::Shrink);
         let page = column![

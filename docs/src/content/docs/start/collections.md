@@ -6,7 +6,7 @@ sidebar:
   label: Collections
 ---
 
-Use a collection to keep films or series together. For example, keep a list of short films for weeknights. To play them in order and remember your place in the list, [make a channel](/start/channels/#plan-a-movie-night).
+Save the titles you want to keep together in a collection. For example, mix a few albums and a concert film, or build a list of short films for weeknights.
 
 ## Save a title or a search
 
@@ -20,6 +20,16 @@ Open a collection and choose **Posters** or **Wide**. Scroll to see more titles.
 **Reset view** clears the filters and restores **Saved order**. Use it before moving entries in a manual collection. Review your changes before saving.
 
 To see what’s distinctive about a collection and find more titles like it, [explore its connections](/start/connections/#find-patterns-in-a-collection). This uses the library’s existing metadata and works without a model provider.
+
+## Edit the saved order
+
+On desktop, an ordered collection keeps one saved sequence. **Playlist** is a layout for that collection. You can reach a Music playlist from the library or through Collections. Play it to get a [queue](/start/playback/#make-a-queue-for-this-session) you can rearrange for this session. A [channel](/start/channels/) can use a collection as a source and keep a programme and playback position over time.
+
+From a collection grid, open **Order and repeats** in the view options. To change the saved sequence, choose the pencil beside the play controls. Use the arrows for nearby moves. To move a song across several pages, use the double arrow (**Move to…**), find the destination and choose **Place before**. **Move to end** puts that copy last. **Cancel move** keeps earlier edits. **Add again** repeats an entry. Review the order and choose **Save changes**. If a list is read-only, look for **More options → Make editable copy**.
+
+If you've rearranged your own editable collection during playback, **Queue → Save → Review changes to source** shows how the saved list would change. Check the comparison before selecting **Replace saved order**. To keep both versions, go back and choose a new destination instead.
+
+For a collection you want on Home, open **More → Home row** where available. Choose its position and confirm **Add to Home**. This changes your own Home layout.
 
 ## Build a collection from an idea
 

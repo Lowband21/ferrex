@@ -480,7 +480,7 @@ fn listing_is_separate_from_private_orders_and_offers_are_link_and_play_bound()
         revision: 1,
         health: PartyHealth::Ready,
     };
-    send(&mut hub, 1, 211, ready.clone(), 3);
+    send(&mut hub, 1, 211, ready, 3);
     refused(
         &send(&mut hub, 3, 212, find.clone(), 4),
         PartyProblem::Unavailable,
@@ -496,7 +496,37 @@ fn listing_is_separate_from_private_orders_and_offers_are_link_and_play_bound()
         &send(&mut hub, 3, 215, find.clone(), 8),
         PartyProblem::Unavailable,
     );
-    let host = snapshot(&send(&mut hub, 1, 216, ready, 9), 1);
+    let health = |revision, health| PartyRequest::Report {
+        room: host.room,
+        revision,
+        health,
+    };
+    // The initial alignment starts the clock and may change the
+    // transport revision. A real screen reports against the new snapshot.
+    let aligning = snapshot(
+        &send(
+            &mut hub,
+            1,
+            1214,
+            health(host.revision, PartyHealth::Aligning),
+            8,
+        ),
+        1,
+    );
+    refused(
+        &send(&mut hub, 3, 1215, find.clone(), 8),
+        PartyProblem::Unavailable,
+    );
+    let host = snapshot(
+        &send(
+            &mut hub,
+            1,
+            216,
+            health(aligning.revision, PartyHealth::Ready),
+            9,
+        ),
+        1,
+    );
     refused(
         &send(&mut hub, 5, 217, find.clone(), 10),
         PartyProblem::Unavailable,
@@ -552,6 +582,15 @@ fn listing_is_separate_from_private_orders_and_offers_are_link_and_play_bound()
             })
             .unwrap()
     };
+    // A reader can click the visible Join button even if the host's
+    // output enters a correction between the passive and explicit reads.
+    send(
+        &mut hub,
+        1,
+        1219,
+        health(host.revision, PartyHealth::Aligning),
+        13,
+    );
     let offer = probe(&mut hub, 220, 14);
     assert!(hub.order_admission(device(3)).is_none());
     refused(
@@ -572,6 +611,13 @@ fn listing_is_separate_from_private_orders_and_offers_are_link_and_play_bound()
         &send(&mut hub, 3, 223, offer, 19),
         PartyProblem::Unavailable,
     );
+    send(
+        &mut hub,
+        1,
+        1223,
+        health(host.revision, PartyHealth::Buffering),
+        19,
+    );
     let fresh = probe(&mut hub, 224, 20);
     let guest = snapshot(&admit(&mut hub, 3, 22, fresh), 3);
     assert!(guest.listed() && !guest.host() && guest.code.is_none());
@@ -580,6 +626,13 @@ fn listing_is_separate_from_private_orders_and_offers_are_link_and_play_bound()
         3,
         225,
         PartyRequest::Leave { room: host.room },
+        23,
+    );
+    send(
+        &mut hub,
+        1,
+        1225,
+        health(host.revision, PartyHealth::Ready),
         23,
     );
     let stale = probe(&mut hub, 226, 24);

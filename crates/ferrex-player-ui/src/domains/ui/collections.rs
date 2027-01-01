@@ -144,6 +144,8 @@ pub(crate) struct CollectionAsyncState {
     metadata_reload: HashSet<CollectionId>,
     directory: Option<DirectoryRead>,
     picker: Option<ordered::Picker>,
+    // Account-scoped, and useful only after rereading the directory.
+    last_addition: Option<CollectionId>,
     item_cursors: HashMap<CollectionId, paging::Read>,
 }
 
@@ -781,6 +783,9 @@ pub fn update_collections_ui(
     message: CollectionsMessage,
 ) -> DomainUpdateResult {
     sync_collection_account(state);
+    if let CollectionsMessage::Ordered(ordered::Action::Play { collection_id, revision }) = &message {
+        return super::playback_ui::orders::play_collection(state, *collection_id, *revision);
+    }
     match message {
         CollectionsMessage::Ordered(action) => ordered::update(state, action),
         CollectionsMessage::Toolbar {

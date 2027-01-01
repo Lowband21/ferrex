@@ -298,9 +298,11 @@ pub(super) fn headings(
     geo: SurfaceGeometry,
 ) -> Element<'static, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
-    let start = if dock::destination(state, s).is_some() {
+    let start = if !play_order_ui::offered(state)
+        && dock::destination(state, s).is_some()
+    {
         156.
-    } else if playback::ready(state, s) && playback::can_start(state) {
+    } else if playback::ready(state, s) && playback::can_select(state) {
         120.
     } else {
         68.
@@ -308,7 +310,13 @@ pub(super) fn headings(
     let headings = ["Title", "Artist", "Album", "Duration"].map(str::to_string);
     container(columns(geo.card_width, scale, headings, Some(s)))
         .width(geo.card_width)
-        .padding(iced::Padding::ZERO.left(start * scale).right(10. * scale))
+        .padding(iced::Padding::ZERO.left(start * scale).right(
+            if play_order_ui::offered(state) {
+                54. * scale
+            } else {
+                10. * scale
+            },
+        ))
         .center_y(42. * scale)
         .into()
 }
@@ -326,8 +334,14 @@ fn song<'a>(
     let open = s.click(Action::Detail(title.target.item.clone()));
     let mut line = row![].spacing(8. * scale).align_y(Alignment::Center);
     if let Some(add) = dock::row_actions(state, s, title, index) {
-        line = line.push(container(add).center_x(80. * scale));
-    } else if playback::ready(state, s) && playback::can_start(state) {
+        line = line.push(container(add).center_x(
+            if play_order_ui::offered(state) {
+                44. * scale
+            } else {
+                80. * scale
+            },
+        ));
+    } else if playback::ready(state, s) && playback::can_select(state) {
         let play = poster::playable(state, title)
             .then(|| s.click(Action::PlayTitle(title.target.item.clone())));
         let label =
@@ -379,5 +393,11 @@ fn song<'a>(
         scale,
         format!("catalog-details-{index}"),
     );
-    line.push(details).width(Length::Fill).into()
+    line.push(details)
+        .push(
+            track_menu::button(state, s, title, index)
+                .map(|menu| container(menu).center_x(36. * scale)),
+        )
+        .width(Length::Fill)
+        .into()
 }

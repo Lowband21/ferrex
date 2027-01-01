@@ -29,6 +29,7 @@ pub(super) enum Source {
 #[derive(Clone, Copy)]
 pub enum Shortcut {
     Watch,
+    Ordered,
     Collection,
     Playlist,
 }
@@ -41,6 +42,20 @@ impl Shortcut {
         })?;
         if !title.available {
             return None;
+        }
+        if play_order_ui::offered(state)
+            && matches!(
+                (lib.family.as_str(), title.kind.as_str()),
+                (
+                    "mixed_video",
+                    "film.movie" | "tv.series" | "tv.season" | "tv.episode"
+                ) | (
+                    "music",
+                    "music.recording" | "music.release" | "music.artist"
+                )
+            )
+        {
+            return Some(Self::Ordered);
         }
         match (lib.family.as_str(), title.kind.as_str()) {
             ("mixed_video", "film.movie" | "tv.series") => {
@@ -61,6 +76,7 @@ impl Shortcut {
         }
         match self {
             Self::Watch => watch::action_for(s).map(|(_, action)| action),
+            Self::Ordered if s.is_collection() => Some(Action::SaveCollection),
             Self::Collection
                 if s.local_video()
                     && d.collection_video.is_some()
@@ -177,7 +193,7 @@ pub(super) fn playable(state: &State, title: &CatalogTitle) -> bool {
     }
     title.available
         && playback::title_ready(state, title)
-        && playback::can_start(state)
+        && playback::can_select(state)
         && matches!(
             title.kind.as_str(),
             "music.release"

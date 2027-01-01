@@ -1,6 +1,10 @@
 //! A running order contains display hints only. The selected row always
 //! passes through the ordinary detail, open, lease and position workflow.
 mod desktop;
+pub(super) mod episode;
+mod finite;
+use ferrex_core::api::types::catalog::EpisodeBoundary;
+pub(super) use finite::from_visible;
 pub(super) mod listening;
 pub(super) mod panels;
 use crate::domains::ui::views::library_surface::ListeningPanel;
@@ -52,8 +56,14 @@ pub enum Transport {
 
 #[derive(Default)]
 pub(super) struct Program {
+    pub(super) stop: Option<EpisodeBoundary>,
+    pub(super) parent: Option<(
+        ferrex_core::api::types::catalog::ItemRef,
+        ferrex_core::api::types::catalog::PlayBlockKind,
+    )>,
     pub(super) lineup: CatalogLineup,
     pub(super) following: Option<following::Following>,
+    pub(super) next_season: Option<ferrex_core::api::types::catalog::ItemRef>,
     pub(super) next: Option<CatalogTarget>,
     pub(super) probing: Option<(Uuid, u64)>,
     pub(super) prepared: Option<(u64, Arc<dock::Continuation>)>,
@@ -62,7 +72,7 @@ pub(super) struct Program {
     pub(super) lyrics: lyrics::Reader,
     pub(super) themes: ferrex_client_core::catalog::ThemeSkips,
     pub(super) expanded: bool,
-    timer: bool,
+    pub(super) timer: bool,
     pub(super) settings: bool,
     pub(super) alternatives: bool,
     pub(super) spectrum: bool,
@@ -184,7 +194,7 @@ pub(super) enum Focus {
 }
 
 impl Focus {
-    fn matches(&self, rows: &CatalogChildren) -> bool {
+    pub(super) fn matches(&self, rows: &CatalogChildren) -> bool {
         let (revision, scheme, position, item) = match self {
             Self::Episode(e) => {
                 (e.revision, e.scheme.as_str(), e.position, e.item)
@@ -201,19 +211,25 @@ impl Focus {
 
 #[derive(Clone)]
 pub struct FirstPage {
+    stop: Option<EpisodeBoundary>,
+    parent: Option<(
+        ferrex_core::api::types::catalog::ItemRef,
+        ferrex_core::api::types::catalog::PlayBlockKind,
+    )>,
+    following: Option<ferrex_core::api::types::catalog::ItemRef>,
     order: CatalogLineup,
     more: Option<CatalogCall>,
     launch: OpenPlayback,
 }
 
-/// Begin the checked recording, episode or first available occurrence, even for a
-/// series or artist with thousands of entries. The normal queue fetches
-/// later windows near the end and retires this cursor after a manual edit.
+/// Keep a finite album or season together. Unbounded browsing surfaces
+/// such as an artist audience continue loading a window at a time.
 pub(super) fn start_at(
     s: &mut Surface,
     first: CatalogCall,
     focus: Option<Focus>,
 ) -> Option<Task<DomainMessage>> {
+    let parent = finite::parent(s);
     let session = s.session()?.clone();
     let connection = s.connection.clone();
     s.nav.refresh();
@@ -268,11 +284,6 @@ pub(super) fn start_at(
                 if focus.is_some() && place != 0 {
                     return None;
                 }
-                let mut order = CatalogLineup::default();
-                if !order.insert(titles, false) {
-                    return None;
-                }
-                order.choose(place as u64 + 1)?;
                 let launch = match &focus {
                     Some(Focus::Recording(track))
                         if track.position_ms.is_some() =>
@@ -281,11 +292,19 @@ pub(super) fn start_at(
                     }
                     _ => OpenPlayback::Play,
                 };
-                return Some(Arc::new(FirstPage {
-                    order,
-                    more: cursor,
-                    launch,
-                }));
+                let window = finite::Window {
+                    titles,
+                    cursor,
+                    seasons: children
+                        .cards
+                        .into_iter()
+                        .map(|card| card.season)
+                        .collect(),
+                };
+                return finite::finish(
+                    connection, parent, window, place, launch,
+                )
+                .await;
             }
             None
         },
@@ -302,6 +321,9 @@ pub(super) fn started(
         return Task::none();
     };
     let FirstPage {
+        stop,
+        parent,
+        following,
         order,
         more,
         launch,
@@ -310,6 +332,11 @@ pub(super) fn started(
     let Some(task) = selection(s, Some(Arc::new(order)), launch) else {
         return Task::none();
     };
+    if let Some(parent) = parent {
+        s.sequence.parent = Some(parent);
+    }
+    s.sequence.next_season = following;
+    s.sequence.stop = stop;
     s.sequence.following =
         more.map(|cursor| following::Following::cursor(cursor, count));
     task
@@ -451,6 +478,7 @@ fn open_order(
         return None;
     };
     s.sequence = Program {
+        parent: order_bridge::source_block(s),
         lineup: Arc::unwrap_or_clone(order),
         spectrum: s.sequence.spectrum,
         gain: s.sequence.gain,
@@ -539,6 +567,9 @@ pub(super) fn transport(
     state: &mut State,
     control: Transport,
 ) -> DomainUpdateResult {
+    if let Some(result) = play_order_ui::catalog_transport(state, &control) {
+        return result;
+    }
     // Refresh only on edits that can change the visible page. Playback
     // ticks and redraws must not clone the queue or issue image requests.
     let redraw = matches!(

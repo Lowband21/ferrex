@@ -7,8 +7,10 @@ use ferrex_remote_core::devices::{
 };
 use iced::Element;
 
+mod arrival;
 mod devices;
 mod targeting;
+pub(crate) use arrival::Arrival;
 use ferrex_remote_core::devices::PlaybackSourceId;
 use targeting::selected_device;
 pub use targeting::{Picker, PlaybackInput};
@@ -188,6 +190,8 @@ fn request_route(
     if !live {
         state.remote.controller.notice =
             Some("Playback changed. Choose a device again.".into());
+    } else if let Some(task) = Arrival::Group(route).ask(state) {
+        return task;
     } else if !confirmed && route.replacing.is_some() {
         state.remote.controller.confirm_route = Some(route);
     } else {
@@ -599,6 +603,9 @@ pub(super) fn update(
             c.inspect = (c.inspect != Some(key)).then_some(key);
         }
         Message::MoveTo { to, expected } => {
+            if let Some(task) = Arrival::Move(to, expected).ask(state) {
+                return task;
+            }
             if busy(state) {
                 return Task::none();
             }
@@ -977,4 +984,34 @@ pub(crate) fn test_only_listing(state: &mut State, remote: Option<DeviceKey>) {
     } else {
         targeting::refresh(state);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_unpublished_receiver(
+    state: &mut State,
+    mut route: DeviceRoute,
+) -> Task<DomainMessage> {
+    let roster = state.remote.roster.clone().unwrap();
+    let me = state.remote.you.unwrap();
+    assert_eq!(route.to, me);
+    let here = state
+        .remote
+        .roster
+        .as_mut()
+        .unwrap()
+        .devices
+        .iter_mut()
+        .find(|d| d.key == me)
+        .unwrap();
+    here.state.session = None;
+    if let Some(r) = &mut here.routing {
+        r.order_add = None;
+    }
+    route.replacing = None;
+    targeting::refresh(state);
+    let task = request_route(state, route, false);
+    state.remote.roster = Some(roster);
+    targeting::refresh(state);
+    assert!(!Arrival::Group(route).current(state));
+    task
 }

@@ -226,7 +226,7 @@ fn card<'a>(
                 || (s.video_profile() && viewing::ready(state)))
                 && matches!(title.kind.as_str(), "film.movie" | "tv.episode")))
             && playback::title_ready(state, title)
-            && playback::can_start(state)
+            && playback::can_select(state)
         {
             actions = actions.push(library_surface::view::wide_action(
                 state,
@@ -481,7 +481,7 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                 )
                 .primary(
                     playback::source_ready(state, !s.local_video())
-                        && (playback::can_start(state)
+                        && (playback::can_select(state)
                             || list.supports_group() && minimized(state)),
                 ),
             );
@@ -546,7 +546,7 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
     if s.is_collection() {
         if s.controls.resume_queue
             && s.detail.is_none()
-            && playback::can_start(state)
+            && playback::can_select(state)
         {
             buttons.push(Control::new(
                 "resume-queue",
@@ -615,7 +615,7 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
             ));
         }
         let playable = playback::ready(state, s)
-            && playback::can_start(state)
+            && playback::can_select(state)
             && detail.choices.iter().any(|c| c.playable);
         if s.video_profile()
             && s.controls.profile_downloads
@@ -678,12 +678,13 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
             {
                 buttons.push(Control::new("mark", label, action));
             }
-            if s.local_video()
-                && detail.collection_video.is_some()
-                && matches!(
-                    detail.summary.kind.as_str(),
-                    "film.movie" | "tv.series"
-                )
+            if play_order_ui::offered(state) && detail.summary.available
+                || s.local_video()
+                    && detail.collection_video.is_some()
+                    && matches!(
+                        detail.summary.kind.as_str(),
+                        "film.movie" | "tv.series"
+                    )
             {
                 buttons.push(Control::new(
                     "collection",
@@ -762,12 +763,28 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
                     Action::OpenRoom,
                 ));
             }
-            if dock::accepts(state, s) {
+            if let Some(scope) = crate::remote::party::order_scope(state)
+                && title.available
+                && detail
+                    .choices
+                    .iter()
+                    .any(|choice| choice.playable && choice.available)
+            {
                 buttons.push(Control::new(
                     "play-next",
-                    "Play next",
-                    Action::Enqueue(true),
+                    "Play options…",
+                    Action::GroupNext(scope),
                 ));
+            } else if dock::accepts(state, s)
+                || play_order_ui::offered(state) && detail.summary.available
+            {
+                if state.orders.has_items() || dock::accepts(state, s) {
+                    buttons.push(Control::new(
+                        "play-next",
+                        "Play next",
+                        Action::Enqueue(true),
+                    ));
+                }
                 buttons.push(Control::new(
                     "add-queue",
                     "Add to queue",
@@ -776,7 +793,7 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
             }
             if let Some((key, label)) = sequence::displayed(s, detail) {
                 let enabled =
-                    playback::ready(state, s) && playback::can_start(state);
+                    playback::ready(state, s) && playback::can_select(state);
                 buttons.push(
                     Control::new("order-play", label, Action::PlayOrder(key))
                         .primary(enabled),
@@ -978,6 +995,7 @@ fn controls(state: &State, s: &Surface) -> Vec<Control> {
 }
 
 mod listening;
+pub(crate) use listening::playlist_fields;
 
 pub(crate) fn browse_targets(state: &State) -> Vec<nav::Target> {
     let Some(s) = active(state) else {
@@ -1411,13 +1429,13 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
             facts = facts.push(caption("This source is unavailable."));
         } else if !detail.orderings.is_empty() && detail.choices.is_empty() {
             // A group has its own navigation and no playable rendition.
-        } else if playback::can_start(state) && !playback::ready(state, s) {
+        } else if playback::can_select(state) && !playback::ready(state, s) {
             facts = facts.push(caption(playback::unavailable(s, detail)));
         } else if dock::accepts(state, s) {
             facts = facts.push(caption(
                 "Choose where to add this to the playing queue.",
             ));
-        } else if !playback::can_start(state) {
+        } else if !playback::can_select(state) {
             facts = facts.push(caption(
                 "Finish the current session or pending save before playing.",
             ));
@@ -1499,7 +1517,7 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
                 .align_y(iced::Alignment::Center);
                 if title.available
                     && playback::title_ready(state, title)
-                    && playback::can_start(state)
+                    && playback::can_select(state)
                 {
                     line = line.push(button("Listen").on_press(
                         s.click(Action::PlayTitle(title.target.item.clone())),
