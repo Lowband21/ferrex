@@ -1562,6 +1562,22 @@ impl Desk {
         action: crate::review::albums::Input,
     ) -> Vec<Request> {
         use crate::review::albums::Input;
+        if let Input::Open(id, decided) = &action
+            && self.page() == Page::Libraries
+            && self.library.is_none()
+            && self.is_subject(&Subject::Library(*id))
+            && self.may(&Message::ReviewLibrary(Some(*id)))
+            && self.album_matches(*id).is_some()
+            && self.console.libraries.as_ref().is_some_and(|all| {
+                all.progress(*id).is_some_and(|report| report.enabled)
+            })
+        {
+            let mut requests = self.open(Page::Review);
+            if self.page() == Page::Review {
+                requests.extend(self.console.review.open_albums(*id, *decided));
+            }
+            return requests;
+        }
         if self.page() != Page::Review
             || !self.may(&Message::AlbumReview(action.clone()))
         {
@@ -2614,6 +2630,46 @@ mod tests {
         assert!(desk.update(answer.clone()).contains(&show));
         assert!(!desk.update(answer).contains(&show), "once is enough");
         assert!(desk.update(Message::Remedy(help)).contains(&show));
+    }
+
+    #[test]
+    fn musicbrainz_inspector_only_opens_the_selected_library_and_never_runs_a_probe()
+     {
+        let mut desk = desk();
+        let mut all = sample::libraries();
+        let one = &mut all.all[0];
+        let id = one.id;
+        one.kind = libraries::Kind::Music;
+        one.on = true;
+        one.music_lookup = Some(true);
+        all.music_progress.push(libraries::MusicProgress {
+            library: id,
+            enabled: true,
+            ..Default::default()
+        });
+        desk.console.libraries = Some(all);
+        desk.update(Message::Open(Page::Libraries));
+        desk.update(Message::Look(Subject::Library(id)));
+        let open = desk.album_matches(id).unwrap();
+        desk.update(Message::Shut);
+        assert!(asked(&desk.update(open.clone())).is_empty());
+        assert_eq!(desk.page(), Page::Libraries);
+        desk.update(Message::Look(Subject::Library(id)));
+        let requests = asked(&desk.update(open));
+        assert_eq!(desk.page(), Page::Review);
+        assert_eq!(desk.console.review.albums.library(), Some(id));
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|path| path.as_str() == crate::review::music::PATH)
+                .count(),
+            1
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|path| path != crate::review::music::REFERENCE)
+        );
     }
 
     #[test]

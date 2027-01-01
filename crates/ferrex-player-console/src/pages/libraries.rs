@@ -246,6 +246,36 @@ fn explained<'a>(
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
         .edge(Side::Top, tone::seam());
+    let progress = all.progress(one.id).map(|report| {
+        let mut contents = Column::new()
+            .push(prose(kit, report.matching(), Type::Body, Ink::Soft))
+            .push(prose(kit, report.artwork(), Type::Small, Ink::Soft))
+            .spacing(kit.px(space::GAP));
+        if let Some(at) = &report.completed {
+            contents = contents.push(prose(
+                kit,
+                format!("Scan completed {}", clock.say(at)),
+                Type::Small,
+                Ink::Dim,
+            ));
+        }
+        if let Some(cause) = report.next(clock) {
+            contents =
+                contents.push(prose(kit, cause, Type::Small, Ink::Attention));
+        }
+        if report.enabled
+            && desk.may(&Message::ReviewLibrary(Some(one.id)))
+            && let Some(open) = desk.album_matches(one.id)
+        {
+            contents = contents
+                .push(desk.offer(action(kit, "Review album matches"), open));
+        }
+        Column::new().push(title(kit, "Music matching")).push(
+            surface(Paint::none(), contents)
+                .padding(kit.pad(space::GAP, space::EDGE))
+                .width(Length::Fill),
+        )
+    });
     let folders = one.folders.iter().map(|folder| place_of(kit, all, folder));
     let none = one.without_folders().map(|words| {
         surface(Paint::none(), prose(kit, words, Type::Small, Ink::Soft))
@@ -267,6 +297,7 @@ fn explained<'a>(
     let content = Column::new()
         .push(now)
         .push(facts)
+        .push(progress)
         .push((!one.recordings).then(|| title(kit, "Folders")))
         .extend(folders)
         .push(none)
@@ -460,8 +491,23 @@ fn form<'a>(
             turn(setting.edit),
         )
     });
+    let progress = draft
+        .id
+        .and_then(|id| all.progress(id))
+        .filter(|report| {
+            Some(report.enabled) == draft.music_lookup && report.enabled
+        })
+        .map(|report| {
+            prose(
+                kit,
+                format!("{} · {}", report.matching(), report.artwork()),
+                Type::Small,
+                Ink::Dim,
+            )
+        });
     let rules = Column::new()
         .extend(lookups)
+        .push(progress)
         .push(anime)
         .push(turned(
             kit,

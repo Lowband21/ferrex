@@ -615,6 +615,45 @@ async fn music_and_anime_follow_independent_operator_choices(
     let refreshed: Libraries = data(body);
     let saved = refreshed.library(record.id).unwrap();
     assert_eq!(saved.music_lookup, Some(true));
+    let empty = refreshed
+        .progress(record.id)
+        .expect("library matching status");
+    assert!(!empty.ready);
+    assert_eq!(empty.total, 0);
+    // A completed scan with one partial comparison, one review and one
+    // album that has not yet been checked. Management never returns tags.
+    sqlx::query("INSERT INTO ferrex.catalog_scans(library_id,generation,music_generation,completed_at)
+        VALUES($1,9,9,now()) ON CONFLICT(library_id) DO UPDATE SET generation=9,music_generation=9,completed_at=now()")
+        .bind(record.id).execute(&pool).await?;
+    for n in 0..3 {
+        let id = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO ferrex.catalog_items(library_id,id,kind,family,title)
+            VALUES($1,$2,'music.release','music','Unpublished private example')")
+            .bind(record.id).bind(id).execute(&pool).await?;
+        if n == 2 {
+            continue;
+        }
+        let diagnostic = json!({"title":"Omitted tag","diagnostic":{"stage":"search","status":"provider_busy","http_status":503,"message":"Omitted server message"}});
+        sqlx::query("INSERT INTO ferrex.catalog_music_matches(library_id,album_id,generation,album_revision,evidence,comparison,choices,retry_at)
+            VALUES($1,$2,9,1,'sample'::bytea,$3,'{}'::jsonb,CASE WHEN $4 THEN now()+interval '10 minutes' END)")
+            .bind(record.id).bind(id).bind(diagnostic).bind(n==0).execute(&pool).await?;
+    }
+    let snapshot = console.libraries().await;
+    let report = snapshot.progress(record.id).expect("completed scan");
+    assert!(report.enabled && report.ready && report.completed.is_some());
+    assert_eq!(
+        (
+            report.total,
+            report.illustrated,
+            report.waiting,
+            report.review
+        ),
+        (3, 0, 1, 1)
+    );
+    assert_eq!(report.diagnostic.as_ref().unwrap().http_status, Some(503));
+    assert!(report.retry.is_some());
+    let summary = serde_json::to_string(report)?;
+    assert!(!summary.contains("Omitted") && !summary.contains("Unpublished"));
     assert_eq!(
         console.send(Method::PUT, &url, json!(change)).await.0,
         StatusCode::CONFLICT
@@ -644,9 +683,17 @@ async fn music_and_anime_follow_independent_operator_choices(
     assert_eq!(status, StatusCode::OK, "{body}");
     let off: Libraries = data(body);
     assert_eq!(off.library(record.id).unwrap().music_lookup, Some(false));
+    let stopped = off.progress(record.id).unwrap();
+    assert!(!stopped.enabled);
+    assert!(stopped.diagnostic.is_none() && stopped.retry.is_none());
+    assert_eq!(
+        (stopped.matched, stopped.waiting, stopped.review),
+        (0, 0, 0)
+    );
     drop(console.into_folder().await?);
     let console = with_presets(&pool, &films, None, true).await?;
     assert_eq!(console.libraries().await.presets, [Kind::Anime]);
+    assert!(console.libraries().await.music_progress.is_empty());
     assert!(console.libraries().await.all.is_empty());
     let result = console
         .server

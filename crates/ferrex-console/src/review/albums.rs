@@ -7,6 +7,18 @@ use crate::ask::{Ask, Method, Request, Trouble};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
+/// Duration is measured around the authorized server check. The existing
+/// diagnostic stays at the top level for older versions of both consoles.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ReferenceReport {
+    /// Safe, fixed vocabulary. Never include the response body.
+    #[serde(flatten)]
+    pub status: music::Diagnostic,
+    /// Total server time including any wait for a shared permit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+}
+
 /// Every change carries the edition and revision shown when the control was drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
@@ -306,14 +318,20 @@ impl Editor {
     pub(crate) fn probe_answer(
         &mut self,
         serial: u64,
-        reply: Result<music::Diagnostic, Trouble>,
+        reply: Result<ReferenceReport, Trouble>,
     ) {
         if self.serial != serial || !self.probing {
             return;
         }
         self.probing = false;
         self.notice = Some(match reply {
-            Ok(report) if report.stage == music::Stage::Reference => describe(&report),
+            Ok(report) if report.status.stage == music::Stage::Reference => {
+                let mut summary=describe(&report.status);
+                if let Some(ms)=report.elapsed_ms{
+                    summary.push_str(&format!(" · Server check {ms} ms"));
+                }
+                summary
+            },
             Err(err) if err.is_denied() => {
                 self.close();
                 return;
@@ -521,7 +539,7 @@ pub fn status(a: &Album) -> String {
     line
 }
 
-fn describe(d: &music::Diagnostic) -> String {
+pub(crate) fn describe(d: &music::Diagnostic) -> String {
     use music::{Stage, Status};
     let stage = match d.stage {
         Stage::Reference => "Server reference check",
@@ -680,6 +698,32 @@ mod tests {
     }
 
     #[test]
+    fn musicbrainz_reference_duration_is_optional_for_earlier_consoles() {
+        let status = music::Diagnostic::new(
+            music::Stage::Reference,
+            music::Status::Verified,
+        );
+        let before = serde_json::to_value(&status).unwrap();
+        let legacy: ReferenceReport = serde_json::from_value(before).unwrap();
+        assert_eq!(legacy.elapsed_ms, None);
+        let latest = ReferenceReport {
+            status: status.clone(),
+            elapsed_ms: Some(901),
+        };
+        let wire = serde_json::to_value(latest).unwrap();
+        assert_eq!(
+            serde_json::from_value::<music::Diagnostic>(wire.clone()).unwrap(),
+            status
+        );
+        assert_eq!(
+            serde_json::from_value::<ReferenceReport>(wire)
+                .unwrap()
+                .elapsed_ms,
+            Some(901)
+        );
+    }
+
+    #[test]
     fn musicbrainz_probe_is_explicit_and_never_includes_a_filter_or_decision() {
         let mut e = editor();
         e.act(Input::Query("private".into()));
@@ -693,20 +737,27 @@ mod tests {
         let serial = e.serial;
         e.probe_answer(
             serial,
-            Ok(music::Diagnostic::new(
-                music::Stage::Reference,
-                music::Status::Dns,
-            )),
+            Ok(ReferenceReport {
+                status: music::Diagnostic::new(
+                    music::Stage::Reference,
+                    music::Status::Dns,
+                ),
+                elapsed_ms: Some(736),
+            }),
         );
         assert!(e.notice.as_ref().unwrap().contains("DNS"));
+        assert!(e.notice.as_ref().unwrap().contains("736 ms"));
         assert!(!e.busy() && e.album().is_some());
         e.open(id(3), false);
         e.probe_answer(
             serial,
-            Ok(music::Diagnostic::new(
-                music::Stage::Reference,
-                music::Status::Verified,
-            )),
+            Ok(ReferenceReport {
+                status: music::Diagnostic::new(
+                    music::Stage::Reference,
+                    music::Status::Verified,
+                ),
+                elapsed_ms: Some(736),
+            }),
         );
         assert!(e.busy() && e.notice.is_none());
     }

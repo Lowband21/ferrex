@@ -96,6 +96,38 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
             (name.to_lowercase(), id.to_uuid())
         });
     }
+    // Read one aggregate for the same authorized directory. A refresh
+    // never invokes a provider. Retry causes use only the closed enum.
+    let mut music_progress = Vec::new();
+    if !music.is_empty() {
+        let ids = music.keys().copied().collect::<Vec<_>>();
+        for report in sqlx::query_file!(
+            "src/infra/libraries/music_progress.sql",
+            &ids,
+            reader
+        )
+        .fetch_all(pool)
+        .await?
+        {
+            let diagnostic = report
+                .diagnostic
+                .and_then(|v| serde_json::from_value(v).ok());
+            music_progress.push(ferrex_console::libraries::MusicProgress {
+                library: report.library,
+                enabled: report.enabled,
+                ready: report.ready,
+                completed: report.completed.map(written),
+                total: number(report.total),
+                illustrated: number(report.illustrated),
+                matched: number(report.matched),
+                review: number(report.review),
+                kept: number(report.kept),
+                waiting: number(report.waiting),
+                retry: report.retry.map(written),
+                diagnostic,
+            });
+        }
+    }
     let profiles = if offered && features.anime {
         use ferrex_core::database::repositories::library::PostgresLibraryRepository;
         Some(
@@ -187,6 +219,7 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
     let disks = disks.into_iter().map(|(_, disk)| disk).collect();
     Ok(Libraries {
         all,
+        music_progress,
         disks,
         music_lookup: offered
             && features.music

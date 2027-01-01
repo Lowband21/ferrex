@@ -209,6 +209,7 @@ fn answer(script: &Mutex<Script>, request: &Request) -> Reply {
                 anime_lookup: false,
                 from_sources: false,
                 music_lookup: false,
+                music_progress: Vec::new(),
             });
             reply.body_gate = script.hold_libraries.take();
             reply

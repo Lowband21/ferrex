@@ -1,0 +1,89 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Saved results for this scan, independent of playback activity. No\n-- track-level evidence aggregation on every management console refresh.\nWITH visible AS (\n    SELECT l.id, l.music_lookup, s.generation, s.completed_at,\n           coalesce(s.completed_at IS NOT NULL AND s.music_generation=s.generation,false) AS ready\n      FROM ferrex.libraries l\n      LEFT JOIN ferrex.catalog_scans s ON s.library_id=l.id\n     WHERE l.id=ANY($1::uuid[]) AND l.enabled AND l.library_type='music'\n       AND l.private_owner_id IS NULL AND ferrex.content_account_can_read_library($2,l.id)\n),\nalbums AS (\n    SELECT v.id, v.ready, v.completed_at, v.music_lookup, i.id AS album, a.item_id AS artwork,\n           m.chosen, m.skipped, m.retry_at, m.album_id AS assessed,\n           CASE WHEN m.retry_at IS NOT NULL THEN m.comparison->'diagnostic' END AS diagnostic\n      FROM visible v\n      LEFT JOIN ferrex.catalog_items i ON i.library_id=v.id AND i.kind='music.release'\n      LEFT JOIN ferrex.catalog_artwork a ON a.library_id=v.id AND a.item_id=i.id AND a.slot='cover'\n      LEFT JOIN ferrex.catalog_music_matches m ON m.library_id=v.id AND m.album_id=i.id\n        AND m.generation=v.generation AND m.album_revision=i.revision\n        AND v.ready AND v.music_lookup\n)\nSELECT id AS \"library!\", ready AS \"ready!\", music_lookup AS \"enabled!\", completed_at AS \"completed?\",\n       count(album) AS \"total!\", count(artwork) AS \"illustrated!\",\n       count(chosen) AS \"matched!\",\n       count(*) FILTER (WHERE skipped) AS \"kept!\",\n       count(*) FILTER (WHERE assessed IS NOT NULL AND NOT skipped AND chosen IS NULL AND retry_at IS NULL) AS \"review!\",\n       count(retry_at) AS \"waiting!\",\n       min(retry_at) AS \"retry?\",\n       (array_agg(diagnostic ORDER BY retry_at,album)\n            FILTER (WHERE retry_at IS NOT NULL))[1] AS \"diagnostic?\"\n  FROM albums\n GROUP BY id, ready, music_lookup, completed_at\n ORDER BY id\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "ready!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "enabled!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "completed?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "total!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "illustrated!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "matched!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "kept!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "review!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "waiting!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "retry?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 11,
+        "name": "diagnostic?",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f93884c0524efaa8919fb3ead70a72cea6f8cb28194d591c49d5be7a90c59337"
+}

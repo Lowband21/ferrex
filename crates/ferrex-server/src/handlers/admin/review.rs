@@ -247,18 +247,26 @@ pub async fn music_reference(
         ferrex_core::domain::content_access::AuthorizedCorpus,
     >,
     Json(request): Json<ferrex_console::review::music::Reference>,
-) -> Answer<ferrex_console::review::music::Diagnostic> {
+) -> Answer<ferrex_console::review::albums::ReferenceReport> {
     if crate::infra::demo_mode::is_demo_mode(&state) {
         return Err(AppError::conflict(
             "Music checks are unavailable on the demo server.",
         ));
     }
     let repo = crate::handlers::catalog::repository(&state);
+    let started = std::time::Instant::now();
     let report = metadata::reference(&repo, &corpus, request.library)
         .await
         .map_err(|e| match e {
             ferrex_core::error::MediaError::NotFound(_) => gone(),
             _ => unrecorded(e),
         })?;
-    Ok(Json(ApiResponse::success(report)))
+    Ok(Json(ApiResponse::success(
+        ferrex_console::review::albums::ReferenceReport {
+            status: report,
+            elapsed_ms: Some(
+                started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            ),
+        },
+    )))
 }

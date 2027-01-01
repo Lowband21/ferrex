@@ -40,10 +40,111 @@ pub struct Libraries {
     /// This server accepts MusicBrainz lookups for a new Music library.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub music_lookup: bool,
+    /// Per-scan counts, excluded from optimistic library edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub music_progress: Vec<MusicProgress>,
     /// The libraries, by name.
     pub all: Vec<Library>,
     /// The disks with their files.
     pub disks: Vec<Disk>,
+}
+
+/// Aggregate results recorded for a scan. The library form never sends them
+/// with an edit. Only the Review page can compare evidence and publish a match.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MusicProgress {
+    /// Authorized Music library.
+    pub library: Uuid,
+    /// The saved MusicBrainz setting for this library.
+    pub enabled: bool,
+    /// A scan has finished with lookups enabled.
+    pub ready: bool,
+    /// When the scan finished on the server.
+    pub completed: Option<String>,
+    /// Published albums in this library.
+    pub total: u64,
+    /// Albums with a published front cover, including local and manual artwork.
+    pub illustrated: u64,
+    /// Chosen editions.
+    pub matched: u64,
+    /// Explicit decisions to retain local tags.
+    pub kept: u64,
+    /// Comparisons awaiting a decision.
+    pub review: u64,
+    /// Comparisons scheduled to retry.
+    pub waiting: u64,
+    /// Earliest time any of the retries becomes eligible.
+    pub retry: Option<String>,
+    /// The reason for that retry when available. No titles or provider strings.
+    pub diagnostic:
+        Option<ferrex_api_types::api::types::catalog::music_review::Diagnostic>,
+}
+
+impl MusicProgress {
+    /// A compact summary for both consoles and the library editor.
+    pub fn matching(&self) -> String {
+        if !self.enabled {
+            return "MusicBrainz matching is off".into();
+        }
+        if !self.ready {
+            return "Matching starts after the next completed scan".into();
+        }
+        if self.total == 0 {
+            return "No albums in this scan".into();
+        }
+        let mut parts = vec![format!("{} matched", count(self.matched))];
+        for (n, word) in [
+            (self.review, "in Review"),
+            (self.kept, "kept local"),
+            (self.waiting, "waiting to retry"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{} {word}", count(n)));
+            }
+        }
+        let unchecked = [self.matched, self.review, self.kept, self.waiting]
+            .into_iter()
+            .fold(self.total, u64::saturating_sub);
+        if unchecked > 0 {
+            parts.push(format!("{} unchecked", count(unchecked)));
+        }
+        parts.join(" · ")
+    }
+
+    /// Cover availability is independent of identification.
+    pub fn artwork(&self) -> String {
+        format!(
+            "Album covers · {} of {}",
+            count(self.illustrated),
+            count(self.total)
+        )
+    }
+
+    /// The due time is a lower bound. A shared provider cooldown can
+    /// postpone the request, including when several albums are already due.
+    pub fn next(&self, clock: &Clock) -> Option<String> {
+        if !self.enabled || !self.ready || self.waiting == 0 {
+            return None;
+        }
+        let when = self.retry.as_ref()?;
+        let due = clock.read(when)?.timestamp_millis() <= clock.now_ms();
+        let mut reason = self
+            .diagnostic
+            .as_ref()
+            .map(|status| {
+                let mut status = status.clone();
+                status.retry_at = None;
+                crate::review::albums::describe(&status)
+            })
+            .unwrap_or_else(|| "MusicBrainz".into());
+        if due {
+            reason.push_str(" · Ready to retry when the service is available");
+        } else {
+            reason.push_str(" · Eligible to retry ");
+            reason.push_str(&clock.say_next(when));
+        }
+        Some(reason)
+    }
 }
 
 /// One library.
@@ -345,6 +446,17 @@ impl Libraries {
     /// The library with this id.
     pub fn library(&self, id: Uuid) -> Option<&Library> {
         self.all.iter().find(|one| one.id == id)
+    }
+
+    /// Match only the saved setting and an enabled Music library.
+    pub fn progress(&self, id: Uuid) -> Option<&MusicProgress> {
+        let library = self.library(id)?;
+        if library.kind != Kind::Music || !library.on {
+            return None;
+        }
+        self.music_progress.iter().find(|p| {
+            p.library == id && Some(p.enabled) == library.music_lookup
+        })
     }
 
     /// The disk that a folder is on.
@@ -1446,6 +1558,61 @@ mod tests {
         assert!(draft.anime.is_none());
         draft.edit(Edit::Kind(Kind::Films));
         assert_eq!(draft.anime, Some(false));
+    }
+
+    #[test]
+    fn musicbrainz_progress_is_localized_and_cover_counts_are_independent() {
+        use crate::review::music::{Diagnostic, Stage, Status};
+        let mut problem = Diagnostic::new(Stage::Release, Status::ProviderBusy);
+        problem.http_status = Some(503);
+        let mut one = library();
+        one.kind = Kind::Music;
+        one.music_lookup = Some(true);
+        one.on = true;
+        let id = one.id;
+        let mut all = Libraries {
+            all: vec![one],
+            music_progress: vec![MusicProgress {
+                library: id,
+                ready: true,
+                enabled: true,
+                total: 12,
+                illustrated: 11,
+                matched: 3,
+                kept: 1,
+                review: 2,
+                waiting: 4,
+                retry: Some("1970-01-01T01:25:00Z".into()),
+                completed: None,
+                diagnostic: Some(problem),
+            }],
+            ..Default::default()
+        };
+        let report = all.progress(id).unwrap();
+        assert_eq!(
+            report.matching(),
+            "3 matched · 2 in Review · 1 kept local · 4 waiting to retry · 2 unchecked"
+        );
+        assert_eq!(report.artwork(), "Album covers · 11 of 12");
+        let wait = report.next(&Clock::new(0, 60)).unwrap();
+        assert!(
+            wait.contains("Release lookup")
+                && wait.contains("HTTP 503")
+                && wait.contains("02:25"),
+            "{wait}"
+        );
+        assert!(
+            report
+                .next(&Clock::new(6_000_000, 60))
+                .unwrap()
+                .contains("Ready to retry")
+        );
+        all.all[0].music_lookup = Some(false);
+        assert!(all.progress(id).is_none());
+        let mut old = serde_json::to_value(&all).unwrap();
+        old.as_object_mut().unwrap().remove("music_progress");
+        let read: Libraries = serde_json::from_value(old).unwrap();
+        assert!(read.music_progress.is_empty());
     }
 
     #[test]

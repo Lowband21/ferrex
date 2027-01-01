@@ -115,9 +115,17 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
     .spacing(kit.px(8.0));
     let mut body = Column::new().spacing(kit.px(10.0)).padding(kit.px(16.0));
     if probe {
+        let library = form.library().and_then(|id| {
+            desk.console.libraries.as_ref()?.progress(id)?;
+            desk.offer(
+                action(kit, "Library status").quiet().disabled(form.busy()),
+                Do::Look(ferrex_console::desk::Subject::Library(id)),
+            )
+        });
         body = body.push(
             row![
                 button(kit, form, "Check MusicBrainz", Input::Probe),
+                library,
                 prose(
                     kit,
                     "Uses one public release. No library data is sent.",

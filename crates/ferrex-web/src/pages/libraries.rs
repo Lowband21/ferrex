@@ -164,6 +164,31 @@ fn explained(bench: Bench, all: &Libraries, one: &Library) -> Element {
     let (status, mood) = one.status(clock);
     let place = one.looks_at().unwrap_or_default();
     let share = one.scan.as_ref().and_then(|scan| scan.share());
+    let progress = all.progress(one.id).map(|report| {
+        let matching = report.matching();
+        let artwork = report.artwork();
+        let scanned = report.completed.as_ref().map(|at| clock.say(at));
+        let cause = report.next(clock);
+        let review = desk
+            .album_matches(one.id)
+            .filter(|_| {
+                report.enabled
+                    && desk.may(&Message::ReviewLibrary(Some(one.id)))
+            })
+            .map(|open| {
+                action("Review album matches").on_press(open).view(bench)
+            });
+        rsx! {
+            section {class:"why",
+                h3 {"Music matching"}
+                p {"{matching}"}
+                p {"{artwork}"}
+                if let Some(at)=scanned{p {class:"dim","Scan completed {at}"}}
+                if let Some(words)=cause {p {class:"warn","{words}"}}
+                {review}
+            }
+        }
+    });
     let folders = one.folders.iter().map(|folder| place_of(all, folder));
     let scans = one.ended.iter().enumerate().map(|(at, scan)| {
         let bad = scan.how == How::Failed || scan.problems > 0;
@@ -202,6 +227,7 @@ fn explained(bench: Bench, all: &Libraries, one: &Library) -> Element {
                 {orders(bench, one, false)}
             }
             {facts(one.facts())}
+            {progress}
             if !one.recordings {
                 section { class: "why devices",
                     h3 { "Folders" }
@@ -286,6 +312,13 @@ fn form(bench: Bench, draft: &Draft, all: &Libraries) -> Element {
         ..Field::default()
     };
     let every = every.view(move |text| edit(Edit::Every(text)), save(), None);
+    let progress = draft
+        .id
+        .and_then(|id| all.progress(id))
+        .filter(|report| {
+            Some(report.enabled) == draft.music_lookup && report.enabled
+        })
+        .map(|report| format!("{} · {}", report.matching(), report.artwork()));
     let lookups = draft.lookup_controls().into_iter().map(move |setting| {
         turned(setting.name, setting.help, setting.on, move |on| {
             edit((setting.edit)(on))
@@ -328,6 +361,7 @@ fn form(bench: Bench, draft: &Draft, all: &Libraries) -> Element {
             }
             h3 { "Scanning" }
             {lookups}
+            if let Some(words)=progress {p {class:"dim","{words}"}}
             if let Some(on) = draft.anime {
                 {turned(
                     "Anime matching",

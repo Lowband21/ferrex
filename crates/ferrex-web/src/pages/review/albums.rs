@@ -21,6 +21,16 @@ pub(super) fn view(bench: Bench) -> Parts {
             .is_some_and(|library| {
                 library.on && library.music_lookup == Some(true)
             });
+    let status_link = form.library().and_then(|id| {
+        desk.console.libraries.as_ref()?.progress(id)?;
+        let open = Message::Look(ferrex_console::desk::Subject::Library(id));
+        desk.may(&open).then(|| {
+            action("Library status")
+                .off(form.busy())
+                .on_press(open)
+                .view(bench)
+        })
+    });
     let name = form
         .library()
         .and_then(|id| desk.console.libraries.as_ref()?.library(id))
@@ -194,6 +204,7 @@ pub(super) fn view(bench: Bench) -> Parts {
             if probe {
                 div {class:"album-actions",
                     {button(bench,"Check MusicBrainz",Input::Probe)}
+                    {status_link}
                     span {class:"dim","Uses one public release. No library data is sent."}
                 }
             }

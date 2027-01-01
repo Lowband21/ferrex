@@ -725,6 +725,7 @@ pub fn libraries() -> Libraries {
         anime_lookup: false,
         from_sources: true,
         music_lookup: false,
+        music_progress: Vec::new(),
     }
 }
 
