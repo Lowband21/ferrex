@@ -142,8 +142,10 @@ impl PostgresCatalogRepository {
         {
             return Err(invalid());
         }
-        if manifest.kind == ItemKind::Recording
-            && let Some(event) = evidence
+        if matches!(
+            manifest.kind,
+            ItemKind::Recording | ItemKind::Episode | ItemKind::Movie
+        ) && let Some(event) = evidence
             && Self::playlist_sample(
                 tx, corpus, command, event, &manifest, seat,
             )

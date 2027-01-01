@@ -57,6 +57,19 @@ pub(super) fn navigate(
     let Some(snapshot) = current(state) else {
         return Task::none();
     };
+    if snapshot.order().is_some() {
+        let action = match step {
+            LiveNavigation::Previous => OrderAction::Previous,
+            LiveNavigation::Next => OrderAction::Next,
+            LiveNavigation::NextTurn => return open(state),
+        };
+        return match snapshot.order_step(action) {
+            Some(input) if !view(state).reconnecting => {
+                orders::navigate(state, input, action)
+            }
+            _ => open(state),
+        };
+    }
     let Some(input) = live_channel_command(snapshot, step) else {
         return open(state);
     };

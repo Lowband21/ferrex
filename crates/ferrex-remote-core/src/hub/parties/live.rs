@@ -108,6 +108,8 @@ impl LiveChannel {
 /// An empty shared schedule is still a successful access check.
 #[derive(Debug, Clone)]
 pub enum ChannelGrant {
+    PartialAccess,
+    Order(Box<OrderGrant>),
     Busy,
     Local,
     LocalIdle,
@@ -296,6 +298,19 @@ impl HubCore {
     ) -> Option<ChannelParticipation> {
         let room =
             self.parties.rooms.get(self.parties.membership.get(&key)?)?;
+        if room.excluded(key) {
+            return None;
+        }
+        if let Some(order) = &room.order {
+            return Some(ChannelParticipation {
+                channel: room.id,
+                private_room: None,
+                playlist: order.music.is_some(),
+                shared: false,
+                record_history: order.plan.source.record_history,
+                checkpoint: false,
+            });
+        }
         let live = room.live.as_ref()?;
         let (shared, record_history) = match &live.authority {
             // The channel ledger applies the source policy once. Individual
@@ -841,6 +856,7 @@ impl HubCore {
                     host_due: None,
                     deserted: None,
                     stored_at: now.us,
+                    order: None,
                     awaiting_output: live.presenter().is_none()
                         && queued.is_none_or(|(_, playing)| playing),
                     id,

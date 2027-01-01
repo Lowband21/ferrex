@@ -4,12 +4,15 @@ use super::*;
 use crate::{devices::DeviceStart, party::*};
 
 mod devices;
+mod listed;
 mod live;
 mod saved;
 pub use live::{
     ChannelAuthority, ChannelCheck, ChannelGrant, ChannelParticipation,
     ChannelPresenter, LiveChannel,
 };
+mod orders;
+pub use orders::{OrderCheck, OrderGrant, OrderItem, OrderPlan, OrderSource};
 mod programme;
 mod story;
 use programme::{ADVANCE_LIMIT, ADVANCE_RETRY, Entry, PendingSelection};
@@ -59,7 +62,10 @@ pub struct PartyGrant {
 
 #[derive(Debug, Clone, Copy)]
 enum Via {
+    Preview,
+    Listed,
     Code,
+    Acknowledged,
     OwnScreen,
     Resume,
     /// From before a restart, with what this screen plays and when it asked.
@@ -149,6 +155,7 @@ struct Screen {
 
 #[derive(Debug)]
 struct Room {
+    order: Option<orders::Run>,
     live: Option<LiveChannel>,
     /// Where the film was as the server before this one saw it last. The
     /// clock stands there until somebody who is back knows better.
@@ -192,8 +199,9 @@ impl Room {
     fn wanted(&self, request: &PartyRequest) -> bool {
         match (request, &self.live) {
             (PartyRequest::Join { code }, None) => {
-                normalized_code(code.as_str())
-                    .is_some_and(|code| self.code.as_str() == code)
+                !self.listed()
+                    && normalized_code(code.as_str())
+                        .is_some_and(|code| self.code.as_str() == code)
             }
             (
                 PartyRequest::WatchChannel {
@@ -226,7 +234,9 @@ impl Room {
         // the scene at admission even if nobody has touched the controls
         // for an hour. Project the outgoing copy without moving the room.
         let mut timeline = self.timeline;
-        if self.live.is_some() && timeline.rate_ppm > 0 {
+        if (self.live.is_some() || self.order.is_some())
+            && timeline.rate_ppm > 0
+        {
             timeline.position_us = timeline.position_at(now.us).min(
                 self.media
                     .as_ref()
@@ -235,11 +245,15 @@ impl Room {
             );
             timeline.anchor_us = now.us;
         }
+        if self.excluded(key) {
+            timeline.position_us = 0;
+            timeline.rate_ppm = 0;
+        }
         PartySnapshot {
             room: self.id,
-            code: (key == self.host && self.live.is_none())
+            code: (key == self.host && self.live.is_none() && !self.listed())
                 .then(|| self.code.clone()),
-            media: self.media.clone(),
+            media: self.media.clone().filter(|_| !self.excluded(key)),
             programme: self.programme(key),
             shared: self.shared,
             // Older hubs used this wire field for an automatic group pause.
@@ -256,7 +270,10 @@ impl Room {
                     platform: s.platform.clone(),
                     health: s.health,
                     host: s.key == self.host,
-                    can_host: key == self.host && s.can_host,
+                    can_host: key == self.host
+                        && !self.listed()
+                        && s.can_host
+                        && self.order_successor(s),
                     yours: s.key == key,
                 })
                 .chain(self.presenter_member())
@@ -299,7 +316,10 @@ impl Room {
         let Some(media) = &self.media else {
             return Err(PartyProblem::Changed);
         };
-        if self.host != key && !self.shared {
+        if self.excluded(key)
+            || (self.order.is_some() && self.blocked)
+            || (self.host != key && !self.shared)
+        {
             return Err(PartyProblem::HostOnly);
         }
         let (play, seek) = match action {
@@ -342,6 +362,7 @@ impl Room {
 
 #[derive(Debug, Default)]
 pub(super) struct Parties {
+    offers: BTreeMap<LinkId, Vec<listed::Offer>>,
     channels: live::Channels,
     rooms: BTreeMap<Uuid, Room>,
     routes: BTreeMap<Uuid, devices::PendingRoute>,
@@ -351,7 +372,7 @@ pub(super) struct Parties {
     selections: BTreeMap<LinkId, PendingSelection>,
     advances: BTreeMap<Uuid, PendingSelection>,
     /// Per account across socket and device replacement.
-    attempts: BTreeMap<Uuid, VecDeque<u64>>,
+    attempts: BTreeMap<(Uuid, bool), VecDeque<u64>>,
     /// A late duplicate create/join cannot reverse a subsequent Leave.
     retired: VecDeque<IntentKey>,
     checks: u64,
@@ -372,7 +393,17 @@ impl Parties {
     }
 
     fn allow_attempt(&mut self, account: Uuid, now: Now) -> bool {
-        let attempts = self.attempts.entry(account).or_default();
+        self.allow_lookup(account, false, now)
+    }
+
+    // Page refreshes must not use up the budget for code entry or device admission.
+    fn allow_lookup(
+        &mut self,
+        account: Uuid,
+        discovery: bool,
+        now: Now,
+    ) -> bool {
+        let attempts = self.attempts.entry((account, discovery)).or_default();
         if attempts.len() >= 12 {
             return false;
         }
@@ -388,7 +419,9 @@ impl Parties {
         let version = devices.get(&key).map_or(0, |d| d.party_version);
         self.rooms
             .values()
-            .filter(|room| room.live.is_none() && room.version <= version)
+            .filter(|room| {
+                room.live.is_none() && !room.listed() && room.version <= version
+            })
             .filter_map(|room| {
                 let owner = room.screens.iter().find(|s| {
                     s.key.account_id == key.account_id
@@ -421,11 +454,8 @@ impl HubCore {
         self.parties.membership.iter().filter_map(|(key, id)| {
             let room = &self.parties.rooms[id];
             let screen = room.screens.iter().find(|s| s.key == *key)?;
-            (screen.health != PartyHealth::Browsing).then_some((
-                *key,
-                room.occurrence?,
-                room.target()?,
-            ))
+            (!room.excluded(*key) && screen.health != PartyHealth::Browsing)
+                .then_some((*key, room.occurrence?, room.target()?))
         })
     }
 
@@ -517,12 +547,31 @@ impl HubCore {
                     .collect()
             }
         };
-        let check = self.next_check(PartyLookup::Admission {
-            target,
-            adopting: matches!(admission, Admission::Create { .. })
-                || admission.returns(),
-            queued,
-        });
+        let order = match admission {
+            Admission::Join { room, .. } | Admission::Refresh { room } => {
+                self.key_for(link).and_then(|k| {
+                    self.parties.rooms[&room].order_check(
+                        k,
+                        matches!(
+                            admission,
+                            Admission::Join {
+                                via: Via::Code | Via::Preview,
+                                ..
+                            }
+                        ),
+                    )
+                })
+            }
+            _ => None,
+        };
+        let check = self.next_check(order.map(PartyLookup::Order).unwrap_or(
+            PartyLookup::Admission {
+                target,
+                adopting: matches!(admission, Admission::Create { .. })
+                    || admission.returns(),
+                queued,
+            },
+        ));
         self.parties.pending.insert(
             link,
             PendingAccess {
@@ -563,6 +612,49 @@ impl HubCore {
                     self.channel_playback(link, key, output, now);
                 }
             }
+            PartyRequest::OrderOutput { session } => {
+                let device = self.devices.get_mut(&key).unwrap();
+                if device.party_version >= LISTED_VERSION
+                    && device.order_add != session
+                {
+                    device.order_add = session;
+                    self.changed();
+                }
+            }
+            PartyRequest::ShareOrder {
+                add: Some(ticket),
+                order,
+                prior_credit,
+                revision,
+                play,
+                position_us,
+                playing,
+            } => {
+                if order.is_nil()
+                    || play.is_nil()
+                    || position_us > MAX_POSITION
+                    || !self.promote_order(link, intent, ticket, now)
+                {
+                    self.refuse_party(link, id, PartyProblem::Changed, now);
+                    return;
+                }
+                self.start_order(
+                    link,
+                    id,
+                    OrderCheck::Start {
+                        order,
+                        prior_credit,
+                        revision,
+                        play,
+                    },
+                    position_us,
+                    playing,
+                    now,
+                );
+            }
+            command @ PartyRequest::GroupControl { .. } => {
+                self.group_control(link, intent, command, now);
+            }
             PartyRequest::Route { route } => {
                 self.route_devices(link, intent, route, now);
             }
@@ -580,10 +672,15 @@ impl HubCore {
                     now,
                 );
             }
-            PartyRequest::PlayQueue { .. }
+            PartyRequest::ListCollection { .. }
+            | PartyRequest::FindCollection { .. }
+            | PartyRequest::JoinCollection { .. }
+            | PartyRequest::ShareOrder { .. }
+            | PartyRequest::PlayQueue { .. }
             | PartyRequest::WatchChannel { .. }
             | PartyRequest::Open { .. }
             | PartyRequest::Create { .. }
+            | PartyRequest::JoinOrder { .. }
             | PartyRequest::Join { .. }
             | PartyRequest::JoinOwn { .. }
             | PartyRequest::Resume { .. }
@@ -601,21 +698,43 @@ impl HubCore {
                 // if the room is over. Other admissions still require a
                 // normal item.
                 let own = match request {
+                    PartyRequest::ShareOrder { .. } => {
+                        device.party_version >= ORDER_VERSION
+                    }
                     PartyRequest::PlayQueue { .. } => {
                         device.party_version >= LISTENING_VERSION
                     }
                     _ => back.is_some(),
                 };
+                // A registered desktop receiver may replace a private
+                // catalog session, but only with a freshly checked order.
+                // Never treat the opaque session as a shareable source.
+                let opaque = device
+                    .state
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.control_only);
+                let receiving = device.party_version >= ORDER_VERSION
+                    && matches!(
+                        request,
+                        PartyRequest::Join { .. }
+                            | PartyRequest::ListCollection { .. }
+                            | PartyRequest::FindCollection { .. }
+                            | PartyRequest::JoinCollection { .. }
+                            | PartyRequest::JoinOrder { .. }
+                            | PartyRequest::JoinOwn { .. }
+                    );
                 if !device.caps.video
-                    || (!own
-                        && device
-                            .state
-                            .session
-                            .as_ref()
-                            .is_some_and(|s| s.control_only))
+                    || (opaque && !own && !receiving)
                     || self.parties.retired.contains(&intent)
                 {
                     self.refuse_party(link, id, unavailable, now);
+                    return;
+                }
+                if current.is_some()
+                    && matches!(request, PartyRequest::FindCollection { .. })
+                {
+                    self.refuse_party(link, id, PartyProblem::Busy, now);
                     return;
                 }
                 if let Some(room) = current {
@@ -706,7 +825,11 @@ impl HubCore {
                     return;
                 }
                 if !matches!(request, PartyRequest::WatchChannel { .. })
-                    && !self.parties.allow_attempt(key.account_id, now)
+                    && !self.parties.allow_lookup(
+                        key.account_id,
+                        matches!(request, PartyRequest::FindCollection { .. }),
+                        now,
+                    )
                 {
                     self.refuse_party(
                         link,
@@ -716,7 +839,73 @@ impl HubCore {
                     );
                     return;
                 }
+                let listed = self.devices[&key].party_version >= LISTED_VERSION;
+                let acknowledged =
+                    matches!(request, PartyRequest::JoinOrder { .. });
+                if let PartyRequest::ListCollection {
+                    collection,
+                    revision,
+                } = request
+                    && listed
+                    && !collection.is_nil()
+                    && i64::try_from(revision).is_ok()
+                {
+                    self.start_order(
+                        link,
+                        id,
+                        OrderCheck::List {
+                            collection,
+                            revision,
+                        },
+                        0,
+                        true,
+                        now,
+                    );
+                    return;
+                }
                 let target = match request {
+                    PartyRequest::FindCollection { collection, .. }
+                        if listed =>
+                    {
+                        self.parties.offers.remove(&link);
+                        self.parties
+                            .rooms
+                            .values()
+                            .find(|r| r.lists(collection) && r.offering())
+                            .map(|r| (r, Via::Preview))
+                    }
+                    PartyRequest::JoinCollection { ticket } if listed => self
+                        .redeem(link, ticket, now)
+                        .and_then(|id| self.parties.rooms.get(&id))
+                        .map(|room| (room, Via::Listed)),
+                    PartyRequest::ShareOrder {
+                        add: None,
+                        order,
+                        prior_credit,
+                        revision,
+                        play,
+                        position_us,
+                        playing,
+                    } if self.devices[&key].party_version >= ORDER_VERSION
+                        && !order.is_nil()
+                        && !play.is_nil()
+                        && position_us <= MAX_POSITION =>
+                    {
+                        self.start_order(
+                            link,
+                            id,
+                            OrderCheck::Start {
+                                order,
+                                prior_credit,
+                                revision,
+                                play,
+                            },
+                            position_us,
+                            playing,
+                            now,
+                        );
+                        return;
+                    }
                     PartyRequest::PlayQueue {
                         station,
                         position_us,
@@ -793,12 +982,30 @@ impl HubCore {
                         );
                         return;
                     }
-                    PartyRequest::Join { .. } => self
-                        .parties
-                        .rooms
-                        .values()
-                        .find(|r| r.wanted(&request))
-                        .map(|r| (r, Via::Code)),
+                    PartyRequest::Join { code }
+                    | PartyRequest::JoinOrder { code } => {
+                        normalized_code(code.as_str()).and_then(|code| {
+                            self.parties
+                                .rooms
+                                .values()
+                                .find(|r| {
+                                    r.live.is_none()
+                                        && !r.listed()
+                                        && (!acknowledged || r.order.is_some())
+                                        && r.code.as_str() == code
+                                })
+                                .map(|r| {
+                                    (
+                                        r,
+                                        if acknowledged {
+                                            Via::Acknowledged
+                                        } else {
+                                            Via::Code
+                                        },
+                                    )
+                                })
+                        })
+                    }
                     PartyRequest::JoinOwn { room } => self
                         .parties
                         .rooms
@@ -811,6 +1018,7 @@ impl HubCore {
                 };
                 if let Some((room, via)) = target.filter(|(r, _)| {
                     r.version <= self.devices[&key].party_version
+                        && (!opaque || r.order.is_some())
                 }) {
                     self.request_access(
                         link,
@@ -865,6 +1073,9 @@ impl HubCore {
                     self.refuse_party(link, id, unavailable, now);
                     return;
                 };
+                if self.order_request(link, intent, room, &request, now) {
+                    return;
+                }
                 if self.parties.rooms[&room].live.is_some()
                     && self.live_request(link, intent, room, &request, now)
                 {
@@ -932,9 +1143,15 @@ impl HubCore {
                         && r.host == key =>
                     {
                         if let Some(next) = r.screens.iter().find(|s| {
-                            s.id == member && s.can_host && s.link.is_some()
+                            s.id == member
+                                && s.can_host
+                                && s.link.is_some()
+                                && r.order_successor(s)
                         }) {
                             r.host = next.key;
+                            if r.order.is_some() {
+                                self.parties.membership_revision += 1;
+                            }
                             r.revision += 1;
                             Ok(())
                         } else {
@@ -989,12 +1206,24 @@ impl HubCore {
             self.channel_access(link, check, grant, now);
             return;
         }
-        let PartyLookup::Admission {
-            target, ref queued, ..
-        } = *check.lookup
-        else {
-            self.selection_access(link, check, grant, now);
-            return;
+        let (target, queued): (_, &[_]) = match &*check.lookup {
+            PartyLookup::Order(
+                OrderCheck::Start { .. } | OrderCheck::List { .. },
+            ) => (
+                grant
+                    .as_ref()
+                    .and_then(|g| g.media.as_ref())
+                    .map(PartyMedia::target),
+                &[],
+            ),
+            PartyLookup::Order(OrderCheck::Current { target, .. }) => {
+                (Some(*target), &[])
+            }
+            PartyLookup::Admission { target, queued, .. } => (*target, queued),
+            _ => {
+                self.selection_access(link, check, grant, now);
+                return;
+            }
         };
         let Some(key) = self.key_for(link) else {
             return;
@@ -1019,8 +1248,73 @@ impl HubCore {
                 self.parties.rooms.get(&room).is_some_and(|r| r.host == key)
             }
         };
+        if let PartyLookup::Order(ref verified @ OrderCheck::Current { .. }) =
+            *check.lookup
+        {
+            let room = match pending.admission {
+                Admission::Join { room, .. } | Admission::Refresh { room } => {
+                    room
+                }
+                _ => return,
+            };
+            if self
+                .parties
+                .rooms
+                .get(&room)
+                .and_then(|r| {
+                    r.order_check(
+                        key,
+                        matches!(
+                            pending.admission,
+                            Admission::Join {
+                                via: Via::Code | Via::Preview,
+                                ..
+                            }
+                        ),
+                    )
+                })
+                .as_ref()
+                != Some(verified)
+            {
+                if !matches!(pending.admission, Admission::Refresh { .. }) {
+                    let problem = if matches!(
+                        pending.admission,
+                        Admission::Join {
+                            via: Via::Preview | Via::Listed,
+                            ..
+                        }
+                    ) {
+                        PartyProblem::Unavailable
+                    } else {
+                        PartyProblem::Changed
+                    };
+                    self.refuse_party(link, request, problem, now);
+                }
+                return;
+            }
+        }
+        if let Admission::Join {
+            via: Via::Preview,
+            room,
+        } = pending.admission
+        {
+            self.offer_collection(link, request, room, grant, now);
+            return;
+        }
+        if matches!(pending.admission, Admission::Join { via: Via::Code, .. })
+            && grant.as_ref().is_some_and(|g| {
+                g.can_join
+                    && matches!(g.live, Some(ChannelGrant::PartialAccess))
+            })
+        {
+            self.refuse_party(link, request, PartyProblem::CannotShare, now);
+            return;
+        }
         let result = grant.filter(|g| {
-            g.media.as_ref().map(PartyMedia::target) == target
+            (matches!(
+                *check.lookup,
+                PartyLookup::Order(OrderCheck::Current { waiting: true, .. })
+            ) || g.media.as_ref().map(PartyMedia::target) == target)
                 && if hosting { g.can_host } else { g.can_join }
         });
         if let Admission::Refresh { room } = pending.admission {
@@ -1045,7 +1339,8 @@ impl HubCore {
                             .map(|e| e.id)
                             .filter(|id| {
                                 grant.visible.contains(id)
-                                    || (screen.visible.contains(id)
+                                    || (room.order.is_none()
+                                        && screen.visible.contains(id)
                                         && !queued
                                             .iter()
                                             .any(|(checked, _)| checked == id))
@@ -1068,7 +1363,7 @@ impl HubCore {
             }
             return;
         }
-        let Some(grant) = result else {
+        let Some(mut grant) = result else {
             self.drop_member(key, Some(PartyProblem::Unavailable), now);
             self.refuse_party(link, request, PartyProblem::Unavailable, now);
             return;
@@ -1090,11 +1385,68 @@ impl HubCore {
                     self.refuse_party(link, request, PartyProblem::Busy, now);
                     return;
                 }
+                let order = if matches!(
+                    *check.lookup,
+                    PartyLookup::Order(
+                        OrderCheck::Start { .. } | OrderCheck::List { .. }
+                    )
+                ) {
+                    let Some(mut run) =
+                        orders::Run::open(&mut grant, key.account_id)
+                    else {
+                        self.refuse_party(
+                            link,
+                            request,
+                            PartyProblem::Unavailable,
+                            now,
+                        );
+                        return;
+                    };
+                    let source = run.plan.source;
+                    let valid = match *check.lookup {
+                        PartyLookup::Order(OrderCheck::List {
+                            collection,
+                            revision,
+                        }) => {
+                            source.listed.is_some()
+                                && source.collection == Some(collection)
+                                && source
+                                    .revision
+                                    .and_then(|n| u64::try_from(n).ok())
+                                    == Some(revision)
+                        }
+                        _ => source.listed.is_none(),
+                    };
+                    if !valid {
+                        self.refuse_party(
+                            link,
+                            request,
+                            PartyProblem::Unavailable,
+                            now,
+                        );
+                        return;
+                    }
+                    if let PartyLookup::Order(OrderCheck::List {
+                        collection,
+                        ..
+                    }) = *check.lookup
+                    {
+                        run.ordinal = Some(self.listing_number(collection));
+                    }
+                    Some(run)
+                } else {
+                    None
+                };
+                let ordered = order.is_some();
+                let listed = order
+                    .as_ref()
+                    .is_some_and(|o| o.plan.source.listed.is_some());
                 self.parties.rooms.insert(
                     grant.room,
                     Room {
+                        order,
                         live: None,
-                        awaiting_output: false,
+                        awaiting_output: ordered && playing_since.is_some(),
                         adrift: None,
                         host_due: None,
                         deserted: None,
@@ -1103,9 +1455,13 @@ impl HubCore {
                         code: grant.code.clone(),
                         host: key,
                         shared,
-                        version: self.devices[&key]
-                            .party_version
-                            .min(PARTY_VERSION),
+                        version: if listed {
+                            LISTED_VERSION
+                        } else if ordered {
+                            ORDER_VERSION
+                        } else {
+                            self.devices[&key].party_version.min(PARTY_VERSION)
+                        },
                         automatic,
                         occurrence: grant.media.as_ref().map(|_| grant.room),
                         channel: None,
@@ -1126,7 +1482,7 @@ impl HubCore {
                                     .and_then(|m| m.duration_us)
                                     .unwrap_or(MAX_POSITION),
                             ),
-                            rate_ppm: if playing_since.is_some() {
+                            rate_ppm: if !ordered && playing_since.is_some() {
                                 1_000_000
                             } else {
                                 0
@@ -1162,10 +1518,12 @@ impl HubCore {
                     r.target() == target
                         && r.version <= self.devices[&key].party_version
                         && match via {
+                            Via::Preview => false,
+                            Via::Listed => member.is_none() && r.offering(),
                             Via::Resume | Via::Return(_) => {
                                 member == Some(&room)
                             }
-                            Via::Code => member.is_none(),
+                            Via::Code | Via::Acknowledged => member.is_none(),
                             // The other screen can leave during the access check.
                             Via::OwnScreen => {
                                 member.is_none() && r.has_screen(key.account_id)
@@ -1188,7 +1546,13 @@ impl HubCore {
             }
             Admission::Refresh { .. } => unreachable!(),
         };
-        if matches!(pending.admission, Admission::Join { via: Via::Code, .. }) {
+        if matches!(
+            pending.admission,
+            Admission::Join {
+                via: Via::Code | Via::Acknowledged,
+                ..
+            }
+        ) {
             self.parties.rooms.get_mut(&room_id).unwrap().automatic = false;
         }
         if let Admission::Join {
@@ -1313,17 +1677,18 @@ impl HubCore {
         room.deserted = None;
         // A new seat must never inherit unchecked titles added while
         // joining. Keep them redacted until a fresh read covers them.
-        let refresh_at = if room
-            .queue
-            .iter()
-            .any(|entry| !queued.iter().any(|(id, _)| *id == entry.id))
+        let refresh_at = if room.order.is_none()
+            && room
+                .queue
+                .iter()
+                .any(|entry| !queued.iter().any(|(id, _)| *id == entry.id))
         {
             now.us
         } else {
             now.us.saturating_add(ACCESS_INTERVAL)
         };
         let mut replaced = None;
-        let initial_health = if room.media.is_some() {
+        let initial_health = if room.media.is_some() && !room.excluded(key) {
             PartyHealth::Loading
         } else {
             PartyHealth::Browsing
@@ -1383,6 +1748,7 @@ impl HubCore {
         bye: bool,
         now: Now,
     ) {
+        self.parties.offers.remove(&link);
         let asked = self.parties.pending.remove(&link);
         self.parties.selections.remove(&link);
         if bye {
@@ -1492,6 +1858,10 @@ impl HubCore {
                     .iter()
                     .filter(|s| {
                         s.can_host
+                            && room.order_successor(s)
+                            && (room.order.is_none()
+                                || release.is_none()
+                                || s.key.account_id == key.account_id)
                             && (!room.playlist()
                                 || (room.shared && release.is_none())
                                 || (release.is_some()
@@ -1587,7 +1957,8 @@ impl HubCore {
                 unwatched.push(room.id);
                 continue;
             }
-            if room.timeline.rate_ppm > 0
+            if room.order.is_none()
+                && room.timeline.rate_ppm > 0
                 && now.us.saturating_sub(room.stored_at) >= STORE_INTERVAL
             {
                 parties.unsaved.insert(room.id);

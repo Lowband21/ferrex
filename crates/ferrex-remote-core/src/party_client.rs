@@ -148,6 +148,8 @@ pub struct PartyClient {
     presence: bool,
     private_channels: bool,
     listening: bool,
+    orders: bool,
+    collections: bool,
     pulse: Option<(Uuid, Uuid, u64)>,
     run: Uuid,
     boot: Option<Uuid>,
@@ -183,6 +185,8 @@ impl PartyClient {
             presence: false,
             private_channels: false,
             listening: false,
+            orders: false,
+            collections: false,
             pulse: None,
             run,
             boot: None,
@@ -202,6 +206,22 @@ impl PartyClient {
             leaving: None,
             cancelling: None,
         }
+    }
+
+    /// A local replacement was already confirmed against this exact route.
+    pub fn local_device_prompt(&self, prompt: DevicePrompt) -> bool {
+        self.route.is_some_and(|(id,_)|prompt.local_request==Some(id))
+            && self.view.routing.is_some_and(|route|{
+                if prompt.hosting {
+                    matches!(route.source,crate::devices::DeviceSource::Playback{expected} if Some(expected)==prompt.expected)
+                } else {
+                    prompt.expected.is_some() && prompt.expected==route.replacing
+                }
+            })
+    }
+
+    pub fn collection_groups(&self) -> bool {
+        self.connected && self.collections
     }
 
     pub fn publishing(&self) -> bool {
@@ -305,18 +325,16 @@ impl PartyClient {
     fn clear(&mut self, problem: Option<PartyProblem>, out: &mut PartyStep) {
         self.waiting_channel = None;
         if self.view.current.is_some() && !self.view.browsing {
-            out.effect = Some(
-                if self
-                    .view
-                    .current
-                    .as_ref()
-                    .is_some_and(|s| s.live().is_some())
-                {
-                    PartyEffect::Stop
-                } else {
-                    PartyEffect::Pause
-                },
-            );
+            out.effect =
+                Some(
+                    if self.view.current.as_ref().is_some_and(|s| {
+                        s.live().is_some() || s.order().is_some()
+                    }) {
+                        PartyEffect::Stop
+                    } else {
+                        PartyEffect::Pause
+                    },
+                );
         }
         self.reset_choices();
         self.view.browsing = false;
@@ -380,6 +398,29 @@ impl PartyClient {
         now: u64,
         out: &mut PartyStep,
     ) {
+        if !self.collection_groups()
+            && matches!(
+                request,
+                PartyRequest::ListCollection { .. }
+                    | PartyRequest::FindCollection { .. }
+                    | PartyRequest::JoinCollection { .. }
+            )
+        {
+            self.view.problem = Some(PartyProblem::Unavailable);
+            return;
+        }
+        if !self.orders
+            && matches!(
+                request,
+                PartyRequest::JoinOrder { .. }
+                    | PartyRequest::ShareOrder { .. }
+                    | PartyRequest::OrderStep { .. }
+                    | PartyRequest::OrderInsert { .. }
+            )
+        {
+            self.view.problem = Some(PartyProblem::Unavailable);
+            return;
+        }
         if let PartyRequest::WatchChannel { channel, .. }
         | PartyRequest::PlayQueue {
             station: channel, ..
@@ -450,11 +491,16 @@ impl PartyClient {
             PartyRequest::Discover => {
                 self.discovery = Some(self.send(request, out));
             }
-            PartyRequest::PlayQueue { .. }
+            PartyRequest::ListCollection { .. }
+            | PartyRequest::FindCollection { .. }
+            | PartyRequest::JoinCollection { .. }
+            | PartyRequest::ShareOrder { .. }
+            | PartyRequest::PlayQueue { .. }
             | PartyRequest::WatchChannel { .. }
             | PartyRequest::AcceptDevice { .. }
             | PartyRequest::Open { .. }
             | PartyRequest::Create { .. }
+            | PartyRequest::JoinOrder { .. }
             | PartyRequest::Join { .. }
             | PartyRequest::JoinOwn { .. }
             | PartyRequest::Resume { .. }
@@ -465,7 +511,11 @@ impl PartyClient {
                 );
                 if self.route.is_some()
                     && !back
-                    && !matches!(request, PartyRequest::AcceptDevice { .. })
+                    && !matches!(
+                        request,
+                        PartyRequest::AcceptDevice { .. }
+                            | PartyRequest::ShareOrder { add: Some(_), .. }
+                    )
                 {
                     self.view.problem = Some(PartyProblem::Busy);
                     return;
@@ -502,7 +552,7 @@ impl PartyClient {
                     now.saturating_add(15_000_000),
                 ));
             }
-            PartyRequest::Choose { .. } => {
+            PartyRequest::OrderInsert { .. } | PartyRequest::Choose { .. } => {
                 if self.view.choosing {
                     return;
                 }
@@ -530,6 +580,23 @@ impl PartyClient {
         let programme_valid = match &snapshot.programme {
             Some(p) => {
                 self.view.continuous
+                    && p.order.as_ref().is_none_or(|order| {
+                        self.orders
+                            && (!order.listed
+                                || (self.collections
+                                    && snapshot.code.is_none()
+                                    && p.queue.is_empty()))
+                            && p.live.is_none()
+                            && p.channel.is_none()
+                            && (order.waiting_for_access
+                                == snapshot.media.is_none())
+                            && order.music.is_none_or(|music| {
+                                self.listening
+                                    && !music.library.is_nil()
+                                    && !music.rendition.is_nil()
+                                    && snapshot.media.is_some()
+                            })
+                    })
                     && p.live.is_none_or(|c| {
                         self.view.channels
                             && !c.channel.is_nil()
@@ -801,6 +868,20 @@ impl PartyClient {
             {
                 self.reset_choices();
             }
+            PartyEvent::CollectionOffer { request, .. }
+                if self.collections
+                    && self.pending.as_ref().is_some_and(|p| {
+                        p.id == request
+                            && matches!(
+                                p.request,
+                                PartyRequest::FindCollection { .. }
+                            )
+                    }) =>
+            {
+                self.pending = None;
+                self.view.joining = false;
+                self.view.problem = None;
+            }
             PartyEvent::Rooms { request, rooms }
                 if self.discovery == Some(request) =>
             {
@@ -826,6 +907,28 @@ impl PartyClient {
                     return;
                 };
                 match &pending.request {
+                    PartyRequest::ListCollection { .. }
+                        if snapshot.listed() && snapshot.host() =>
+                    {
+                        self.view.browsing = false;
+                        Self::load(&snapshot, out);
+                    }
+                    PartyRequest::JoinCollection { .. }
+                        if snapshot.listed()
+                            && !snapshot.host()
+                            && snapshot.media.is_some() =>
+                    {
+                        self.view.browsing = false;
+                        Self::load(&snapshot, out);
+                    }
+                    PartyRequest::ShareOrder { .. }
+                        if !snapshot.listed()
+                            && snapshot.order().is_some()
+                            && snapshot.host() =>
+                    {
+                        self.view.browsing = false;
+                        Self::load(&snapshot, out);
+                    }
                     PartyRequest::PlayQueue { station, .. }
                         if snapshot.live().is_some_and(|c| {
                             c.channel == *station
@@ -864,6 +967,7 @@ impl PartyClient {
                         Self::load(&snapshot, out);
                     }
                     PartyRequest::AcceptDevice { host: None, .. }
+                    | PartyRequest::JoinOrder { .. }
                     | PartyRequest::Join { .. }
                     | PartyRequest::JoinOwn { .. }
                         if snapshot.live().is_none() =>
@@ -984,10 +1088,12 @@ impl PartyClient {
                 self.connected = true;
                 let waiting = self.waiting_channel.take();
                 let negotiated = version
-                    .filter(|v| (1..=party_protocol()).contains(v))
+                    .filter(|v| (1..=LISTED_VERSION).contains(v))
                     .unwrap_or(0);
                 self.presence = negotiated >= PRESENCE_VERSION;
                 self.private_channels = negotiated >= PRIVATE_CHANNEL_VERSION;
+                self.orders = negotiated >= ORDER_VERSION;
+                self.collections = negotiated >= LISTED_VERSION;
                 self.listening = negotiated >= LISTENING_VERSION;
                 self.pulse = None;
                 self.view.channels = negotiated >= CHANNEL_VERSION;
@@ -1006,6 +1112,28 @@ impl PartyClient {
                 }
                 if forgotten
                     || !self.view.available
+                    || (!self.collections
+                        && (self
+                            .view
+                            .current
+                            .as_ref()
+                            .is_some_and(PartySnapshot::listed)
+                            || self.pending.as_ref().is_some_and(|p| {
+                                matches!(
+                                    p.request,
+                                    PartyRequest::ListCollection { .. }
+                                        | PartyRequest::FindCollection { .. }
+                                        | PartyRequest::JoinCollection { .. }
+                                )
+                            })))
+                    || (!self.orders
+                        && (self.pending.as_ref().is_some_and(|p| {
+                            matches!(p.request, PartyRequest::ShareOrder { .. })
+                        }) || self
+                            .view
+                            .current
+                            .as_ref()
+                            .is_some_and(|r| r.order().is_some())))
                     || (!self.listening
                         && (self.pending.as_ref().is_some_and(|p| {
                             matches!(p.request, PartyRequest::PlayQueue { .. })

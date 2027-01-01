@@ -131,6 +131,8 @@ impl Screen {
     }
 }
 
+#[path = "sync_channels/group_listing.rs"]
+mod group_listing;
 #[path = "sync_channels/private_devices.rs"]
 mod private_devices;
 

@@ -42,6 +42,17 @@ pub struct PlaylistSeat {
     pub station: Uuid,
     pub occurrence: Uuid,
     pub checkpoint: bool,
+    pub order: Option<OrderDelivery>,
+}
+
+/// Only a current hub admission can pin a mixed-order delivery.
+#[derive(Debug, Clone, Copy)]
+pub struct OrderDelivery {
+    pub prior_session: Option<Uuid>,
+    pub target: ItemRef,
+    pub file: Uuid,
+    pub rendition: RenditionId,
+    pub record_history: bool,
 }
 
 #[derive(Debug, Clone, Copy)]

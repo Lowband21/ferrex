@@ -2,14 +2,17 @@
 //! delivery. The ledger still verifies every request, including old receipts.
 //! The hub never writes progress and never decides whether playback finished.
 use ferrex_core::{
-    database::repositories::catalog::PlaylistSeat,
+    api::types::catalog::{ItemId, ItemRef, LibraryId, RenditionId},
+    database::repositories::catalog::{OrderDelivery, PlaylistSeat},
     database::repositories::channels::{
         ChannelScreen, PostgresChannelRepository,
     },
     domain::watch::{OrdinaryViewingBinding, OrdinaryViewingTerminal},
     types::{EpisodeID, MediaID, MovieID},
 };
-use ferrex_remote_core::{HubCore, party::PartyTarget, wire::DeviceKey};
+use ferrex_remote_core::{
+    HubCore, hub::PartyCheck, party::PartyTarget, wire::DeviceKey,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -34,6 +37,7 @@ struct Participation {
 
 #[derive(Default, Debug)]
 struct Groups {
+    orders: BTreeMap<DeviceKey, (bool, PartyCheck)>,
     listening: BTreeMap<DeviceKey, (PlaylistSeat, Option<Uuid>)>,
     last_listen: BTreeMap<(Uuid, Uuid), (PlaylistSeat, Instant)>,
     active: BTreeMap<DeviceKey, Participation>,
@@ -113,7 +117,11 @@ impl PartyProgress {
         let mut groups = self.groups.lock().unwrap();
         let mut old = std::mem::take(&mut groups.active);
         let mut listening = std::mem::take(&mut groups.listening);
+        groups.orders.clear();
         for (key, occurrence, target) in hub.party_memberships() {
+            if let Some(check) = hub.order_admission(key) {
+                groups.orders.insert(key, check);
+            }
             if let Some(seat) = hub.channel_screen(key).filter(|s| s.playlist) {
                 let lease = if listening
                     .get(&key)
@@ -131,6 +139,19 @@ impl PartyProgress {
                             station: seat.channel,
                             occurrence,
                             checkpoint: seat.checkpoint,
+                            order: hub.order_delivery(key).map(|delivery| {
+                                OrderDelivery {
+                                    prior_session: hub
+                                        .order_history_session(key),
+                                    target: ItemRef {
+                                        library: LibraryId(delivery.library),
+                                        item: ItemId(target.item),
+                                    },
+                                    file: target.file,
+                                    rendition: RenditionId(delivery.rendition),
+                                    record_history: seat.record_history,
+                                }
+                            }),
                         },
                         lease,
                     ),
@@ -262,6 +283,42 @@ impl PartyProgress {
         {
             *open = Some(lease);
         }
+    }
+
+    /// Recheck the owner policy and this screen's exact cut at Begin.
+    /// Source edits or a departure can race the original websocket grant.
+    pub(crate) async fn accepts_order(
+        &self,
+        state: &crate::infra::app_state::AppState,
+        account: Uuid,
+        device: Uuid,
+        login: Uuid,
+        occurrence: Option<Uuid>,
+    ) -> bool {
+        let key = DeviceKey {
+            account_id: account,
+            client_device_id: device,
+        };
+        let pending = self.groups.lock().unwrap().orders.get(&key).cloned();
+        let Some((hosting, check)) = pending.as_ref() else {
+            return true;
+        };
+        if Some(check.id) != occurrence {
+            return false;
+        }
+        let Ok(access) =
+            super::party::authorize(state, key, login, check).await
+        else {
+            return false;
+        };
+        let allowed = if *hosting {
+            access.grant.can_host
+        } else {
+            access.grant.can_join
+        };
+        allowed
+            && access.grant.media.is_some()
+            && self.groups.lock().unwrap().orders.get(&key) == pending.as_ref()
     }
 
     pub(crate) fn listener(

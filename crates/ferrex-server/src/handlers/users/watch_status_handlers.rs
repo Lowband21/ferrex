@@ -692,6 +692,9 @@ impl ViewingStart {
 
 pub async fn ordinary_viewing_begin_handler(
     State(state): State<AppState>,
+    Extension(auth): Extension<
+        crate::handlers::users::auth::middleware::ValidatedAuthSessionContext,
+    >,
     Extension(user): Extension<User>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(device_session_id): Extension<Option<Uuid>>,
@@ -710,6 +713,21 @@ pub async fn ordinary_viewing_begin_handler(
     )
     .await?;
     let groups = state.context().remote().party_progress;
+    if !groups
+        .accepts_order(
+            &state,
+            user.id,
+            device,
+            auth.session_id,
+            origin.channel_occurrence,
+        )
+        .await
+    {
+        return Err(crate::infra::errors::AppError::conflict(
+            "watch_channel_play_changed",
+        )
+        .into());
+    }
     let occurrence = groups.starting(user.id, device, request.media_id);
     if origin.channel_occurrence
         != occurrence.and_then(|(_, screen)| screen.map(|s| s.occurrence))

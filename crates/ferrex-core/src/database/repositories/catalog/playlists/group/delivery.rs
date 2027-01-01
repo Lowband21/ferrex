@@ -28,11 +28,35 @@ impl PostgresCatalogRepository {
         tx: &mut PgConnection,
         corpus: &AuthorizedCorpus,
         group: &PlaylistOpen,
-        login: Uuid,
+        seat: PlaylistSeat,
         manifest: &Manifest,
         lease: &mut Lease,
     ) -> Result<()> {
         let target = manifest.target;
+        let login = seat.login;
+        if let Some(order) = seat.order {
+            if playlist_file(manifest).or_else(|| {
+                VideoSelection::from_manifest(manifest).map(|v| v.file)
+            }) != Some(order.file)
+            {
+                return Err(conflict());
+            }
+            let session = order.prior_session.unwrap_or(seat.occurrence);
+            let written=sqlx::query!(
+                "UPDATE ferrex.catalog_leases s SET group_order=true,
+                    playlist_station=$3,playlist_occurrence=$4,playlist_login=$5,
+                    playlist_listens=$6,continued_session=$7,
+                    played_before_ms=coalesce((SELECT played_ms FROM ferrex.catalog_history
+                        WHERE account_id=$1 AND session_id=$7),0)
+                  WHERE s.account_id=$1 AND s.id=$2 AND s.playlist_station IS NULL",
+                corpus.account_id(),lease.id,seat.station,seat.occurrence,login,order.record_history,session
+            ).execute(tx).await?;
+            if written.rows_affected() != 1 {
+                return Err(missing());
+            }
+            lease.linked_listening = false;
+            return Ok(());
+        }
         if playlist_file(manifest) != Some(group.file) {
             return Err(conflict());
         }
@@ -107,6 +131,31 @@ impl PostgresCatalogRepository {
             return Err(invalid());
         }
         let ms = i64::try_from(offset_ms).map_err(|_| invalid())?;
+        if let Some(order) = seat.order {
+            if order.target != b.target || order.rendition != command.rendition
+            {
+                return Err(conflict());
+            }
+            let updated=sqlx::query!(
+                "UPDATE ferrex.catalog_leases s SET playlist_revision=playlist_revision+1
+                  WHERE s.id=$1 AND s.account_id=$2 AND s.library_id=$3 AND s.item_id=$4
+                    AND s.edition_id=$5 AND s.rendition_id=$6 AND s.manifest_revision=$7
+                    AND s.playlist_station=$8 AND s.playlist_occurrence=$9 AND s.group_order
+                    AND s.policy_revision=$10 AND s.corpus_revision=$11 AND s.playlist_revision=$12
+                    AND s.playlist_login=$13 AND s.playlist_listens=$14 AND s.expires_at>clock_timestamp()",
+                evidence.lease,account,b.target.library.0,b.target.item.0,b.edition.0,command.rendition.0,
+                b.manifest_revision,seat.station,seat.occurrence,corpus.policy_revision(),corpus.corpus_revision(),
+                command.expected_revision,seat.login,order.record_history
+            ).execute(&mut *tx).await?;
+            if updated.rows_affected() != 1 {
+                return Err(conflict());
+            }
+            if order.record_history {
+                Self::history_on(tx, corpus, command, evidence, manifest)
+                    .await?;
+            }
+            return Ok(true);
+        }
         let bound=sqlx::query!(
             "UPDATE ferrex.catalog_leases s SET playlist_revision=playlist_revision+1
                FROM ferrex.listening_sources($2,$3) p

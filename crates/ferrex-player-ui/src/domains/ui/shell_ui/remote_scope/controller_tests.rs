@@ -5219,6 +5219,7 @@ fn party_screen(state: &mut State, screen: PartyScreen) -> uuid::Uuid {
         room,
         code: invitation.then(|| Text::new("ABC234").unwrap()),
         programme: Some(ferrex_remote_core::party::PartyProgramme {
+            order: None,
             live: (!invitation).then_some(
                 ferrex_remote_core::party::ChannelLink {
                     next_turn: false,
@@ -5849,6 +5850,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         host.display_name = Some(Text::new("Living room").unwrap());
         host.platform = Text::new("android-tv").unwrap();
         host.routing = Some(DeviceRouting {
+            order_add: None,
             version: ferrex_remote_core::party::party_protocol(),
             supported: true,
             group: None,
@@ -6060,6 +6062,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         for index in [0, 2] {
             roster.devices[index].routing.as_mut().unwrap().group =
                 Some(DeviceGroup {
+                    transport: None,
                     required_version:
                         ferrex_remote_core::devices::DEVICES_VERSION,
                     room,

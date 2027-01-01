@@ -135,7 +135,7 @@ impl PostgresCatalogRepository {
                   AND s.id=$1 AND s.account_id=$2 AND s.policy_revision=$3 AND s.corpus_revision=$4
                   AND s.library_id=$5 AND s.item_id=$6 AND s.edition_id=$7 AND s.rendition_id=$8
                   AND s.manifest_revision=$9 AND p.part_id=$10 AND p.asset_revision=$11
-                  AND (s.playlist_station IS NULL OR EXISTS (
+                  AND (s.group_order OR s.playlist_station IS NULL OR EXISTS (
                        SELECT FROM ferrex.listening_sources(s.account_id,s.library_id) v
                         WHERE v.station=s.playlist_station AND s.playlist_listens=v.record_listens
                           AND (s.playlist_occurrence IS NULL OR (v.owner_id IS NOT NULL AND EXISTS (
@@ -241,7 +241,7 @@ impl PostgresCatalogRepository {
                 AND (s.playlist_login IS NULL OR s.playlist_login=a.id)
                 AND s.library_id=$5 AND s.item_id=$6 AND s.edition_id=$7 AND s.rendition_id=$8
                 AND s.manifest_revision=$9 AND p.part_id=$10 AND p.asset_revision=$11
-                AND (s.playlist_station IS NULL OR EXISTS (
+                AND (s.group_order OR s.playlist_station IS NULL OR EXISTS (
                        SELECT FROM ferrex.listening_sources(s.account_id,s.library_id) v
                         WHERE v.station=s.playlist_station AND s.playlist_listens=v.record_listens
                           AND (s.playlist_occurrence IS NULL OR (v.owner_id IS NOT NULL AND EXISTS (

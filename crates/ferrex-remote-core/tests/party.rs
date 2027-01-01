@@ -1414,5 +1414,7 @@ fn a_party_closes_quietly_after_half_an_hour_with_nobody_watching() {
 
 #[path = "party/channels.rs"]
 mod channels;
+#[path = "party/orders.rs"]
+mod orders;
 #[path = "party/restart.rs"]
 mod restart;

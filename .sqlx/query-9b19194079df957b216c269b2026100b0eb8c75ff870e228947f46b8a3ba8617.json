@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_leases s SET group_order=true,\n                    playlist_station=$3,playlist_occurrence=$4,playlist_login=$5,\n                    playlist_listens=$6,continued_session=$7,\n                    played_before_ms=coalesce((SELECT played_ms FROM ferrex.catalog_history\n                        WHERE account_id=$1 AND session_id=$7),0)\n                  WHERE s.account_id=$1 AND s.id=$2 AND s.playlist_station IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9b19194079df957b216c269b2026100b0eb8c75ff870e228947f46b8a3ba8617"
+}

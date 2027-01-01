@@ -17,6 +17,17 @@ pub const PRIVATE_CHANNEL_VERSION: u16 = 6;
 pub const LISTENING_VERSION: u16 = 7;
 /// Version 8 takes a seat back after the server restarted.
 pub const RETURN_VERSION: u16 = 8;
+/// Desktop opts in explicitly. Native clients continue to negotiate v8.
+pub const ORDER_VERSION: u16 = 9;
+/// Listing is a distinct, opt-in launch from a canonical collection.
+pub const LISTED_VERSION: u16 = 10;
+
+/// Opt in to controlling newer destinations without claiming playback
+/// capability for a mixed queue. Welcome still negotiates v8 rendering.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn group_controller_protocol() -> u16 {
+    11
+}
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn party_protocol() -> u16 {
@@ -171,6 +182,58 @@ pub enum PartyRequest {
         room: Uuid,
         occurrence: Uuid,
         revision: u64,
+    },
+    OrderInsert {
+        room: Uuid,
+        occurrence: Uuid,
+        revision: u64,
+        library: Uuid,
+        item: Uuid,
+        version: Option<Uuid>,
+        episode: Option<bool>,
+    },
+    OrderOutput {
+        session: Option<crate::devices::DeviceSession>,
+    },
+    ShareOrder {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        add: Option<Uuid>,
+        order: Uuid,
+        prior_credit: Option<Uuid>,
+        revision: i64,
+        play: Uuid,
+        position_us: u64,
+        playing: bool,
+    },
+    OrderStep {
+        room: Uuid,
+        occurrence: Uuid,
+        revision: u64,
+        action: OrderAction,
+    },
+    /// Acknowledge a partial-access warning. Still verifies this exact
+    /// room code and the current target before returning any metadata.
+    JoinOrder {
+        code: Text,
+    },
+    ListCollection {
+        collection: Uuid,
+        revision: u64,
+    },
+    FindCollection {
+        collection: Uuid,
+        revision: u64,
+    },
+    JoinCollection {
+        ticket: Uuid,
+    },
+    GroupControl {
+        screen: crate::wire::DeviceKey,
+        room: Uuid,
+        member: Uuid,
+        occurrence: Uuid,
+        revision: u64,
+        action: crate::devices::GroupAction,
     },
 }
 
@@ -375,6 +438,29 @@ pub struct PartyEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct OrderLink {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub listed: bool,
+    pub record_history: bool,
+    pub previous: bool,
+    pub next: bool,
+    pub can_continue: bool,
+    pub waiting_for_access: bool,
+    pub music: Option<PlaylistLink>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum OrderAction {
+    Previous,
+    Next,
+    Skip,
+    Continue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PartyProgramme {
     /// Unique even when the next choice is the same file.
     pub occurrence: Option<Uuid>,
@@ -385,6 +471,9 @@ pub struct PartyProgramme {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub live: Option<ChannelLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub order: Option<OrderLink>,
 }
 
 /// Room-local identity, never an account or device UUID.
@@ -422,21 +511,68 @@ pub struct PartySnapshot {
 }
 
 impl PartySnapshot {
+    pub fn order(&self) -> Option<&OrderLink> {
+        self.programme.as_ref()?.order.as_ref()
+    }
+
+    pub fn listening(&self) -> Option<ChannelLink> {
+        if let Some(order) = self.order() {
+            return Some(ChannelLink {
+                channel: self.room,
+                previous: order.previous,
+                next: order.next,
+                next_turn: false,
+                playlist: Some(order.music?),
+            });
+        }
+        self.live().filter(|l| l.playlist.is_some())
+    }
+
+    pub fn order_step(&self, action: OrderAction) -> Option<PartyRequest> {
+        let link = self.order()?;
+        let blocked = self.programme.as_ref()?.blocked;
+        let allowed = match action {
+            OrderAction::Skip => blocked && self.host(),
+            OrderAction::Continue => {
+                blocked && self.host() && link.can_continue
+            }
+            OrderAction::Next => !blocked && self.can_control() && link.next,
+            OrderAction::Previous => {
+                !blocked && self.can_control() && link.previous
+            }
+        };
+        allowed.then_some(PartyRequest::OrderStep {
+            room: self.room,
+            occurrence: self.occurrence()?,
+            revision: self.revision,
+            action,
+        })
+    }
+
     pub fn live(&self) -> Option<ChannelLink> {
         self.programme.as_ref().and_then(|p| p.live)
     }
+    pub fn listed(&self) -> bool {
+        self.order().is_some_and(|o| o.listed)
+    }
     pub fn host(&self) -> bool {
         self.code.is_some()
-            || (self.live().is_some()
+            || ((self.live().is_some() || self.listed())
                 && self.members.iter().any(|s| s.yours && s.host))
     }
     pub fn can_control(&self) -> bool {
-        self.media.is_some() && (self.host() || (self.shared && !self.waiting))
+        self.media.is_some()
+            && !self
+                .programme
+                .as_ref()
+                .is_some_and(|p| p.order.is_some() && p.blocked)
+            && (self.host() || (self.shared && !self.waiting))
     }
     pub fn can_stop(&self) -> bool {
         self.programme.is_some()
             && self.media.is_some()
             && (self.code.is_some()
+                || (self.listed() && self.host())
                 || (self.live().is_some() && self.shared)
                 || (self.host()
                     && self.live().is_some_and(|c| c.playlist.is_some())))
@@ -469,8 +605,24 @@ pub enum PartyProblem {
     Ended,
     Disconnected,
     QueueFull,
+    /// A v8 Join may be retried as JoinOrder after the viewer explicitly
+    /// acknowledges limited access. No inaccessible item accompanies it.
     CannotShare,
     NoProgramme,
+}
+
+/// Authorized, link-local choice. No room, content, or account IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CollectionGroup {
+    pub ticket: Uuid,
+    /// A stable label within this collection, never an admission credential.
+    pub ordinal: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<Text>,
+    pub host: Text,
+    pub listening: u32,
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,6 +686,11 @@ pub enum PartyEvent {
     Refused {
         request: Uuid,
         problem: PartyProblem,
+    },
+    /// Short-lived and only valid on the authenticated reader's link.
+    CollectionOffer {
+        request: Uuid,
+        groups: Vec<CollectionGroup>,
     },
 }
 

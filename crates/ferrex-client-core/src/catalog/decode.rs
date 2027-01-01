@@ -713,13 +713,21 @@ impl CatalogCall {
                 let group = if let Subject::Group(context, ..) = &self.subject {
                     ensure(
                         plan.position.is_none()
-                            && self.family == Some(LibraryFamily::Music)
+                            && matches!(
+                                self.family,
+                                Some(
+                                    LibraryFamily::Music
+                                        | LibraryFamily::MixedVideo
+                                )
+                            )
                             && plan.delivery == Delivery::CatalogResource
                             && plan
                                 .lease
                                 .as_ref()
                                 .is_some_and(|l| !l.linked_listening)
-                            && playlist_file(m) == Some(context.file),
+                            && playlist_file(m).or_else(|| {
+                                VideoSelection::from_manifest(m).map(|v| v.file)
+                            }) == Some(context.file),
                     )?;
                     true
                 } else {

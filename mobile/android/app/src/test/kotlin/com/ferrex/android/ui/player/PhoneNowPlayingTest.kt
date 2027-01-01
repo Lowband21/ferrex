@@ -106,7 +106,7 @@ class PhoneNowPlayingTest {
             val room = id()
             val play = id()
             val here = DeviceGroup(room, id(), play, "Late show", true, PartyHealth.READY,
-                true, if (withTv) 2u else 1u, withTv, partyProtocol())
+                true, if (withTv) 2u else 1u, withTv, partyProtocol(), null)
             val remote = here.copy(member = id(), host = false)
             val members = buildList {
                 add(PartyMember(here.member, "Host", "Android", PartyHealth.READY, true, true, true))

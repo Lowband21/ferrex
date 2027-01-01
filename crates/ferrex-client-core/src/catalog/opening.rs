@@ -744,10 +744,17 @@ impl CatalogSession {
         file: &str,
     ) -> Result<CatalogCall, Refusal> {
         let mut call = self.play(detail, Some(rendition))?;
-        let Subject::Open(request, ItemKind::Recording) = call.subject else {
+        let Subject::Open(request, kind) = call.subject else {
             return Err(Refusal::Invalid);
         };
-        if call.family != Some(LibraryFamily::Music) {
+        if !matches!(
+            (call.family, kind),
+            (Some(LibraryFamily::Music), ItemKind::Recording)
+                | (
+                    Some(LibraryFamily::MixedVideo),
+                    ItemKind::Movie | ItemKind::Episode
+                )
+        ) {
             return Err(Refusal::Unsupported);
         }
         call.subject = Subject::Group(
@@ -757,7 +764,7 @@ impl CatalogSession {
                 file: id(file)?,
                 request,
             },
-            ItemKind::Recording,
+            kind,
         );
         Ok(call)
     }
@@ -775,7 +782,9 @@ impl OpenedCatalogItem {
         &self,
         current: &FeatureGrant,
     ) -> Result<CatalogVideoSelection, Refusal> {
-        if !self.playlist_group {
+        if !self.playlist_group
+            || self.plan.manifest.kind != ItemKind::Recording
+        {
             return self.video_selection(current);
         }
         self.authority.check(current)?;

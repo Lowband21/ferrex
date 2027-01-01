@@ -1576,3 +1576,40 @@ fn playlists_revise_only_a_matching_owned_smart_source() {
     body["lists"][0]["rule"]["filter"]["query"] = json!("Other");
     assert!(decode(&body).is_err());
 }
+
+#[test]
+fn mixed_order_video_requires_the_admitted_cut_and_private_lease() {
+    let kind = "film.movie";
+    let detail=CatalogDetail::from(serde_json::from_value::<Detail>(json!({
+        "summary":title(kind),"orderings":[],"credits":[],"more_credits":false,"artwork":[],
+        "renditions":[{"edition":uid(5),"rendition":uid(6),"content":"audio_video","available":true}]
+    })).unwrap());
+    let catalog = session("mixed_video");
+    let mut value = manifest(kind, "audio_video", "video");
+    let plan = opened(
+        &review("mixed_video", kind, Presentation::Video),
+        value.clone(),
+    );
+    let selected = plan.video_selection(&grant()).unwrap();
+    let join = |file: &str| {
+        catalog
+            .play_in_group(&detail, &uid(11), &uid(12), &uid(6), file)
+            .unwrap()
+    };
+    let call = join(&selected.file);
+    let joined = opened(&call, value.clone());
+    assert!(joined.playlist_group());
+    assert_eq!(joined.party_selection(&grant()).unwrap(), selected);
+    assert!(
+        join(&uid(44))
+            .decode(&grant(), 1, 200, None, &answer(value.clone()))
+            .is_err()
+    );
+    value["lease"]["linked_listening"] = json!(true);
+    assert!(call.decode(&grant(), 1, 200, None, &answer(value)).is_err());
+    assert!(
+        session("movies")
+            .play_in_group(&detail, &uid(11), &uid(12), &uid(6), &selected.file)
+            .is_err()
+    );
+}

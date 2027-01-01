@@ -16,6 +16,7 @@ mod collection_window;
 mod detail;
 mod discovery;
 mod grid;
+mod group_order;
 #[cfg(feature = "scan-runtime")]
 mod inventory;
 mod overview;
@@ -51,7 +52,9 @@ pub mod progress_links;
 mod spoilers;
 pub use music_index::{MusicImport, MusicIndexQuery, MusicRow};
 mod playlists;
-pub use playlists::group::{PlaylistChange, PlaylistProgramme, PlaylistSeat};
+pub use playlists::group::{
+    OrderDelivery, PlaylistChange, PlaylistProgramme, PlaylistSeat,
+};
 mod queues;
 mod resources;
 mod soundtracks;
@@ -192,14 +195,18 @@ impl PostgresCatalogRepository {
         {
             return Err(missing());
         }
-        self.require_family(LibraryFamily::Music)?;
-        self.open_for(
-            corpus,
-            &request.request,
-            Some((request, seat.login)),
-            None,
-        )
-        .await
+        if let Some(order) = seat.order {
+            if order.target != request.request.target
+                || order.file != request.file
+                || Some(order.rendition) != request.request.rendition
+            {
+                return Err(missing());
+            }
+        } else {
+            self.require_family(LibraryFamily::Music)?;
+        }
+        self.open_for(corpus, &request.request, Some((request, seat)), None)
+            .await
     }
 
     /// A local queue has its own delivery and saved place. Its authorization
@@ -218,7 +225,7 @@ impl PostgresCatalogRepository {
         &self,
         corpus: &AuthorizedCorpus,
         request: &OpenRequest,
-        group: Option<(&PlaylistOpen, uuid::Uuid)>,
+        group: Option<(&PlaylistOpen, PlaylistSeat)>,
         personal: Option<PersonalPlaylist>,
     ) -> Result<OpenPlan> {
         let target = request.target;
@@ -289,12 +296,12 @@ impl PostgresCatalogRepository {
             )
             .await?;
         }
-        if let Some((group, login)) = group {
+        if let Some((group, seat)) = group {
             Self::bind_playlist(
                 &mut tx,
                 corpus,
                 group,
-                login,
+                seat,
                 &manifest,
                 lease.as_mut().ok_or_else(missing)?,
             )

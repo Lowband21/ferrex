@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(l.continued_session,l.id) AS \"session!\"\n                FROM ferrex.catalog_position_receipts credit_receipt\n                JOIN ferrex.catalog_leases l\n                  ON l.account_id=credit_receipt.account_id AND l.library_id=credit_receipt.library_id\n                 AND l.id::text=credit_receipt.request#>>'{evidence,lease}'\n                JOIN ferrex.catalog_editions e ON e.library_id=l.library_id\n                  AND e.item_id=l.item_id AND e.id=l.edition_id AND e.revision=l.manifest_revision\n                WHERE credit_receipt.account_id=$1 AND credit_receipt.operation_id=$2\n                  AND l.library_id=$3 AND l.item_id=$4 AND l.rendition_id=$5\n                  AND l.policy_revision=$6 AND l.corpus_revision=$7 AND l.expires_at>clock_timestamp()\n                  AND l.playlist_occurrence IS NULL AND l.playlist_listens\n                FOR SHARE OF l,e",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "053750a5ce02a9fd832330d93657a9140c6dfd9e1e593acde87abf7921ca1742"
+}

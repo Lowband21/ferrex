@@ -16,6 +16,10 @@ pub struct DeviceRouting {
     #[serde(default = "original_routing")]
     #[cfg_attr(feature = "uniffi", uniffi(default = 3))]
     pub version: u16,
+    /// Explicitly advertised by an owner able to promote this exact play.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub order_add: Option<DeviceSession>,
 }
 
 fn original_routing() -> u16 {
@@ -39,6 +43,46 @@ pub struct DeviceGroup {
     #[serde(default = "original_routing")]
     #[cfg_attr(feature = "uniffi", uniffi(default = 3))]
     pub required_version: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub transport: Option<GroupTransport>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct GroupTransport {
+    pub revision: u64,
+    pub timeline: PlaybackTimeline,
+    pub duration_us: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum GroupAction {
+    Play,
+    Pause,
+    Seek { us: u64 },
+}
+
+pub fn group_control(
+    device: &Device,
+    action: GroupAction,
+) -> Option<PartyRequest> {
+    let group = device.group()?;
+    let transport = group.transport?;
+    if device.presence != Presence::Online
+        || matches!(action, GroupAction::Seek{us} if transport.duration_us.is_some_and(|d|us>d))
+    {
+        return None;
+    }
+    Some(PartyRequest::GroupControl {
+        screen: device.key,
+        room: group.room,
+        member: group.member,
+        occurrence: group.occurrence?,
+        revision: transport.revision,
+        action,
+    })
 }
 
 /// The exact rendering shown when a destination or a replacement was chosen.
@@ -187,14 +231,37 @@ pub fn device_controls(
             replacing: None,
         });
     }
+    let promote = group.is_none()
+        && session.is_some_and(|s| {
+            from.routing.as_ref().is_some_and(|r| {
+                r.version >= LISTED_VERSION && r.order_add == Some(s.into())
+            })
+        });
+    let checkpoint = other.is_some_and(|s| {
+        device.routing.as_ref().is_some_and(|r| {
+            r.version >= LISTED_VERSION && r.order_add == Some(s.into())
+        })
+    });
+    let replace_order =
+        promote || group.is_some_and(|g| g.required_version >= ORDER_VERSION);
     if result.active
         || from.key == device.key
         || device.presence != Presence::Online
         || from.presence != Presence::Online
         || device.group().is_some()
-        || (device.key == you && private_playback)
+        || (device.key == you
+            && private_playback
+            && !(checkpoint && replace_order))
         || other.is_some_and(|s| {
-            s.role != Role::Leader || !s.rendering.steady() || s.control_only
+            s.role != Role::Leader
+                || !s.rendering.steady()
+                || (s.control_only
+                    && (!replace_order
+                        || (!checkpoint
+                            && device
+                                .routing
+                                .as_ref()
+                                .is_none_or(|r| r.version != ORDER_VERSION))))
         })
     {
         return result;
@@ -210,6 +277,26 @@ pub fn device_controls(
             return result;
         }
         g.source()
+    } else if let Some(s) = session.filter(|_| promote) {
+        if s.role != Role::Leader
+            || !s.rendering.steady()
+            || (from.key != you
+                && !from.state.accepts_remote_start
+                && !s.control_only)
+            || device
+                .routing
+                .as_ref()
+                .is_none_or(|r| r.version < ORDER_VERSION)
+        {
+            return result;
+        }
+        if !s.control_only
+            && device.state.accepts_remote_start
+            && device.caps.supports(s.item.kind)
+        {
+            result.transfer = Some(s.id);
+        }
+        DeviceSource::Playback { expected: s.into() }
     } else if let Some(s) = session {
         if s.role != Role::Leader
             || s.control_only
@@ -237,11 +324,16 @@ pub fn device_controls(
     } else {
         return result;
     };
+    // A private Music renderer rejects unattended starts. Its exact
+    // checkpoint and a foreground decision can authorize Add alone.
+    let consented_add =
+        checkpoint && replace_order && other.is_some_and(|s| s.control_only);
+    let remote_start = device.state.accepts_remote_start || device.key == you;
     if !device.caps.video
         || !from.caps.video
         || !device.supports_groups()
         || !from.supports_groups()
-        || (!device.state.accepts_remote_start && device.key != you)
+        || (!remote_start && !consented_add)
     {
         return result;
     }
@@ -253,7 +345,7 @@ pub fn device_controls(
         replacing: other.map(Into::into),
     };
     result.add = Some(route);
-    if result.transfer.is_none() {
+    if result.transfer.is_none() && !promote && remote_start {
         result.move_group = Some(DeviceRoute {
             action: DeviceOperation::Move,
             ..route

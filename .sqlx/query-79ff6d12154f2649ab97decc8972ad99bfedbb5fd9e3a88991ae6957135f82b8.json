@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.revision,q.libraries,q.total,q.cursor_state,p.body\n             FROM ferrex.working_orders q JOIN ferrex.working_order_pages p USING(account_id,id)\n             WHERE q.account_id=$1 AND q.id=$2 AND q.revision=$3 ORDER BY p.page",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "libraries",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 2,
+        "name": "total",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "cursor_state",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "body",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "79ff6d12154f2649ab97decc8972ad99bfedbb5fd9e3a88991ae6957135f82b8"
+}

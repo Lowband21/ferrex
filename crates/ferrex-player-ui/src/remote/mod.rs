@@ -849,7 +849,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             state.remote.last_ping = None;
             let hello = Hello {
                 protocol: PROTOCOL,
-                party_version: Some(ferrex_remote_core::party::party_protocol()),
+                party_version: Some(ferrex_remote_core::party::LISTED_VERSION),
                 run: state.remote.run,
                 roles: Limited::new(vec![
                     LinkRole::Output,

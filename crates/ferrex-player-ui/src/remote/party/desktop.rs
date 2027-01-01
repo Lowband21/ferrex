@@ -64,7 +64,81 @@ fn asking<'a>(
     kit: &Kit,
     confirm: &Confirm,
 ) -> Dialog<'a, DomainMessage> {
+    if let Confirm::Groups { choices, .. } = confirm {
+        let mut panel = dialog(kit, "Choose a group", msg(Input::Back))
+            .scrolls("party-body")
+            .action(step(kit, "Cancel", Input::Back, "remote-close"));
+        for group in choices {
+            panel = panel.push(step(
+                kit,
+                listed::label(group),
+                Input::ChooseGroup(group.ticket),
+                format!("party-group-{}", group.ticket),
+            ));
+        }
+        return panel;
+    }
+    if let Confirm::Insert { id, .. } = confirm {
+        let mut dialog=dialog(kit,"Play this item?",msg(Input::Back))
+            .say("An addition plays once after the current item. It won’t change the original collection.")
+            .scrolls("party-body")
+            .action(step(kit,"Cancel",Input::Back,"remote-close"));
+        if current(state).is_some_and(orders::can_leave) {
+            dialog = dialog.action(step(
+                kit,
+                "Play on my own",
+                Input::OwnOrder(*id),
+                "party-own",
+            ));
+        }
+        if current(state).is_some_and(PartySnapshot::can_control) {
+            dialog = dialog.action(
+                step(
+                    kit,
+                    "Add once for everyone",
+                    Input::ConfirmTrack(*id),
+                    "party-confirm",
+                )
+                .lead(),
+            );
+        }
+        return dialog;
+    }
     let (title, words, answer) = match confirm {
+        Confirm::Groups { .. } | Confirm::Insert { .. } => unreachable!(),
+        Confirm::Receiver { offer, id, .. } => (
+            if matches!(offer, orders::Offer::Promote(..)) {
+                "Add a device?"
+            } else if matches!(offer, orders::Offer::List(..)) {
+                "Play together?"
+            } else {
+                "Join the group?"
+            }
+            .to_owned(),
+            offer.question(),
+            step(
+                kit,
+                offer.action(),
+                Input::ConfirmTrack(*id),
+                "party-confirm",
+            )
+            .lead(),
+        ),
+        Confirm::Playlist {
+            question,
+            id,
+            request: PartyRequest::OrderStep { .. },
+        } => (
+            question.clone(),
+            "This changes the item on every participating screen.",
+            step(
+                kit,
+                "Play for everyone",
+                Input::ConfirmTrack(*id),
+                "party-confirm",
+            )
+            .lead(),
+        ),
         Confirm::Playlist { question, id, .. } => (
             question.clone(),
             "Everyone will move to this track.",
@@ -86,6 +160,11 @@ fn asking<'a>(
             format!("Make {} the host?", member_name(state, *member)),
             "They control invites and can end the party.",
             step(kit, "Make host", Input::Confirm, "party-confirm").lead(),
+        ),
+        Confirm::Replace(PartyRequest::JoinOrder { .. }) => (
+            "Join with limited access?".to_owned(),
+            "Some items are unavailable to you. If the group plays one, you’ll wait until the next available item.",
+            step(kit, "Join anyway", Input::Confirm, "party-confirm").lead(),
         ),
         Confirm::Replace(_) => (
             "Join the party?".to_owned(),
@@ -234,7 +313,7 @@ fn in_room<'a>(
     {
         return results(state, kit, page);
     }
-    if room.live().is_some() {
+    if room.live().is_some() || room.listed() {
         return people(state, kit, room, page);
     }
     let Some(programme) = &room.programme else {
@@ -276,12 +355,19 @@ fn sections<'a>(
                 .selected(people)
                 .id("party-people")
                 .on_press(msg(Input::People)),
-            cell(kit, "Queue")
-                .icon(Icon::ListVideo)
-                .note(next, Ink::Dim)
-                .selected(!people)
-                .id("party-queue")
-                .on_press(msg(Input::Queue)),
+            cell(
+                kit,
+                if room.order().is_some() {
+                    "Play next"
+                } else {
+                    "Queue"
+                },
+            )
+            .icon(Icon::ListVideo)
+            .note(next, Ink::Dim)
+            .selected(!people)
+            .id("party-queue")
+            .on_press(msg(Input::Queue)),
         ],
     )
     .into()
@@ -309,8 +395,36 @@ fn playing<'a>(
         .push(channel)
         .push(prose(kit, state_of(state, room), Type::Small, Ink::Soft))
         .spacing(kit.px(2.0));
+    let words = words.push(room.order().map(|o| {
+        prose(
+            kit,
+            if o.record_history {
+                "Each account keeps its own history."
+            } else {
+                "Independent · No library history."
+            },
+            Type::Small,
+            Ink::Dim,
+        )
+    }));
     let mut steps = Vec::new();
+    if room.order().is_some()
+        && room.media.is_some()
+        && !view(state).reconnecting
+    {
+        steps.push(step(
+            kit,
+            "Play on my devices",
+            Input::OrderDevices(room.room, room.revision),
+            "party-devices",
+        ));
+    }
     if room.media.is_some() && !view(state).reconnecting {
+        for (action, words, id) in view::ORDER_STEPS {
+            if let Some(command) = room.order_step(action) {
+                steps.push(step(kit, words, Input::OrderStep(command), id));
+            }
+        }
         if room.can_control() {
             let running = room.timeline.rate_ppm > 0;
             let (sign, words) = if room.waiting {
@@ -324,10 +438,12 @@ fn playing<'a>(
             steps.push(toggle.icon(sign).lead());
         }
         if room.programme.is_some() {
-            if view(state).browsing {
+            if view(state).browsing
+                && !room.programme.as_ref().is_some_and(|p| p.blocked)
+            {
                 let watch = step(
                     kit,
-                    if room.live().is_some_and(|l| l.playlist.is_some()) {
+                    if room.listening().is_some() {
                         "Listen here"
                     } else {
                         "Watch here"
@@ -427,6 +543,16 @@ fn people<'a>(
     let party = &state.remote.party;
     let connected = !view(state).reconnecting;
     let mut page = page.push(playing(state, kit, room));
+    if room.listed() {
+        page = page.push(line(
+            kit,
+            remark(
+                kit,
+                Icon::Info,
+                "Listed for eligible readers of the saved collection.",
+            ),
+        ));
+    }
     let code = room.code.as_ref();
     if let Some(code) = code.and_then(|code| normalized_code(code.as_str()))
         && connected
@@ -573,9 +699,14 @@ fn queue<'a>(
     let find = step(kit, "Find a title", Input::Find, "party-find");
     let channels = Input::Catalog(PartyCatalog::Channels, 0);
     let channels = step(kit, "Channels", channels, "party-channels");
-    let add =
-        side_by_side(kit, [find.icon(Icon::Search), channels.icon(Icon::Tv)]);
-    let words = if programme.queue.is_empty() {
+    let add = if room.order().is_some() {
+        side_by_side(kit, room.can_control().then_some(find.icon(Icon::Search)))
+    } else {
+        side_by_side(kit, [find.icon(Icon::Search), channels.icon(Icon::Tv)])
+    };
+    let words = if room.order().is_some() {
+        "These additions play once, then the group returns to the queue. The original collection stays unchanged."
+    } else if programme.queue.is_empty() {
         "The queue is empty. Anyone can add a title. The host chooses when to start."
     } else if room.host() {
         "Select a title to play, move or remove it. The queue goes on when a title ends."
@@ -798,11 +929,25 @@ fn selection<'a>(
                 "party-remove",
             ));
     }
-    if queued.is_none() {
-        let add = step(kit, "Add to queue", Input::Choose(false), "party-add");
+    if let Some(action) = orders::solo_action(room, &result.choice) {
+        page = page.action(step(kit, "Play on my own", action, "party-own"));
+    }
+    if queued.is_none()
+        && (room.order().is_none() || (room.can_control() && !channel))
+    {
+        let add = step(
+            kit,
+            if room.order().is_some() {
+                "Add once for everyone"
+            } else {
+                "Add to queue"
+            },
+            Input::Choose(false),
+            "party-add",
+        );
         page = page.action(if room.host() { add } else { add.lead() });
     }
-    if room.host() {
+    if room.host() && room.order().is_none() {
         let play = Input::Choose(true);
         let play = step(kit, "Play for everyone", play, "party-play-now");
         page = page.action(play.lead());

@@ -2,7 +2,9 @@
 //! independently. Only the pure hub knows whether a result is still current.
 mod catalog;
 mod channels;
+mod listed;
 mod live;
+mod orders;
 mod playlist;
 
 use crate::infra::app_state::AppState;
@@ -308,6 +310,10 @@ async fn look(
     let mut existing = None;
     let mut listening = None;
     match check.lookup.as_ref() {
+        PartyLookup::Order(action) => {
+            orders::authorize(state, user, action, &mut grant, check.id)
+                .await?;
+        }
         PartyLookup::Channel { adopting, .. } => {
             let found = match live::authorize(state, key, user, check).await {
                 Ok(channel) => channel,

@@ -69,6 +69,7 @@ impl HubCore {
             || room.screens.len() < 2
             || room.channel.is_some()
             || room.live.is_some()
+            || room.order.is_some()
             || room.blocked
             || self.parties.advances.contains_key(id)
             || occurrence.is_nil()

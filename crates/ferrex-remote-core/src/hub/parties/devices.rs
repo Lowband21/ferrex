@@ -3,7 +3,8 @@
 use super::*;
 use crate::devices::{
     DEVICES_VERSION, DeviceGroup, DeviceOperation, DevicePrompt, DeviceRoute,
-    DeviceRouting, DeviceSource, device_controls,
+    DeviceRouting, DeviceSession, DeviceSource, GroupAction, GroupTransport,
+    device_controls, group_control,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -16,6 +17,7 @@ pub(super) struct PendingRoute {
     admission: Option<Uuid>,
     /// The exact new seat. A reconnect or a later Join cannot complete it.
     loading: Option<Uuid>,
+    promote: bool,
     deadline: u64,
 }
 
@@ -54,7 +56,9 @@ impl Room {
     // Both the roster and the command guard must expose exactly the same
     // rooms. A published channel is never an invitation to route a device.
     fn device_version(&self, account: Uuid) -> Option<u16> {
-        if self.live.is_none() {
+        if self.order.is_some() {
+            Some(self.version)
+        } else if self.live.is_none() {
             Some(DEVICES_VERSION)
         } else if self.playlist() {
             Some(LISTENING_VERSION)
@@ -91,19 +95,55 @@ impl HubCore {
                     .and_then(|room| {
                         let required_version =
                             room.device_version(key.account_id)?;
-                        if version < required_version {
+                        if version < required_version || room.excluded(key) {
                             return None;
                         }
                         let seat =
                             room.screens.iter().find(|s| s.key == key)?;
+                        // Keep a dropped screen reserved during its grace
+                        // period without advertising a new item before
+                        // the replacement link has been admitted.
+                        let admitted = room.order.is_none()
+                            || (seat.link.is_some()
+                                && seat.link == device.link);
                         let host = key == room.host;
+                        let transport = (version >= LISTED_VERSION
+                            && (host || room.shared)
+                            && seat.link.is_some()
+                            && seat.link == device.link
+                            && matches!(
+                                seat.health,
+                                PartyHealth::Ready | PartyHealth::BestEffort
+                            )
+                            && room.occurrence.is_some()
+                            && room.media.is_some()
+                            && !room.blocked
+                            && !self.parties.advances.contains_key(&room.id)
+                            && !self
+                                .parties
+                                .channels
+                                .changes
+                                .contains_key(&room.id))
+                        .then(|| GroupTransport {
+                            revision: room.revision,
+                            timeline: room.timeline,
+                            duration_us: room
+                                .media
+                                .as_ref()
+                                .and_then(|m| m.duration_us),
+                        });
                         Some(DeviceGroup {
+                            transport,
                             required_version,
                             room: room.id,
                             member: seat.id,
-                            occurrence: room.occurrence,
-                            title: room.media.as_ref().map(|m| m.title.clone()),
-                            playing: room.timeline.rate_ppm > 0,
+                            occurrence: room.occurrence.filter(|_| admitted),
+                            title: room
+                                .media
+                                .as_ref()
+                                .filter(|_| admitted)
+                                .map(|m| m.title.clone()),
+                            playing: admitted && room.timeline.rate_ppm > 0,
                             health: seat.health,
                             host,
                             screens: room.screens.len() as u32,
@@ -112,6 +152,10 @@ impl HubCore {
                                     || room.screens.iter().any(|s| {
                                         s.key != key
                                             && s.can_host
+                                            && room.order_successor(s)
+                                            && (room.order.is_none()
+                                                || s.key.account_id
+                                                    == key.account_id)
                                             && s.link.is_some()
                                             && (!room.playlist()
                                                 || (matches!(
@@ -127,6 +171,17 @@ impl HubCore {
                 DeviceRouting {
                     version: device.party_version,
                     supported: device.party_version >= DEVICES_VERSION,
+                    order_add: device.order_add.filter(|expected| {
+                        version >= LISTED_VERSION
+                            && group.is_none()
+                            && device.link.is_some()
+                            && device
+                                .state
+                                .session
+                                .as_ref()
+                                .map(DeviceSession::from)
+                                == Some(*expected)
+                    }),
                     group,
                 }
             }),
@@ -180,7 +235,13 @@ impl HubCore {
                 .and_then(|id| self.parties.rooms.get(id))
                 .is_some_and(|r| {
                     r.device_version(account)
-                        .is_none_or(|min| c.party_version < min)
+                        .is_none_or(|min| c.controller_version < min)
+                        || (r.order.is_some()
+                            && (r.blocked
+                                || r.excluded(*k)
+                                || self.parties.advances.contains_key(&r.id)
+                                || from.party_version < r.version
+                                || to.party_version < r.version))
                         || (r.playlist()
                             && (from.party_version < LISTENING_VERSION
                                 || to.party_version < LISTENING_VERSION
@@ -193,7 +254,7 @@ impl HubCore {
         }) {
             return false;
         }
-        if c.party_version < DEVICES_VERSION {
+        if c.controller_version < DEVICES_VERSION {
             return false;
         }
         // A reconnect can briefly leave two reports for a handed-off session.
@@ -205,8 +266,9 @@ impl HubCore {
         {
             return false;
         }
-        let from = self.roster_device(route.from, from, c.party_version, now);
-        let to = self.roster_device(route.to, to, c.party_version, now);
+        let from =
+            self.roster_device(route.from, from, c.controller_version, now);
+        let to = self.roster_device(route.to, to, c.controller_version, now);
         device_controls(
             controller,
             Some(&from),
@@ -214,6 +276,63 @@ impl HubCore {
             route.source == DeviceSource::Here,
         )
         .allows(&route)
+    }
+
+    pub(super) fn group_control(
+        &mut self,
+        link: LinkId,
+        intent: IntentKey,
+        command: PartyRequest,
+        now: Now,
+    ) {
+        let PartyRequest::GroupControl {
+            screen,
+            room,
+            action,
+            ..
+        } = command
+        else {
+            return;
+        };
+        let caller = intent.controller;
+        let version = self.devices[&caller].controller_version;
+        // Re-project permissions and match the entire tuple, including the
+        // selected member, occurrence and transport revision. In particular
+        // the private opaque item of a Music renderer is never a seek token.
+        let current = self
+            .devices
+            .get(&screen)
+            .filter(|_| {
+                screen.account_id == caller.account_id
+                    && version >= LISTED_VERSION
+            })
+            .map(|d| self.roster_device(screen, d, version, now));
+        if !self.parties.retired.contains(&intent)
+            && current.as_ref().and_then(|d| group_control(d, action))
+                == Some(command)
+            && let Some(active) = self.parties.rooms.get_mut(&room)
+            && let Some(media) = &active.media
+        {
+            let control = match action {
+                GroupAction::Play => Action::Play,
+                GroupAction::Pause => Action::Pause,
+                GroupAction::Seek { us } => Action::Seek {
+                    item: media.item,
+                    us,
+                },
+            };
+            if active.control(screen, control, now).is_ok() {
+                self.parties.retire(caller, intent.id);
+                self.broadcast_party(room, now);
+                self.party_send(
+                    link,
+                    PartyEvent::Routed { request: intent.id },
+                    now,
+                );
+                return;
+            }
+        }
+        self.refuse_party(link, intent.id, PartyProblem::Changed, now);
     }
 
     pub(super) fn route_devices(
@@ -270,7 +389,9 @@ impl HubCore {
             );
             return;
         }
+        let promote = matches!(route.source,DeviceSource::Playback{expected} if self.devices[&route.from].order_add==Some(expected));
         let pending = PendingRoute {
+            promote,
             intent,
             caller: link,
             route,
@@ -278,7 +399,21 @@ impl HubCore {
             to: self.devices[&route.to].link.unwrap(),
             admission: None,
             loading: None,
-            deadline: now.us.saturating_add(ACCESS_TIMEOUT),
+            // A private catalog receiver needs local confirmation first.
+            deadline: now.us.saturating_add(
+                if promote
+                    || route.replacing.is_some()
+                        && self.devices[&route.to]
+                            .state
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.control_only)
+                {
+                    30 * SECOND
+                } else {
+                    ACCESS_TIMEOUT
+                },
+            ),
         };
         self.parties.routes.insert(ticket, pending);
         self.party_send(pending.next().1, pending.prompt(ticket), now);
@@ -300,6 +435,35 @@ impl HubCore {
         }
     }
 
+    pub(super) fn promote_order(
+        &mut self,
+        link: LinkId,
+        intent: IntentKey,
+        ticket: Uuid,
+        now: Now,
+    ) -> bool {
+        let Some(p) = self.parties.routes.get(&ticket).copied() else {
+            return false;
+        };
+        if !p.promote
+            || !matches!(p.route.source,DeviceSource::Playback{expected} if self.devices[&p.route.from].order_add==Some(expected))
+            || !p.hosting()
+            || p.next() != (intent.controller, link)
+            || p.admission.is_some()
+            || now.us >= p.deadline
+            || self.parties.pending.contains_key(&link)
+            || self.parties.membership.contains_key(&intent.controller)
+            || self.parties.retired.contains(&intent)
+            || !self.route_allowed(p.intent.controller, p.route, now)
+        {
+            return false;
+        }
+        let pending = self.parties.routes.get_mut(&ticket).unwrap();
+        pending.admission = Some(intent.id);
+        pending.deadline = now.us.saturating_add(ACCESS_TIMEOUT);
+        true
+    }
+
     pub(super) fn accept_device(
         &mut self,
         link: LinkId,
@@ -311,6 +475,7 @@ impl HubCore {
         let Some(p) = self.parties.routes.get(&ticket).copied().filter(|p| {
             p.next() == (intent.controller, link)
                 && p.admission.is_none()
+                && !(p.hosting() && p.promote)
                 && p.hosting() == host.is_some()
         }) else {
             self.refuse_party(link, intent.id, PartyProblem::Changed, now);
@@ -454,6 +619,11 @@ impl HubCore {
         {
             return Err(PartyProblem::Disconnected);
         }
+        if p.promote
+            && matches!(route.source,DeviceSource::Playback{expected} if self.devices[&route.from].order_add!=Some(expected))
+        {
+            return Err(changed);
+        }
         let (next, link) = p.next();
         if p.admission.is_none()
             || self
@@ -486,7 +656,12 @@ impl HubCore {
                 occurrence: r.occurrence,
             };
             pending.admission = None;
-            pending.deadline = now.us.saturating_add(ACCESS_TIMEOUT);
+            pending.deadline =
+                now.us.saturating_add(if route.replacing.is_some() {
+                    30 * SECOND
+                } else {
+                    ACCESS_TIMEOUT
+                });
             let prompt = pending.prompt(ticket);
             self.party_send(p.to, prompt, now);
             return Ok(());
@@ -505,6 +680,10 @@ impl HubCore {
             pending.deadline = now.us.saturating_add(45 * SECOND);
         }
         if room != id
+            || (r.order.is_some()
+                && (r.blocked
+                    || r.excluded(route.to)
+                    || self.parties.advances.contains_key(&id)))
             || (r.playlist() && self.parties.channels.changes.contains_key(&id))
             || occurrence != r.occurrence
             || !r.screens.iter().any(|s| {

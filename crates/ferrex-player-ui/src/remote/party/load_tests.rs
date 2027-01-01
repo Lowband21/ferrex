@@ -105,6 +105,7 @@ async fn selection(host: bool) -> (Box<State>, Message, MediaID, Uuid) {
         revision: 3,
         sequence: 6,
         programme: Some(PartyProgramme {
+            order: None,
             live: None,
             occurrence: Some(room),
             channel: None,
@@ -336,6 +337,7 @@ pub(crate) fn enter_party(
         revision: 3,
         sequence: 6,
         programme: Some(PartyProgramme {
+            order: None,
             live: None,
             occurrence: media.as_ref().map(|_| room),
             channel: None,
@@ -394,6 +396,7 @@ async fn playlist_selection_and_next_require_a_current_confirmation() {
         revision: 3,
         sequence: 6,
         programme: Some(PartyProgramme {
+            order: None,
             occurrence: Some(occurrence),
             channel: Some(Text::new("Mix").unwrap()),
             queue_revision: 1,
@@ -643,5 +646,488 @@ async fn playlist_slow_device_action_cancels_only_the_selected_request() {
                 ..
             }
         ));
+    }
+}
+
+/// A cancelled selection, stale transport or account transition may never
+/// turn into an insertion after a different occurrence has opened.
+#[tokio::test]
+async fn mixed_order_confirmations_are_scoped_to_one_play() {
+    use ferrex_core::api::types::catalog::{ItemId, ItemRef, LibraryId};
+    let (mut state, _server) =
+        Box::pin(fixture_transport(|_| {}, vec![])).await;
+    let boot = Uuid::new_v4();
+    let room = Uuid::new_v4();
+    let mut scene = PartySnapshot {
+        room,
+        code: Some(Text::new("ABC234").unwrap()),
+        shared: false,
+        waiting: false,
+        revision: 1,
+        sequence: 1,
+        timeline: PlaybackTimeline {
+            clock_id: boot,
+            anchor_us: 0,
+            rate_ppm: 0,
+            position_us: 0,
+        },
+        programme: Some(PartyProgramme {
+            live: None,
+            channel: None,
+            occurrence: Some(room),
+            queue: Vec::new(),
+            queue_revision: 1,
+            blocked: false,
+            order: Some(OrderLink {
+                listed: false,
+                previous: false,
+                next: true,
+                music: None,
+                record_history: true,
+                waiting_for_access: false,
+                can_continue: false,
+            }),
+        }),
+        media: Some(PartyMedia {
+            title: Text::new("Film").unwrap(),
+            item: Uuid::new_v4(),
+            file: Uuid::new_v4(),
+            duration_us: None,
+            episode: false,
+        }),
+        members: vec![PartyMember {
+            host: true,
+            yours: true,
+            can_host: true,
+            id: Uuid::new_v4(),
+            health: PartyHealth::Ready,
+            name: Text::new("Viewer").unwrap(),
+            platform: Text::new("Desktop").unwrap(),
+        }],
+    };
+    state.remote.linked = true;
+    state.remote.party.client.step(
+        PartyInput::Welcome {
+            boot,
+            version: Some(ORDER_VERSION),
+        },
+        0,
+    );
+    let frames = crate::remote::test_protocol_frames(&state);
+    let mut messages = frames.lock().await;
+    while messages.try_recv().is_ok() {}
+    let mut share = |state: &mut State| {
+        drop(share_order(
+            state,
+            Uuid::new_v4(),
+            3,
+            Uuid::new_v4(),
+            0,
+            false,
+            None,
+            |_| panic!("late callback"),
+        ));
+        loop {
+            if let ClientFrame::Intent {
+                id,
+                intent:
+                    Intent::Party {
+                        request: PartyRequest::ShareOrder { .. },
+                    },
+            } = messages.try_recv().unwrap()
+            {
+                break id;
+            }
+        }
+    };
+    let request = share(&mut state);
+    state.domains.player.state.playback_attempt += 1;
+    drop(receive(
+        &mut state,
+        PartyEvent::Joined {
+            request,
+            snapshot: scene.clone(),
+        },
+    ));
+    assert!(!in_order(&state));
+    assert!(!opening(&state));
+    // Gapless transitions can replace the catalog session in the same
+    // attempt and generation, even when the recording repeats.
+    let request = share(&mut state);
+    assert!(sharing_order(&state));
+    let pending = state.remote.party.starting_order.as_mut().unwrap();
+    pending.session = Some(Uuid::new_v4());
+    drop(receive(
+        &mut state,
+        PartyEvent::Joined {
+            request,
+            snapshot: scene.clone(),
+        },
+    ));
+    assert!(!in_order(&state));
+    assert!(!sharing_order(&state));
+    let request = share(&mut state);
+    let joined = state.remote.party.client.step(
+        PartyInput::Received {
+            event: PartyEvent::Joined {
+                request,
+                snapshot: scene.clone(),
+            },
+        },
+        2,
+    );
+    assert!(matches!(joined.effect, Some(PartyEffect::Load { .. })));
+    assert_eq!(channel_occurrence(&state), Some(room));
+    assert_eq!(order_scope(&state), Some((room, 1)));
+    assert!(!order_host_ready(&state));
+    while messages.try_recv().is_ok() {}
+    let choose = |state: &mut State| {
+        let target = PlayTarget {
+            reference: ItemRef {
+                library: LibraryId(Uuid::new_v4()),
+                item: ItemId(Uuid::new_v4()),
+            },
+            kind: QueueMedia::Catalog,
+            version: None,
+        };
+        drop(
+            group_insert(state, target, |_, _| {
+                panic!("unexpected personal start")
+            })
+            .unwrap(),
+        );
+        let Some(Confirm::Insert { id, .. }) = &state.remote.party.confirm
+        else {
+            panic!()
+        };
+        *id
+    };
+    let first = choose(&mut state);
+    drop(update(&mut state, Input::Back));
+    drop(update(&mut state, Input::ConfirmTrack(first)));
+    assert!(messages.try_recv().is_err());
+    let pending = choose(&mut state);
+    scene.revision += 1;
+    scene.sequence += 1;
+    scene.programme.as_mut().unwrap().occurrence = Some(Uuid::new_v4());
+    state.remote.party.client.step(
+        PartyInput::Received {
+            event: PartyEvent::Changed {
+                snapshot: scene.clone(),
+            },
+        },
+        3,
+    );
+    drop(update(&mut state, Input::ConfirmTrack(pending)));
+    assert!(messages.try_recv().is_err());
+    let fresh = choose(&mut state);
+    drop(update(&mut state, Input::ConfirmTrack(fresh)));
+    let ClientFrame::Intent {
+        intent:
+            Intent::Party {
+                request: PartyRequest::OrderInsert { occurrence, .. },
+            },
+        ..
+    } = messages.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(Some(occurrence), scene.occurrence());
+    drop(update(&mut state, Input::ConfirmTrack(fresh)));
+    assert!(messages.try_recv().is_err());
+
+    // A guest may start another private play while the invitation is
+    // in flight. Even an admitted seat cannot retire that new player.
+    drop(withdraw(&mut state));
+    order_receiver(&mut state, Some(|_| panic!("stale guest retirement")));
+    let code = scene.code.take().unwrap();
+    let mut host = scene.members[0].clone();
+    host.yours = false;
+    host.id = Uuid::new_v4();
+    scene.members[0].host = false;
+    scene.members.push(host);
+    drop(super::request(&mut state, PartyRequest::Join { code }));
+    assert!(sharing_order(&state));
+    let request = loop {
+        if let ClientFrame::Intent {
+            id,
+            intent:
+                Intent::Party {
+                    request: PartyRequest::Join { .. },
+                },
+        } = messages.try_recv().unwrap()
+        {
+            break id;
+        }
+    };
+    state.domains.player.state.playback_attempt += 1;
+    drop(receive(
+        &mut state,
+        PartyEvent::Joined {
+            request,
+            snapshot: scene,
+        },
+    ));
+    assert!(!in_order(&state));
+    assert!(!sharing_order(&state));
+    assert!(!opening(&state));
+
+    // An active queue gets a local, single-use confirmation. A generic
+    // confirm, another prompt, or a repeat play cannot answer this offer.
+    while messages.try_recv().is_ok() {}
+    let input = PartyRequest::JoinOwn { room };
+    drop(join(&mut state, input));
+    let Some(Confirm::Receiver { id, .. }) = &state.remote.party.confirm else {
+        panic!("private replacement must be confirmed");
+    };
+    let id = *id;
+    drop(update(&mut state, Input::Confirm));
+    drop(update(&mut state, Input::ConfirmTrack(Uuid::new_v4())));
+    assert!(messages.try_recv().is_err());
+    state.domains.player.state.playback_attempt += 1;
+    drop(update(&mut state, Input::ConfirmTrack(id)));
+    assert!(messages.try_recv().is_err());
+    assert!(!sharing_order(&state));
+
+    // A remote offer can be cancelled locally without accepting a seat.
+    let ticket = Uuid::new_v4();
+    let prompt = DevicePrompt {
+        ticket,
+        local_request: None,
+        hosting: false,
+        expected: None,
+    };
+    state.remote.party.confirm =
+        orders::receiver(&state, orders::Offer::Output(prompt, Instant::now()));
+    drop(update(&mut state, Input::Confirm));
+    assert!(messages.try_recv().is_err());
+    drop(update(&mut state, Input::Back));
+    assert!(matches!(messages.try_recv().unwrap(), ClientFrame::Intent {
+        intent: Intent::Party { request: PartyRequest::DeclineDevice { ticket: declined } }, ..
+    } if declined == ticket));
+    assert!(!sharing_order(&state));
+}
+
+#[tokio::test]
+async fn mixed_order_collection_groups_require_a_current_offer_and_an_explicit_launch()
+ {
+    let (mut state, _server) =
+        Box::pin(fixture_transport(|_| {}, vec![])).await;
+    let boot = Uuid::new_v4();
+    let collection = Uuid::new_v4();
+    state.remote.linked = true;
+    drop(welcome(&mut state, boot, Some(ORDER_VERSION)));
+    assert!(!collection_groups(&state));
+    drop(list_collection(&mut state, collection, 7));
+    assert!(state.remote.party.confirm.is_none());
+    drop(welcome(&mut state, boot, Some(LISTED_VERSION)));
+    assert!(collection_groups(&state));
+    let frames = crate::remote::test_protocol_frames(&state);
+    let mut messages = frames.lock().await;
+    while messages.try_recv().is_ok() {}
+    drop(refresh_collection_group(&mut state, collection, 0));
+    let ClientFrame::Intent {
+        id,
+        intent:
+            Intent::Party {
+                request: PartyRequest::FindCollection { revision: 0, .. },
+            },
+    } = messages.try_recv().unwrap()
+    else {
+        panic!("expected a silent availability check")
+    };
+    assert!(!collection_group_available(&state, collection, 0));
+    drop(receive(
+        &mut state,
+        PartyEvent::CollectionOffer {
+            request: id,
+            groups: vec![CollectionGroup {
+                ordinal: 1,
+                screen: None,
+                ticket: Uuid::new_v4(),
+                host: Text::new("First").unwrap(),
+                listening: 1,
+                partial: true,
+            }],
+        },
+    ));
+    assert!(collection_group_available(&state, collection, 0));
+    assert!(!collection_group_available(&state, collection, 7));
+    assert!(!view(&state).joining && !is_open(&state));
+    drop(refresh_collection_group(&mut state, collection, 0));
+    assert!(messages.try_recv().is_err());
+    drop(list_collection(&mut state, collection, 7));
+    let Some(Confirm::Receiver {
+        id,
+        offer: orders::Offer::List(_, 7),
+        ..
+    }) = &state.remote.party.confirm
+    else {
+        panic!("must confirm listing");
+    };
+    let stale = *id;
+    drop(update(&mut state, Input::Back));
+    drop(update(&mut state, Input::ConfirmTrack(stale)));
+    assert!(!view(&state).joining && !sharing_order(&state));
+    drop(find_collection_group(&mut state, collection, 7));
+    let request = loop {
+        let ClientFrame::Intent {
+            id,
+            intent: Intent::Party { request },
+        } = messages.try_recv().unwrap()
+        else {
+            continue;
+        };
+        match request {
+            PartyRequest::FindCollection {
+                collection: id2,
+                revision: 7,
+            } if id2 == collection => break id,
+            PartyRequest::Discover => continue,
+            _ => panic!("no implicit launch"),
+        }
+    };
+    let ticket = Uuid::new_v4();
+    let result = |request| PartyEvent::CollectionOffer {
+        request,
+        groups: vec![
+            CollectionGroup {
+                ordinal: 1,
+                screen: None,
+                ticket: Uuid::new_v4(),
+                host: Text::new("First").unwrap(),
+                listening: 1,
+                partial: false,
+            },
+            CollectionGroup {
+                ordinal: 2,
+                screen: None,
+                ticket,
+                host: Text::new("First").unwrap(),
+                listening: 1,
+                partial: true,
+            },
+        ],
+    };
+    drop(receive(&mut state, result(Uuid::new_v4())));
+    assert!(state.remote.party.confirm.is_none());
+    drop(receive(&mut state, result(request)));
+    let Some(Confirm::Groups { choices, .. }) = &state.remote.party.confirm
+    else {
+        panic!()
+    };
+    assert_ne!(listed::label(&choices[0]), listed::label(&choices[1]));
+    drop(update(&mut state, Input::ChooseGroup(Uuid::new_v4())));
+    assert!(matches!(
+        state.remote.party.confirm,
+        Some(Confirm::Groups { .. })
+    ));
+    assert!(messages.try_recv().is_err());
+    drop(update(&mut state, Input::ChooseGroup(ticket)));
+    let Some(Confirm::Receiver {
+        id,
+        offer: orders::Offer::Join(_, true, _),
+        ..
+    }) = &state.remote.party.confirm
+    else {
+        panic!("must confirm partial access");
+    };
+    let fresh = *id;
+    drop(update(&mut state, Input::ConfirmTrack(stale)));
+    assert!(messages.try_recv().is_err());
+    drop(update(&mut state, Input::ConfirmTrack(fresh)));
+    assert!(matches!(messages.try_recv().unwrap(), ClientFrame::Intent {
+        intent: Intent::Party { request: PartyRequest::JoinCollection { ticket: selected } }, ..
+    } if selected == ticket));
+    assert!(sharing_order(&state));
+}
+
+#[tokio::test]
+async fn mixed_order_remote_add_waits_for_source_consent_and_binds_the_order() {
+    let (mut state, _server) =
+        Box::pin(fixture_transport(|_| {}, vec![])).await;
+    state.remote.linked = true;
+    state.remote.state.accepts_remote_start = false;
+    drop(welcome(&mut state, Uuid::new_v4(), Some(LISTED_VERSION)));
+    let mut session = crate::remote::tests::session();
+    session.control_only = true;
+    state.domains.player.state.current_media_id =
+        Some(MediaID::Movie(MovieID(session.item.id)));
+    state.remote.state.session = Some(session.clone());
+    let frames = crate::remote::test_protocol_frames(&state);
+    let mut messages = frames.lock().await;
+    while messages.try_recv().is_ok() {}
+    order_receiver(&mut state, Some(|_| Task::none()));
+    order_add(
+        &mut state,
+        Some(|s| {
+            share_order_on_devices(
+                s,
+                Uuid::new_v4(),
+                1,
+                Uuid::new_v4(),
+                0,
+                true,
+                None,
+                |_| Task::none(),
+            )
+        }),
+    );
+    let expected = Some((&session).into());
+    assert!(
+        matches!(messages.try_recv().unwrap(),ClientFrame::Intent{intent:Intent::Party{request:PartyRequest::OrderOutput{session:published}},..} if published==expected)
+    );
+    for stale in [true, false] {
+        let ticket = Uuid::new_v4();
+        let prompt = DevicePrompt {
+            ticket,
+            expected,
+            hosting: true,
+            local_request: None,
+        };
+        drop(promotion::prepare(&mut state, prompt, Some(&session)));
+        let Some(Confirm::Receiver { id, .. }) = &state.remote.party.confirm
+        else {
+            panic!("source confirmation")
+        };
+        let id = *id;
+        drop(update(&mut state, Input::Confirm));
+        assert!(!view(&state).joining);
+        if stale {
+            state.domains.player.state.playback_attempt += 1;
+        }
+        drop(update(&mut state, Input::ConfirmTrack(id)));
+        loop {
+            match messages.try_recv().unwrap() {
+                ClientFrame::Intent {
+                    intent:
+                        Intent::Party {
+                            request: PartyRequest::Discover,
+                        },
+                    ..
+                } => continue,
+                ClientFrame::Intent {
+                    intent:
+                        Intent::Party {
+                            request:
+                                PartyRequest::DeclineDevice { ticket: declined },
+                        },
+                    ..
+                } if stale && declined == ticket => break,
+                ClientFrame::Intent {
+                    intent:
+                        Intent::Party {
+                            request:
+                                PartyRequest::ShareOrder {
+                                    add: Some(accepted),
+                                    ..
+                                },
+                        },
+                    ..
+                } if !stale && accepted == ticket => break,
+                _ => panic!("unexpected admission"),
+            }
+        }
+        assert_eq!(view(&state).joining, !stale);
     }
 }

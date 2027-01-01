@@ -129,6 +129,9 @@ pub(in crate::remote) fn problem(reason: PartyProblem) -> &'static str {
 }
 
 pub(super) fn panel_title(state: &State) -> &'static str {
+    if current(state).and_then(PartySnapshot::order).is_some() {
+        return "Group queue";
+    }
     if current(state)
         .and_then(PartySnapshot::live)
         .is_some_and(|l| l.playlist.is_some())
@@ -207,6 +210,16 @@ pub(super) fn state_of(state: &State, room: &PartySnapshot) -> &'static str {
         away(state)
     } else if view(state).reconnecting {
         "Reconnecting to the party…"
+    } else if room.order().is_some_and(|o| o.waiting_for_access) {
+        "This item is unavailable to you. You’ll rejoin at the next available item."
+    } else if room.order().is_some()
+        && room.programme.as_ref().is_some_and(|p| p.blocked)
+    {
+        if room.host() {
+            "Playback paused. The next item isn’t available to everyone."
+        } else {
+            "Playback paused while the host checks access."
+        }
     } else if room.programme.as_ref().is_some_and(|p| p.blocked) {
         "The next title couldn’t play on every screen. Check the queue or choose another title."
     } else if room.media.is_none() {
@@ -607,6 +620,21 @@ fn lobby<'a>(
     }
 }
 
+pub(super) const ORDER_STEPS: [(OrderAction, &str, &str); 4] = [
+    (
+        OrderAction::Previous,
+        "Previous item",
+        "party-order-previous",
+    ),
+    (OrderAction::Next, "Next item", "party-order-next"),
+    (OrderAction::Skip, "Skip for everyone", "party-order-skip"),
+    (
+        OrderAction::Continue,
+        "Continue with eligible viewers",
+        "party-order-continue",
+    ),
+];
+
 fn in_room<'a>(
     state: &'a State,
     room: &'a PartySnapshot,
@@ -617,6 +645,7 @@ fn in_room<'a>(
     let running = room.timeline.rate_ppm > 0;
     let disconnected = view(state).reconnecting;
     if let Some(programme) = &room.programme
+        && !room.listed()
         && (programme.live.is_none()
             || (programme.live.is_some_and(|c| c.playlist.is_some())
                 && matches!(state.remote.party.page, Page::Results)))
@@ -625,7 +654,11 @@ fn in_room<'a>(
         return choices(state, room, programme, style, body);
     }
     if let Some(p) = &room.programme {
-        if p.live.is_none() {
+        if room.listed() {
+            body = body.push(style.detail(
+                "Listed for eligible readers of the saved collection.",
+            ));
+        } else if p.live.is_none() {
             let people = matches!(state.remote.party.page, Page::People);
             body = body.push(
                 row![
@@ -674,9 +707,28 @@ fn in_room<'a>(
     ]
     .spacing(gap * 0.5)
     .width(Length::Fill);
-    let queue = matches!(state.remote.party.page, Page::Queue);
+    let queue =
+        !room.listed() && matches!(state.remote.party.page, Page::Queue);
     let mut transport = Vec::new();
+    if room.order().is_some() && room.media.is_some() && !disconnected {
+        transport.push(style.action(
+            "Play on my devices",
+            Input::OrderDevices(room.room, room.revision),
+            "party-devices",
+            Button::Secondary,
+        ));
+    }
     if !disconnected && room.media.is_some() {
+        for (action, words, id) in ORDER_STEPS {
+            if let Some(command) = room.order_step(action) {
+                transport.push(style.action(
+                    words,
+                    Input::OrderStep(command),
+                    id,
+                    Button::Secondary,
+                ));
+            }
+        }
         if view(state).browsing && room.programme.is_some() {
             transport.push(style.action(
                 if room.live().is_some_and(|l| l.playlist.is_some()) {
@@ -960,7 +1012,7 @@ fn in_room<'a>(
     if let Some(leaving) = others(room) {
         body = body.push(style.detail(leaving));
     }
-    if room.code.is_some() && !disconnected {
+    if room.host() && room.live().is_none() && !disconnected {
         body = body.push(style.action(
             "End for everyone…",
             Input::End,
@@ -988,8 +1040,26 @@ pub(in crate::remote) fn panel<'a>(
         .width(Length::Fill);
     let mut footer =
         row![].spacing(sizes.spacing.sm).align_y(Alignment::Center);
-    if let Some(confirm) = &party.confirm {
+    if let Some(Confirm::Groups { choices, .. }) = &party.confirm {
+        body = body.push(style.heading(Icon::Users, "Choose a group"));
+        for group in choices {
+            body = body.push(style.action(
+                listed::label(group),
+                Input::ChooseGroup(group.ticket),
+                format!("party-group-{}", group.ticket),
+                Button::Primary,
+            ));
+        }
+        footer = footer.push(style.action(
+            "Cancel",
+            Input::Back,
+            "remote-close",
+            Button::Secondary,
+        ));
+    } else if let Some(confirm) = &party.confirm {
         let (question, answer) = match confirm {
+            Confirm::Groups{..}=>unreachable!(),
+            Confirm::Insert{..}=>("Play this item once after the current item?".into(),"Add once for everyone"),
             Confirm::Playlist { question, .. } => {
                 (question.clone(), "Play for everyone")
             }
@@ -1006,28 +1076,48 @@ pub(in crate::remote) fn panel<'a>(
                     "Make host",
                 )
             }
+            Confirm::Receiver { offer, .. } => (offer.question().into(), offer.action()),
+            Confirm::Replace(PartyRequest::JoinOrder{..}) => (
+                "Some items are unavailable to you. Join and wait during those items?".into(),
+                "Join anyway",
+            ),
             Confirm::Replace(_) => (
                 "Replace what’s playing here and join the party?".into(),
                 "Replace and join",
             ),
         };
         body = body.push(text(question).size(style.body));
-        footer = footer
-            .push(style.action(
-                "Cancel",
-                Input::Back,
-                "remote-close",
+        footer = footer.push(style.action(
+            "Cancel",
+            Input::Back,
+            "remote-close",
+            Button::Secondary,
+        ));
+        if let Confirm::Insert { id, .. } = confirm
+            && current(state).is_some_and(orders::can_leave)
+        {
+            footer = footer.push(style.action(
+                "Play on my own",
+                Input::OwnOrder(*id),
+                "party-own",
                 Button::Secondary,
-            ))
-            .push(style.action(
+            ));
+        }
+        if !matches!(confirm, Confirm::Insert { .. })
+            || current(state).is_some_and(PartySnapshot::can_control)
+        {
+            footer = footer.push(style.action(
                 answer,
                 match confirm {
-                    Confirm::Playlist { id, .. } => Input::ConfirmTrack(*id),
+                    Confirm::Insert { id, .. }
+                    | Confirm::Receiver { id, .. }
+                    | Confirm::Playlist { id, .. } => Input::ConfirmTrack(*id),
                     _ => Input::Confirm,
                 },
                 "party-confirm",
                 Button::Primary,
             ));
+        }
     } else {
         let message = party.notice.or_else(|| v.problem.map(problem));
         body = body
@@ -1460,7 +1550,15 @@ fn choices<'a>(
                     "This party uses its own copy of the channel lineup.",
                 ));
             }
-            if room.host() {
+            if let Some(action) = orders::solo_action(room, &result.choice) {
+                body = body.push(style.action(
+                    "Play on my own",
+                    action,
+                    "party-own",
+                    Button::Secondary,
+                ));
+            }
+            if room.host() && room.order().is_none() {
                 body = body.push(style.action(
                     "Play for everyone",
                     Input::Choose(true),
@@ -1498,9 +1596,16 @@ fn choices<'a>(
                         style.detail("The host controls playback order."),
                     );
                 }
-            } else {
+            } else if room.order().is_none()
+                || (room.can_control()
+                    && matches!(result.choice, PartyChoice::Item { .. }))
+            {
                 body = body.push(style.action(
-                    "Add to queue",
+                    if room.order().is_some() {
+                        "Add once for everyone"
+                    } else {
+                        "Add to queue"
+                    },
                     Input::Choose(false),
                     "party-add",
                     Button::Secondary,

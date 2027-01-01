@@ -142,13 +142,17 @@ impl HubCore {
     ) -> Vec<(Uuid, Option<SavedParty>)> {
         std::mem::take(&mut self.parties.unsaved)
             .into_iter()
-            .map(|id| {
+            .filter_map(|id| {
                 let room = self.parties.rooms.get_mut(&id);
+                // A temporary order has no restartable source or audience proof.
+                if room.as_ref().is_some_and(|r| r.order.is_some()) {
+                    return None;
+                }
                 let saved = room.map(|r| {
                     r.stored_at = now.us;
                     r.saved(now)
                 });
-                (id, saved)
+                Some((id, saved))
             })
             .collect()
     }
@@ -156,7 +160,10 @@ impl HubCore {
     /// Every room as it is when the server stops.
     pub fn all_parties(&self, now: Now) -> Vec<(Uuid, Option<SavedParty>)> {
         let rooms = self.parties.rooms.values();
-        rooms.map(|r| (r.id, Some(r.saved(now)))).collect()
+        rooms
+            .filter(|r| r.order.is_none())
+            .map(|r| (r.id, Some(r.saved(now))))
+            .collect()
     }
 
     /// Goes on with the rooms of the server before this one. What cannot go
@@ -211,6 +218,7 @@ impl HubCore {
             self.parties.rooms.insert(
                 id,
                 Room {
+                    order: None,
                     live: party.live,
                     awaiting_output: party.awaiting_output || party.playing,
                     adrift: party.playing.then_some(party.seen),

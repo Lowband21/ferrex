@@ -165,7 +165,7 @@ final class WatchPartyLinkTests: XCTestCase {
         try await expect { first.sent.count == 1 && first.waiting != nil }
         guard case .hello(let hello) = first.sent[0] else { return XCTFail("Hello must go first") }
         XCTAssertFalse(hello.state.acceptsRemoteStart)
-        XCTAssertEqual(hello.partyVersion, partyProtocol())
+        XCTAssertEqual(hello.partyVersion, groupControllerProtocol())
         // The server can negotiate an older version on either connection.
         let welcome: [String: Any] = ["Welcome": ["boot_id": boot, "server_us": time.us, "party_version": 1,
             "you": ["account_id": account, "client_device_id": identity.deviceID.uuidString]] as [String: Any]]
@@ -198,7 +198,7 @@ final class WatchPartyLinkTests: XCTestCase {
         link.pump(needed: true)
         try await expect { second.sent.count == 1 && second.waiting != nil }
         guard case .hello(let retry) = second.sent[0] else { return XCTFail("Reconnect must start with Hello") }
-        XCTAssertEqual(retry.partyVersion, partyProtocol())
+        XCTAssertEqual(retry.partyVersion, groupControllerProtocol())
         try second.deliver(welcome)
         try await expect { second.sent.count == 2 && second.waiting != nil }
         XCTAssertEqual(received.last, .welcome(boot: boot, version: 1))

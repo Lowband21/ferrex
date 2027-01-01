@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT least(a.expires_at,s.expires_at) AS \"deadline!\"\n               FROM ferrex.catalog_leases s JOIN ferrex.auth_sessions a ON a.user_id=s.account_id\n               JOIN ferrex.account_content_policies c ON c.account_id=a.user_id AND c.revision=s.policy_revision\n               JOIN ferrex.content_access_server v ON v.corpus_revision=s.corpus_revision\n               JOIN ferrex.libraries l ON l.id=s.library_id AND l.enabled\n               JOIN ferrex.catalog_manifest_parts p ON p.library_id=s.library_id AND p.item_id=s.item_id\n                 AND p.edition_id=s.edition_id AND p.rendition_id=s.rendition_id\n                 AND p.manifest_revision=s.manifest_revision AND p.available AND NOT p.film_file\n              WHERE s.id=$1 AND a.id=$2 AND s.account_id=$3 AND v.server_id=$4 AND NOT a.revoked\n                AND (s.playlist_login IS NULL OR s.playlist_login=a.id)\n                AND s.library_id=$5 AND s.item_id=$6 AND s.edition_id=$7 AND s.rendition_id=$8\n                AND s.manifest_revision=$9 AND p.part_id=$10 AND p.asset_revision=$11\n                AND (s.group_order OR s.playlist_station IS NULL OR EXISTS (\n                       SELECT FROM ferrex.listening_sources(s.account_id,s.library_id) v\n                        WHERE v.station=s.playlist_station AND s.playlist_listens=v.record_listens\n                          AND (s.playlist_occurrence IS NULL OR (v.owner_id IS NOT NULL AND EXISTS (\n                            SELECT FROM ferrex.catalog_playlist_runs r WHERE r.station=v.station\n                              AND r.occurrence=s.playlist_occurrence AND r.record_listens=v.record_listens\n                              AND r.shared=v.shared_progress)))))\n                  AND least(a.expires_at,s.expires_at)>clock_timestamp()\n                AND ferrex.content_account_can_read_library(a.user_id,s.library_id)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "deadline!",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "fe8e5d93c38577be387c760f29427604bdd2495cd99b8f0d59107ff53d2e9b04"
+}

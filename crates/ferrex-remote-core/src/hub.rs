@@ -3,8 +3,9 @@ use crate::wire::*;
 pub use parties::{
     ChannelAuthority, ChannelCheck, ChannelGrant, ChannelItem,
     ChannelParticipation, ChannelPresenter, ChannelRef, LiveChannel,
-    PartyChannel, PartyCheck, PartyGrant, PartyLookup, PartySource,
-    PartyViewer, SavedParty, StoryAdmissions, StoryParty,
+    OrderCheck, OrderGrant, OrderItem, OrderPlan, OrderSource, PartyChannel,
+    PartyCheck, PartyGrant, PartyLookup, PartySource, PartyViewer, SavedParty,
+    StoryAdmissions, StoryParty,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use uuid::Uuid;
@@ -103,6 +104,8 @@ struct LiveDevice {
     lost_at: Option<u64>,
     last_ping: u64,
     party_version: u16,
+    controller_version: u16,
+    order_add: Option<crate::devices::DeviceSession>,
     caps: Caps,
     state: DeviceState,
     display_name: Option<Text>,
@@ -515,10 +518,15 @@ impl HubCore {
             self.devices.get(&key).and_then(|d| d.display_name.clone());
         // Older links do not know how to represent an empty room. Keep
         // their rooms separate so every snapshot is decodable by every seat.
-        let party_version = hello
-            .party_version
-            .unwrap_or(1)
-            .clamp(1, crate::party::party_protocol());
+        let requested = hello.party_version.unwrap_or(1);
+        let controller_version =
+            requested.clamp(1, crate::party::LISTED_VERSION);
+        let party_version =
+            if requested == crate::party::group_controller_protocol() {
+                crate::party::RETURN_VERSION
+            } else {
+                controller_version
+            };
         // An app from before `Return` gave its party up together with the
         // server before this one. Nobody has to wait for its seat.
         let forgotten = party_version < crate::party::RETURN_VERSION
@@ -527,6 +535,8 @@ impl HubCore {
             key,
             LiveDevice {
                 party_version,
+                controller_version,
+                order_add: None,
                 link: Some(link),
                 connected_at: now.us,
                 lost_at: None,
@@ -2539,7 +2549,7 @@ impl HubCore {
                     self.roster_device(
                         *k,
                         d,
-                        self.devices[&key].party_version,
+                        self.devices[&key].controller_version,
                         now,
                     )
                 })

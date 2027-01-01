@@ -85,6 +85,14 @@ pub fn playback_device_controls(
 }
 
 #[uniffi::export]
+pub fn playback_group_control(
+    device: Device,
+    action: crate::devices::GroupAction,
+) -> Option<crate::party::PartyRequest> {
+    crate::devices::group_control(&device, action)
+}
+
+#[uniffi::export]
 pub fn remote_protocol() -> u16 {
     PROTOCOL
 }

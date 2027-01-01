@@ -433,6 +433,18 @@ async fn open_playlist(
     .await
     .map_err(|_| StatusCode::FORBIDDEN)?;
     let groups = state.context().remote().party_progress;
+    if !groups
+        .accepts_order(
+            &state,
+            corpus.account_id(),
+            device,
+            auth.session_id,
+            Some(request.occurrence),
+        )
+        .await
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
     let seat = groups
         .listener(corpus.account_id(), device, auth.session_id)
         .ok_or(StatusCode::NOT_FOUND)?;

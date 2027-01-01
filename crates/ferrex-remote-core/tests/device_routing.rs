@@ -788,3 +788,397 @@ fn a_controller_follows_only_its_own_completed_screen_move() {
     assert_eq!(client.step(done(retry), 7).selected_device, Some(moving.to));
     assert_eq!(client.step(done(retry), 8).selected_device, None);
 }
+
+fn paused_order(w: &mut World, receiver: DeviceState) -> Vec<Effect> {
+    w.connect(1, idle(), ORDER_VERSION);
+    w.connect(2, receiver, ORDER_VERSION);
+    w.connect(3, idle(), ORDER_VERSION);
+    let start = w.send(
+        1,
+        50,
+        PartyRequest::ShareOrder {
+            add: None,
+            prior_credit: None,
+            order: uuid(31),
+            play: uuid(33),
+            revision: 1,
+            position_us: 1000,
+            playing: false,
+        },
+    );
+    order_grant(w, start);
+    w.ready(1, PartyHealth::Ready)
+}
+
+fn order_grant(w: &mut World, start: Vec<Effect>) -> Vec<Effect> {
+    let check = start
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::CheckParty { check, .. } => Some(check),
+            _ => None,
+        })
+        .unwrap();
+    let mut host = grant(1);
+    host.live = Some(ChannelGrant::Order(Box::new(OrderGrant {
+        plan: Some(OrderPlan {
+            prior_session: None,
+            source: OrderSource {
+                listed: None,
+                owner: key(1).account_id,
+                collection: None,
+                revision: None,
+                station: None,
+                record_history: false,
+            },
+            items: vec![OrderItem {
+                library: uuid(17),
+                item: uuid(500),
+                episode: Some(false),
+                version: None,
+                position_us: 0,
+            }]
+            .into(),
+            index: 0,
+            repeat_one: false,
+            wrap: false,
+        }),
+        music: None,
+        excluded: vec![],
+    })));
+    w.event(Event::PartyAccess {
+        link: link(1),
+        check,
+        grant: Some(Box::new(host)),
+    })
+}
+
+#[test]
+fn mixed_order_move_requires_admission_and_ready_output_and_survives_failure() {
+    let mut w = World::new();
+    let roster = paused_order(&mut w, idle());
+    let route = choices(&roster, 3, 1, 2).move_group.unwrap();
+    let pending = w.send(3, 51, PartyRequest::Route { route });
+    let denied = w.send(
+        2,
+        52,
+        PartyRequest::DeclineDevice {
+            ticket: prompt(&pending, 2).ticket,
+        },
+    );
+    assert!(
+        !events(&denied, 1)
+            .iter()
+            .any(|e| matches!(e, PartyEvent::ReleaseDevice { .. }))
+    );
+    let pending = w.send(3, 53, PartyRequest::Route { route });
+    let waiting = w.answer(2, &pending, false);
+    assert!(choices(&waiting, 3, 2, 1).remove.is_none());
+    assert_eq!(w.hub.party_memberships().count(), 2);
+    let loading = w.ready(2, PartyHealth::Aligning);
+    assert!(
+        events(&loading, 1)
+            .iter()
+            .all(|e| !matches!(e, PartyEvent::ReleaseDevice { .. }))
+    );
+    let moved = w.ready(2, PartyHealth::Ready);
+    assert!(
+        events(&moved, 1)
+            .iter()
+            .any(|e| matches!(e, PartyEvent::ReleaseDevice { stop: true, .. }))
+    );
+    assert!(
+        events(&moved, 3).contains(&PartyEvent::Routed { request: uuid(53) })
+    );
+    assert_eq!(
+        w.hub
+            .party_memberships()
+            .map(|(k, ..)| k)
+            .collect::<Vec<_>>(),
+        vec![key(2)]
+    );
+
+    // A source which missed Release cannot restore the transferred seat.
+    w.event(Event::Lost { link: link(1) });
+    w.connect(1, idle(), ORDER_VERSION);
+    let resume = PartyRequest::Resume { room: uuid(888) };
+    assert!(events(&w.send(1, 61, resume.clone()), 1).iter().any(
+        |e| matches!(
+            e,
+            PartyEvent::Refused {
+                problem: PartyProblem::Ended,
+                ..
+            }
+        )
+    ));
+    w.event(Event::Lost { link: link(2) });
+    let reconnected = w.connect(2, idle(), ORDER_VERSION);
+    let screen = self::roster(&reconnected, 2)
+        .devices
+        .iter()
+        .find(|d| d.key == key(2))
+        .unwrap()
+        .group()
+        .unwrap();
+    assert!(screen.title.is_none() && screen.occurrence.is_none());
+    let check = w.send(2, 62, resume);
+    let admitted = w.access(2, &check);
+    assert!(events(&admitted, 2).iter().any(|e| matches!(e,
+        PartyEvent::Joined { snapshot, .. } if snapshot.host()
+            && snapshot.timeline.rate_ppm == 0
+            && snapshot.timeline.position_us == 1000
+            && snapshot.occurrence() == Some(uuid(888))
+            && !snapshot.order().unwrap().record_history)));
+    assert!(!w.hub.channel_screen(key(2)).unwrap().record_history);
+}
+
+#[test]
+fn mixed_order_music_receiver_cannot_be_taken_over_by_a_late_or_revoked_move() {
+    let mut w = World::new();
+    let mut music = session(902, Rendering::Playing);
+    music.control_only = true;
+    music.item.kind = Kind::Audio;
+    let mut receiver = idle();
+    receiver.session = Some(music.clone());
+    let roster = paused_order(&mut w, receiver.clone());
+    let route = choices(&roster, 3, 1, 2).move_group.unwrap();
+    assert_eq!(route.replacing, Some(DeviceSession::from(&music)));
+    let pending = w.send(3, 80, PartyRequest::Route { route });
+    assert_eq!(w.hub.party_memberships().count(), 1);
+    let ticket = prompt(&pending, 2).ticket;
+    w.event(Event::Lost { link: link(2) });
+    let again = w.connect(2, receiver, ORDER_VERSION);
+    let late = w.send(2, 81, PartyRequest::AcceptDevice { ticket, host: None });
+    assert!(!late.iter().any(|e| matches!(e, Effect::CheckParty { .. })));
+    let route = choices(&again, 3, 1, 2).move_group.unwrap();
+    let pending = w.send(3, 82, PartyRequest::Route { route });
+    let ticket = prompt(&pending, 2).ticket;
+    let lookup =
+        w.send(2, 83, PartyRequest::AcceptDevice { ticket, host: None });
+    let check = lookup
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::CheckParty { check, .. } => Some(check),
+            _ => None,
+        })
+        .unwrap();
+    assert!(matches!(
+        &*check.lookup,
+        PartyLookup::Order(OrderCheck::Current { .. })
+    ));
+    let denied = w.event(Event::PartyAccess {
+        link: link(2),
+        check,
+        grant: None,
+    });
+    assert!(
+        events(&denied, 2)
+            .iter()
+            .all(|e| !matches!(e, PartyEvent::Joined { .. }))
+    );
+    w.ready(2, PartyHealth::Ready);
+    assert!(w.hub.order_admission(key(2)).is_none());
+    assert!(w.hub.order_admission(key(1)).unwrap().0);
+}
+
+#[test]
+fn a_seated_native_controller_targets_only_the_selected_group() {
+    let mut w = World::new();
+    paused_order(&mut w, idle());
+    let handshake = w.connect(4, idle(), group_controller_protocol());
+    assert!(handshake.iter().any(|e| matches!(
+        e,
+        Effect::Send {
+            frame: ServerFrame::Welcome {
+                party_version: Some(RETURN_VERSION),
+                ..
+            },
+            ..
+        }
+    )));
+    let start = w.send(
+        4,
+        90,
+        PartyRequest::Create {
+            target: media().target(),
+            position_us: 0,
+            shared: false,
+        },
+    );
+    let check = start
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::CheckParty { check, .. } => Some(check),
+            _ => None,
+        })
+        .unwrap();
+    let mut local = grant(4);
+    local.room = uuid(889);
+    local.code = Text::new("ABCD24").unwrap();
+    let mut result = w.event(Event::PartyAccess {
+        link: link(4),
+        check,
+        grant: Some(Box::new(local)),
+    });
+    assert!(choices(&result, 4, 1, 4).add.is_none());
+    let command = |effects: &[Effect], action| {
+        let source = roster(effects, 4)
+            .devices
+            .iter()
+            .find(|d| d.key == key(1))
+            .unwrap();
+        group_control(source, action).unwrap()
+    };
+    let stale = command(&result, GroupAction::Pause);
+    for (index, action) in [
+        GroupAction::Play,
+        GroupAction::Seek { us: 5000 },
+        GroupAction::Pause,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        result = w.send(4, 91 + index as u128, command(&result, action));
+        assert!(
+            events(&result, 4)
+                .iter()
+                .all(|e| matches!(e, PartyEvent::Routed { .. }))
+        );
+        assert!(events(&result,1).iter().any(|e|matches!(e,PartyEvent::Changed{snapshot} if snapshot.room==uuid(888))));
+    }
+    let rejected = w.send(4, 94, stale);
+    assert!(
+        events(&rejected, 4)
+            .iter()
+            .any(|e| matches!(e, PartyEvent::Refused { .. }))
+    );
+    w.connect(10, idle(), LISTED_VERSION);
+    let refused = w.send(10, 95, command(&result, GroupAction::Play));
+    assert!(
+        events(&refused, 10)
+            .iter()
+            .any(|e| matches!(e, PartyEvent::Refused { .. }))
+    );
+    let route = choices(&result, 4, 1, 2).add.unwrap();
+    let prompt = w.send(4, 96, PartyRequest::Route { route });
+    let joined = w.answer(2, &prompt, false);
+    let snapshot = events(&joined, 2)
+        .into_iter()
+        .find_map(|e| match e {
+            PartyEvent::Joined { snapshot, .. } => Some(snapshot),
+            _ => None,
+        })
+        .unwrap();
+    let ok = w.send(
+        2,
+        97,
+        PartyRequest::Report {
+            room: snapshot.room,
+            revision: snapshot.revision,
+            health: PartyHealth::Ready,
+        },
+    );
+    let route = choices(&ok, 4, 1, 2).remove.unwrap();
+    let removed = w.send(4, 98, PartyRequest::Route { route });
+    assert!(
+        events(&removed, 2)
+            .iter()
+            .any(|e| matches!(e, PartyEvent::ReleaseDevice { .. }))
+    );
+    let route = choices(&removed, 4, 1, 3).move_group.unwrap();
+    let start = w.send(4, 99, PartyRequest::Route { route });
+    w.answer(3, &start, false);
+    let done = w.send(
+        3,
+        100,
+        PartyRequest::Report {
+            room: snapshot.room,
+            revision: snapshot.revision,
+            health: PartyHealth::Ready,
+        },
+    );
+    assert!(
+        events(&done, 1)
+            .iter()
+            .any(|e| matches!(e, PartyEvent::ReleaseDevice { .. }))
+    );
+    assert!(
+        roster(&done, 4).devices.iter().any(|d| d.key == key(4)
+            && d.group().is_some_and(|g| g.room == uuid(889)))
+    );
+}
+
+#[test]
+fn opaque_add_needs_the_source_desktop_and_a_current_ticket() {
+    let mut w = World::new();
+    let mut source = idle();
+    let mut private = session(77, Rendering::Playing);
+    private.control_only = true;
+    private.item.kind = Kind::Audio;
+    private.item.id = uuid(111);
+    source.session = Some(private.clone());
+    source.accepts_remote_start = false;
+    let mut destination = source.clone();
+    let receiving = destination.session.as_mut().unwrap();
+    receiving.id = SessionId(uuid(78));
+    receiving.item.id = uuid(112);
+    let replacement = DeviceSession::from(&*receiving);
+    w.connect(1, source, LISTED_VERSION);
+    w.connect(2, destination, LISTED_VERSION);
+    let before = w.connect(3, idle(), group_controller_protocol());
+    assert!(choices(&before, 3, 1, 2).add.is_none());
+    let advertised = PartyRequest::OrderOutput {
+        session: Some((&private).into()),
+    };
+    let blocked = w.send(1, 110, advertised.clone());
+    assert!(choices(&blocked, 3, 1, 2).add.is_none());
+    let ready = w.send(
+        2,
+        109,
+        PartyRequest::OrderOutput {
+            session: Some(replacement),
+        },
+    );
+    let route = choices(&ready, 3, 1, 2).add.unwrap();
+    assert!(choices(&ready, 3, 1, 2).move_group.is_none());
+    assert_eq!(route.replacing, Some(replacement));
+    assert_eq!(choices(&ready, 2, 1, 2).add, Some(route));
+    assert!(choices(&ready, 3, 1, 2).transfer.is_none());
+    let request = w.send(3, 111, PartyRequest::Route { route });
+    let p = prompt(&request, 1);
+    assert!(p.hosting && p.local_request.is_none());
+    assert_eq!(p.expected, Some((&private).into()));
+    let promote = |ticket| PartyRequest::ShareOrder {
+        add: Some(ticket),
+        prior_credit: None,
+        order: uuid(31),
+        play: uuid(33),
+        revision: 1,
+        position_us: 1000,
+        playing: false,
+    };
+    let wrong = w.send(2, 112, promote(p.ticket));
+    assert!(
+        events(&wrong, 2)
+            .iter()
+            .any(|e| matches!(e, PartyEvent::Refused { .. }))
+    );
+    w.send(1, 113, PartyRequest::OrderOutput { session: None });
+    let late = w.send(1, 114, promote(p.ticket));
+    assert!(!late.iter().any(|e| matches!(e, Effect::CheckParty { .. })));
+    assert_eq!(w.hub.party_memberships().count(), 0);
+    w.send(1, 115, advertised);
+    let request = w.send(2, 116, PartyRequest::Route { route });
+    let check = w.send(1, 117, promote(prompt(&request, 1).ticket));
+    let opening = order_grant(&mut w, check);
+    let offer = prompt(&opening, 2);
+    assert_eq!(offer.local_request, Some(uuid(116)));
+    assert_eq!(offer.expected, Some(replacement));
+    w.ready(1, PartyHealth::Ready);
+    w.answer(2, &opening, false);
+    let done = w.ready(2, PartyHealth::Ready);
+    assert!(
+        events(&done, 2).contains(&PartyEvent::Routed { request: uuid(116) })
+    );
+    assert!(w.hub.order_admission(key(1)).unwrap().0);
+    assert_eq!(w.hub.party_memberships().count(), 2);
+}

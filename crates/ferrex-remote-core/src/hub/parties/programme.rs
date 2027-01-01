@@ -47,6 +47,7 @@ pub struct PartyViewer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartyLookup {
+    Order(OrderCheck),
     Channel {
         channel: Uuid,
         action: ChannelCheck,
@@ -93,6 +94,8 @@ impl PartyLookup {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Entry {
+    #[serde(skip)]
+    pub(super) order: Option<OrderItem>,
     pub(super) id: Uuid,
     title: Text,
     source: PartySource,
@@ -100,7 +103,16 @@ pub(super) struct Entry {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Operation {
+pub(super) enum Operation {
+    Insert {
+        revision: u64,
+    },
+    Order {
+        revision: u64,
+        queue: u64,
+        next: orders::Candidate,
+        proceed: bool,
+    },
     Find,
     Append,
     Play {
@@ -138,7 +150,8 @@ impl Room {
         }
         let seat = self.screens.iter().find(|s| s.key == key)?;
         Some(PartyProgramme {
-            occurrence: self.occurrence,
+            order: self.order_link(key),
+            occurrence: self.occurrence.filter(|_| !self.excluded(key)),
             live: self.live.as_ref().map(|c| c.link),
             channel: self
                 .live
@@ -149,6 +162,11 @@ impl Room {
             queue: self
                 .queue
                 .iter()
+                .filter(|e| {
+                    !self.excluded(key)
+                        && (self.order.is_none()
+                            || seat.visible.contains(&e.id))
+                })
                 .map(|e| {
                     let channel = matches!(e.source, PartySource::Tune(_));
                     PartyEntry {
@@ -205,7 +223,7 @@ impl Room {
         }
     }
 
-    fn take_entry(&mut self, index: usize) {
+    pub(super) fn take_entry(&mut self, index: usize) {
         let entry = self.queue.remove(index);
         for screen in &mut self.screens {
             screen.visible.retain(|id| *id != entry.id);
@@ -511,7 +529,7 @@ impl HubCore {
         true
     }
 
-    fn check_selection(
+    pub(super) fn check_selection(
         &mut self,
         link: LinkId,
         room: Uuid,
@@ -520,7 +538,10 @@ impl HubCore {
         lookup: PartyLookup,
         now: Now,
     ) {
-        let advance = matches!(action, Operation::Advance { .. });
+        let advance = matches!(
+            action,
+            Operation::Advance { .. } | Operation::Order { .. }
+        );
         if !advance && let Some(p) = self.parties.selections.get(&link) {
             if p.request != request {
                 self.refuse_party(link, request, PartyProblem::Busy, now);
@@ -609,6 +630,11 @@ impl HubCore {
         let Some(pending) = self.parties.advances.get(&room) else {
             return;
         };
+        if matches!(pending.action, Operation::Order { .. }) {
+            let pending = self.parties.advances.remove(&room).unwrap();
+            self.apply_order(room, pending.action, pending.check, None, now);
+            return;
+        }
         let since = pending.since;
         let Operation::Advance { occurrence, .. } = pending.action else {
             return;
@@ -693,6 +719,10 @@ impl HubCore {
         let Some(r) = self.parties.rooms.get(&room) else {
             return;
         };
+        if matches!(pending.action, Operation::Order { .. }) {
+            self.apply_order(room, pending.action, check, grant, now);
+            return;
+        }
         let Some(key) = self
             .key_for(link)
             .filter(|k| self.active_party(*k, link, room))
@@ -735,6 +765,63 @@ impl HubCore {
                     now,
                 );
             }
+            return;
+        }
+        if r.order.is_some() && self.parties.advances.contains_key(&room) {
+            self.refuse_party(link, request, PartyProblem::Changed, now);
+            return;
+        }
+        if let Operation::Insert { revision } = pending.action {
+            let PartyLookup::Order(OrderCheck::Advance {
+                viewers, entry, ..
+            }) = *check.lookup
+            else {
+                return;
+            };
+            let Some(media) = grant
+                .and_then(|g| {
+                    let ChannelGrant::Order(answer) = g.live? else {
+                        return None;
+                    };
+                    if answer.excluded.is_empty() {
+                        g.media
+                    } else {
+                        None
+                    }
+                })
+                .filter(|_| {
+                    r.viewers() == viewers
+                        && r.revision == revision
+                        && !r.blocked
+                        && !r.excluded(key)
+                        && (key == r.host || r.shared)
+                        && r.queue.len() < PARTY_QUEUE_LIMIT
+                })
+            else {
+                self.refuse_party(
+                    link,
+                    request,
+                    PartyProblem::CannotShare,
+                    now,
+                );
+                return;
+            };
+            let r = self.parties.rooms.get_mut(&room).unwrap();
+            let target = media.target();
+            r.queue.push(Entry {
+                id: check.id,
+                order: Some(entry),
+                title: media.title,
+                source: PartySource::Item(target),
+                target,
+            });
+            r.queue_revision += 1;
+            for seat in &mut r.screens {
+                seat.visible.push(check.id);
+            }
+            self.parties.retire(key, request);
+            self.party_send(link, PartyEvent::Selected { request }, now);
+            self.broadcast_party(room, now);
             return;
         }
         let PartyLookup::Selection { source, viewers } = *check.lookup else {
@@ -847,6 +934,13 @@ impl Room {
         };
         let entry = match action {
             Operation::Append => {
+                if self.order.is_some()
+                    && (self.blocked
+                        || (key != self.host && !self.shared)
+                        || self.excluded(key))
+                {
+                    return Err(PartyProblem::Changed);
+                }
                 if self.queue.len() >= PARTY_QUEUE_LIMIT {
                     return Err(PartyProblem::QueueFull);
                 }
@@ -856,6 +950,7 @@ impl Room {
                 let target = media.target();
                 let title = channel.map_or(media.title, |c| c.title);
                 self.queue.push(Entry {
+                    order: None,
                     id,
                     title,
                     source,

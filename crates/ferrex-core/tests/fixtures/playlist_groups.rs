@@ -112,6 +112,7 @@ async fn playlist_three_screens_two_accounts_share_one_clock_and_distinct_qualif
     assert_eq!(companion.file, personal.file);
     let login = Uuid::new_v4();
     let seat = Seat {
+        order: None,
         login,
         station,
         occurrence: personal.occurrence,
@@ -212,6 +213,7 @@ async fn playlist_three_screens_two_accounts_share_one_clock_and_distinct_qualif
     }
     let login = Uuid::new_v4();
     let seat = |checkpoint| Seat {
+        order: None,
         login,
         station,
         occurrence,
@@ -317,6 +319,7 @@ async fn playlist_three_screens_two_accounts_share_one_clock_and_distinct_qualif
     assert!(resolve(&owner, C::Current(occurrence)).await.is_err());
     assert!(repo.open_playlist(&owner, &ask, seat(true)).await.is_err());
     let write = Seat {
+        order: None,
         login,
         station,
         occurrence: second.occurrence,
@@ -474,6 +477,7 @@ async fn playlist_individual_host_and_private_queue_preserve_independent_policy_
     assert!(resolve(&owner, C::Next(current)).await.is_err());
     for (who, ms) in [(&guest, 23_000), (&owner, 35_000)] {
         let seat = Seat {
+            order: None,
             login: Uuid::new_v4(),
             station,
             occurrence: current,
@@ -625,6 +629,7 @@ async fn playlist_individual_host_and_private_queue_preserve_independent_policy_
         .unwrap();
     assert!(group.personal_queue && !group.record_listens);
     let here = Seat {
+        order: None,
         login: Uuid::new_v4(),
         station: key,
         occurrence: group.occurrence,
@@ -825,6 +830,7 @@ async fn playlist_long_order_missing_span_and_late_group_receipt(pool: PgPool) {
         (last.entry, last.target, true, false)
     );
     let old = Seat {
+        order: None,
         login: Uuid::new_v4(),
         station,
         occurrence: last.occurrence,
@@ -845,6 +851,7 @@ async fn playlist_long_order_missing_span_and_late_group_receipt(pool: PgPool) {
         .unwrap();
     assert_eq!((fresh.entry, fresh.position_ms), (last.entry, 4000));
     let seat = Seat {
+        order: None,
         login: Uuid::new_v4(),
         station,
         occurrence: fresh.occurrence,
@@ -981,6 +988,7 @@ async fn playlist_own_devices_adopt_only_the_acknowledged_queue_and_keep_shuffle
                       position: u64,
                       elapsed: u64| {
         let seat = Seat {
+            order: None,
             station,
             login: Uuid::new_v4(),
             occurrence: p.occurrence,
@@ -1072,6 +1080,7 @@ async fn playlist_own_devices_adopt_only_the_acknowledged_queue_and_keep_shuffle
         &owner,
         &ticket(personal, &begin),
         Seat {
+            order: None,
             station: personal,
             login: Uuid::new_v4(),
             occurrence: begin.occurrence,
@@ -1085,4 +1094,287 @@ async fn playlist_own_devices_adopt_only_the_acknowledged_queue_and_keep_shuffle
     assert_ne!(again.occurrence, begin.occurrence);
     let manual = repeat(C::Next(again.occurrence)).await;
     assert_eq!(manual.target, a);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn mixed_order_leases_are_exact_and_count_once_per_account(pool: PgPool) {
+    use ferrex_core::database::repositories::catalog::OrderDelivery;
+    let lib = library(&pool, LibraryFamily::Music).await;
+    let a = account(&pool, "first").await;
+    let b = account(&pool, "second").await;
+    let target = item(&pool, lib, ItemKind::Recording, "Track").await;
+    let cut = edition(&pool, target).await;
+    let rendition =
+        rendition(&pool, target, cut, Content::Audio, &[PartId::generate()])
+            .await;
+    let repo = PostgresCatalogRepository::new(pool.clone());
+    let mut request = open(target, Presentation::Audio);
+    request.rendition = Some(rendition);
+    let plan = repo.open(&a, &request).await.unwrap();
+    let file = playlist_file(&plan.manifest).unwrap();
+    let station = Uuid::new_v4();
+    for record_history in [false, true] {
+        let occurrence = Uuid::new_v4();
+        let ticket = PlaylistOpen {
+            station,
+            occurrence,
+            file,
+            request: request.clone(),
+        };
+        for who in [&a, &b, &a] {
+            let seat = Seat {
+                station,
+                occurrence,
+                login: Uuid::new_v4(),
+                checkpoint: false,
+                order: Some(OrderDelivery {
+                    prior_session: None,
+                    target,
+                    rendition,
+                    file,
+                    record_history,
+                }),
+            };
+            let mut wrong = ticket.clone();
+            wrong.file = Uuid::new_v4();
+            assert!(repo.open_playlist(who, &wrong, seat).await.is_err());
+            let opened = repo.open_playlist(who, &ticket, seat).await.unwrap();
+            let (save, evidence) = receipt(&opened, 24000, 24000, 0);
+            assert!(
+                repo.save_screen(who, &save, Some(&evidence), None)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                repo.save_screen(
+                    who,
+                    &save,
+                    Some(&evidence),
+                    Some(Seat {
+                        login: Uuid::new_v4(),
+                        ..seat
+                    })
+                )
+                .await
+                .is_err()
+            );
+            repo.save_screen(who, &save, Some(&evidence), Some(seat))
+                .await
+                .unwrap();
+            repo.save_screen(who, &save, Some(&evidence), Some(seat))
+                .await
+                .unwrap();
+        }
+        let n:i64=sqlx::query_scalar("SELECT count(*) FROM catalog_history WHERE session_id=$1 AND counted_at IS NOT NULL")
+            .bind(occurrence).fetch_one(&pool).await.unwrap();
+        assert_eq!(n, if record_history { 2 } else { 0 });
+    }
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM catalog_positions WHERE item_id=$1",
+    )
+    .bind(target.item.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn mixed_order_adopts_only_its_owners_authorized_listen(pool: PgPool) {
+    use ferrex_core::database::repositories::catalog::OrderDelivery;
+    let library = library(&pool, LibraryFamily::Music).await;
+    let owner = account(&pool, "owner").await;
+    let guest = account(&pool, "guest").await;
+    let target = item(&pool, library, ItemKind::Recording, "Opening").await;
+    let edition = edition(&pool, target).await;
+    let rendition = rendition(
+        &pool,
+        target,
+        edition,
+        Content::Audio,
+        &[PartId::generate()],
+    )
+    .await;
+    let repo = PostgresCatalogRepository::new(pool.clone());
+    let mut request = open(target, Presentation::Audio);
+    request.rendition = Some(rendition);
+    let plan = repo.open(&owner, &request).await.unwrap();
+    let (save, proof) = receipt(&plan, 22000, 22000, 0);
+    repo.save_playback(&owner, &save, Some(&proof))
+        .await
+        .unwrap();
+    let op = save.operation_id;
+    assert!(
+        repo.group_credit(&guest, target, rendition.0, op)
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.group_credit(&owner, target, Uuid::new_v4(), op)
+            .await
+            .is_err()
+    );
+    let session = repo
+        .group_credit(&owner, target, rendition.0, op)
+        .await
+        .unwrap();
+    assert_eq!(session, proof.lease);
+    let file = playlist_file(&plan.manifest).unwrap();
+    let station = Uuid::new_v4();
+    let occurrence = Uuid::new_v4();
+    let ticket = PlaylistOpen {
+        station,
+        occurrence,
+        file,
+        request,
+    };
+    let seat = Seat {
+        station,
+        occurrence,
+        login: Uuid::new_v4(),
+        checkpoint: false,
+        order: Some(OrderDelivery {
+            target,
+            rendition,
+            file,
+            record_history: true,
+            prior_session: Some(session),
+        }),
+    };
+    let plan = repo.open_playlist(&owner, &ticket, seat).await.unwrap();
+    let (save, proof) = receipt(&plan, 24000, 2000, 0);
+    repo.save_screen(&owner, &save, Some(&proof), Some(seat))
+        .await
+        .unwrap();
+    let samples:Vec<i64>=sqlx::query_scalar("SELECT played_ms FROM catalog_history WHERE account_id=$1 AND counted_at IS NOT NULL")
+        .bind(owner.account_id()).fetch_all(&pool).await.unwrap();
+    assert_eq!(samples, [24000]);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn mixed_order_invitation_requires_the_owners_exact_paged_play(
+    pool: PgPool,
+) {
+    let music = library(&pool, LibraryFamily::Music).await;
+    let movies = library(&pool, LibraryFamily::Movies).await;
+    let song = item(&pool, music, ItemKind::Recording, "Audio").await;
+    let film = item(&pool, movies, ItemKind::Movie, "Film").await;
+    let owner = account(&pool, "owner").await;
+    let guest = account(&pool, "guest").await;
+    let repo = PostgresCatalogRepository::new(pool);
+    let entries: Vec<_> = (0..=ORDER_WINDOW)
+        .map(|i| PlayEntry {
+            occurrence: Uuid::new_v4(),
+            target: if i == ORDER_WINDOW {
+                PlayTarget {
+                    reference: film,
+                    kind: QueueMedia::Movie,
+                    version: None,
+                }
+            } else {
+                PlayTarget::catalog(song)
+            },
+            start: EntryStart::Beginning,
+            block: None,
+            source_entry: None,
+            priority: false,
+        })
+        .collect();
+    let play = Uuid::new_v4();
+    let id = Uuid::new_v4();
+    let order = WorkingOrder {
+        id,
+        original: entries.iter().rev().map(|e| e.occurrence).collect(),
+        cursor: Some(PlayCursor {
+            occurrence: entries[ORDER_WINDOW].occurrence,
+            play,
+            position_ms: 1200,
+            finished: false,
+        }),
+        entries,
+        source: None,
+        repeat: QueueRepeat::All,
+        blocks: Vec::new(),
+    };
+    let store = OrderAction::Store {
+        change: Uuid::new_v4(),
+        output: Uuid::new_v4(),
+        expected: 0,
+        order: order.clone(),
+        active: true,
+    };
+    assert_eq!(
+        repo.working_order(&owner, store).await.unwrap(),
+        OrderReply::Stored { revision: 1 }
+    );
+    assert!(repo.group_order(&guest, id, 1, play).await.is_err());
+    assert!(repo.group_order(&owner, id, 2, play).await.is_err());
+    assert!(
+        repo.group_order(&owner, id, 1, Uuid::new_v4())
+            .await
+            .is_err()
+    );
+    assert_eq!(repo.group_order(&owner, id, 1, play).await.unwrap(), order);
+    let disabled = repo.with_features(Default::default());
+    assert!(disabled.group_order(&owner, id, 1, play).await.is_err());
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn mixed_order_listing_rechecks_native_readership_and_revision(
+    pool: PgPool,
+) {
+    use ferrex_core::api::types::collections::CollectionId;
+    let a = account(&pool, "collection-owner").await;
+    let b = account(&pool, "collection-reader").await;
+    let id = CollectionId::new();
+    let repo = PostgresCatalogRepository::new(pool.clone())
+        .with_features(Default::default());
+    let rev: i64 = sqlx::query_scalar("INSERT INTO ferrex.collection_definitions(id,stable_key,title,owner_type,owner_user_id,kind,source,visibility,presentation) VALUES($1,$2,'Group','user',$3,'manual','manual','private','grid') RETURNING revision")
+        .bind(id.0).bind(id.stable_key()).bind(a.account_id()).fetch_one(&pool).await.unwrap();
+    assert!(
+        repo.group_listing(&a, a.account_id(), id.0, Some(rev))
+            .await
+            .is_err()
+    );
+    let rev: i64 = sqlx::query_scalar("UPDATE ferrex.collection_definitions SET visibility='shared' WHERE id=$1 RETURNING revision")
+        .bind(id.0).fetch_one(&pool).await.unwrap();
+    assert!(
+        repo.group_listing(&b, a.account_id(), id.0, Some(rev))
+            .await
+            .is_err()
+    );
+    sqlx::query("INSERT INTO ferrex.collection_recipients(collection_id,user_id) VALUES ($1,$2)")
+        .bind(id.0).bind(b.account_id()).execute(&pool).await.unwrap();
+    assert!(
+        repo.group_listing(&b, a.account_id(), id.0, Some(rev))
+            .await
+            .is_ok()
+    );
+    assert!(
+        repo.group_listing(&b, b.account_id(), id.0, Some(rev))
+            .await
+            .is_ok()
+    );
+    assert!(
+        repo.group_listing(&b, a.account_id(), id.0, Some(rev + 1))
+            .await
+            .is_err()
+    );
+    sqlx::query(
+        "DELETE FROM ferrex.collection_recipients WHERE collection_id=$1",
+    )
+    .bind(id.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        repo.group_listing(&b, a.account_id(), id.0, Some(rev))
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.group_listing(&a, b.account_id(), id.0, Some(rev))
+            .await
+            .is_err()
+    );
 }
