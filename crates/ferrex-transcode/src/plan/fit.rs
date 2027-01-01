@@ -128,6 +128,12 @@ pub(super) fn shown(
         })
 }
 
+fn too_fast(support: &VideoSupport, rate: f64) -> bool {
+    support
+        .frame_rate_limit
+        .is_some_and(|limit| rate > f64::from(limit) + 0.01)
+}
+
 fn problem(support: &VideoSupport, picture: Picture<'_>) -> Option<Reason> {
     let because = |kind, detail: String| {
         Some(Reason {
@@ -169,6 +175,11 @@ fn problem(support: &VideoSupport, picture: Picture<'_>) -> Option<Reason> {
             format!("{}×{}", picture.width, picture.height),
         );
     }
+    if let Some(rate) = picture.frame_rate
+        && too_fast(support, rate)
+    {
+        return because(ReasonKind::FrameRate, format!("{rate:.0} fps"));
+    }
     if let (Some(rate), Some(most)) =
         (picture.frame_rate, support.max_frame_rate)
     {
@@ -202,6 +213,7 @@ pub(super) fn largest(
     let supports = player.video.iter().filter(|support| {
         names(&support.codec, codec)
             && support.bit_depth >= bit_depth
+            && !frame_rate.is_some_and(|rate| too_fast(support, rate))
             && support.chroma.contains(&Chroma::C420)
     });
     supports

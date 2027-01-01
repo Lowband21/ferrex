@@ -38,10 +38,19 @@ const IDLE: Duration = Duration::from_secs(100);
 /// as media. A slow or newly restored caption feed must not change that
 /// URL into a multivariant playlist halfway through playback.
 #[derive(Default)]
-struct Presentation(OnceLock<bool>);
+struct Presentation {
+    master: OnceLock<bool>,
+    compatible: Option<super::compatible::Copy>,
+}
 impl Presentation {
+    fn new(compatible: bool) -> Arc<Self> {
+        Arc::new(Self {
+            master: OnceLock::new(),
+            compatible: compatible.then(super::compatible::Copy::default),
+        })
+    }
     fn master(&self, has_video: bool, has_subtitles: bool) -> bool {
-        has_video && *self.0.get_or_init(|| has_subtitles)
+        has_video && *self.master.get_or_init(|| has_subtitles)
     }
 }
 
@@ -111,6 +120,7 @@ impl Service {
         id: Uuid,
         target: Tune,
         grant: String,
+        compatible: bool,
     ) -> AppResult<Screen> {
         let owner = corpus.account_id();
         let Tune::Channel { channel } = target else {
@@ -147,7 +157,9 @@ impl Service {
             id,
             Viewer {
                 published: None,
-                presentation: Default::default(),
+                presentation: Presentation::new(
+                    compatible && source.mode == super::CaptureMode::Copy,
+                ),
                 owner,
                 source: source.id,
                 window: tap.window.clone(),
@@ -166,6 +178,7 @@ impl Service {
         id: Uuid,
         recording: Uuid,
         grant: String,
+        compatible: bool,
     ) -> AppResult<Screen> {
         let owner = corpus.account_id();
         let state = self.schedule.lock().await;
@@ -204,7 +217,7 @@ impl Service {
                 published: None,
                 owner,
                 source: job.source,
-                presentation: Default::default(),
+                presentation: Presentation::new(compatible),
                 window,
                 tap: None,
                 target: Tune::Recording { recording },
@@ -610,14 +623,33 @@ impl Service {
                         "Outside the current live window",
                     )
                 })?;
-            let file = tokio::fs::File::open(&part.path)
-                .await
-                .map_err(|_| unavailable())?;
-            let body = Body::from_stream(ReaderStream::new(file));
+            let copy = if let Some(view) = &presentation.compatible {
+                let result =
+                    view.part(self.inspector.marker_tools(), &part).await;
+                // Conversion can outlive a grant or a replaced screen.
+                self.delivery(state, id, key).await?;
+                result.map_err(|problem| {
+                    AppError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        problem.to_string(),
+                    )
+                })?
+            } else {
+                None
+            };
+            let (body, bytes) = if let Some(data) = copy {
+                let size = data.len();
+                (Body::from(data), size as u64)
+            } else {
+                let file = tokio::fs::File::open(&part.path)
+                    .await
+                    .map_err(|_| unavailable())?;
+                (Body::from_stream(ReaderStream::new(file)), part.bytes)
+            };
             (
                 [
                     (header::CONTENT_TYPE, "video/mp2t".to_owned()),
-                    (header::CONTENT_LENGTH, part.bytes.to_string()),
+                    (header::CONTENT_LENGTH, bytes.to_string()),
                 ],
                 body,
             )

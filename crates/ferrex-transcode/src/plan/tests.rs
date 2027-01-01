@@ -8,6 +8,8 @@ use ferrex_model::playback::{
 };
 use serde_json::{Value, json};
 
+mod webos;
+
 enum Server {
     /// Makes whatever is wanted.
     Fast,

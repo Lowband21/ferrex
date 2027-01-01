@@ -87,7 +87,9 @@ impl Picture {
             _ => return Err(Error::Format),
         };
         let size = f.size;
-        if !(1..=4096).contains(&size.0) || !(1..=2160).contains(&size.1) {
+        if size.0.max(size.1) > 4096
+            || !(1..=2304).contains(&size.0.min(size.1))
+        {
             return Err(Error::Format);
         }
         let rate = if f.fps.is_finite() && f.fps > 0. {
@@ -95,7 +97,8 @@ impl Picture {
         } else {
             24.
         };
-        if !(0.001..=60.01).contains(&rate) {
+        let limit = if codec == "H265" { 120.01 } else { 60.01 };
+        if !(0.001..=limit).contains(&rate) {
             return Err(Error::Format);
         }
         let fps = if (rate - rate.round()).abs() < 0.0001 {
@@ -190,6 +193,9 @@ pub(super) fn load(
             });
         }
     }
+    let (w, h, rate) = video.map_or((0, 0, 0), |v| {
+        (v.size.0, v.size.1, v.fps.0.div_ceil(v.fps.1))
+    });
     let payload = json!({"args":[{"mediaTransportType":"BUFFERSTREAM","option":{
         "appId":app,"windowId":id,"queryPosition":false,"needAudio":audio.is_some(),
         "transmission":{"contentsType":"LIVE"},
@@ -202,7 +208,7 @@ pub(super) fn load(
                 "srcBufferLevelVideo":{"minimum":0,"maximum":6291456}
             }
         },
-        "adaptiveStreaming":{"audioOnly":video.is_none(),"maxWidth":3840,"maxHeight":2160,"maxFrameRate":60}
+        "adaptiveStreaming":{"audioOnly":video.is_none(),"maxWidth":w.max(3840),"maxHeight":h.max(2160),"maxFrameRate":rate.max(60)}
     }}]});
     CString::new(payload.to_string()).map_err(|_| Error::Format)
 }

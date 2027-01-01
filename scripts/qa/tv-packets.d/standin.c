@@ -31,6 +31,13 @@ static int64_t ticks(void) {
     assert(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
+int fx_limits(const char *name, int32_t *out) {
+    out[0] = 4096;
+    out[1] = 2304;
+    out[2] = !strcmp(name, "H265") ? 120 : 60;
+    return 1;
+}
+
 const char *fx_window(void) {
     assert(!video_open);
     video_open = 1;

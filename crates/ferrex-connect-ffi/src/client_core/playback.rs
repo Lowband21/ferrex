@@ -53,6 +53,8 @@ pub struct FilmVideoSupport {
     pub bit_depth: u8,
     pub chroma: Vec<FilmChroma>,
     pub dolby_vision: Vec<u8>,
+    #[uniffi(default = None)]
+    pub frame_rate_limit: Option<u32>,
 }
 
 #[uniffi::remote(Record)]

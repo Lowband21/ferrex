@@ -24,6 +24,28 @@ use std::{
 };
 use wire::{Picture, Sound};
 
+/// Hardware maxima in H.264, HEVC, AV1, VP9 order. Read once, after SDL
+/// startup. An explicit refusal is a zero triple. Unknown tables fall back
+/// to the documented UHD envelope, restricted to H.264 and HEVC.
+pub fn video_limits() -> [[u32; 3]; 4] {
+    static CAPS: std::sync::OnceLock<[[u32; 3]; 4]> =
+        std::sync::OnceLock::new();
+    *CAPS.get_or_init(|| {
+        let library = ffi::Api::get().ok();
+        // The packet API's decoder is named H265. "HEVC" is a distinct
+        // 1080p entry on the C6H.
+        [
+            (c"H264", [3840, 2160, 30]),
+            (c"H265", [3840, 2160, 60]),
+            (c"AV1", [0; 3]),
+            (c"VP9", [0; 3]),
+        ]
+        .map(|(name, fallback)| {
+            library.and_then(|api| api.limits(name)).unwrap_or(fallback)
+        })
+    })
+}
+
 /// A platform error. These messages never include stream, window or service IDs.
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum Error {

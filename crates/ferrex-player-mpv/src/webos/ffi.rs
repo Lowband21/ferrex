@@ -21,6 +21,7 @@ pub(super) struct Api {
         c_int,
     ) -> c_int,
     pub close: unsafe extern "C" fn(*const c_char),
+    limits: unsafe extern "C" fn(*const c_char, *mut i32) -> c_int,
     create: unsafe extern "C" fn() -> Handle,
     load: unsafe extern "C" fn(
         Handle,
@@ -46,6 +47,19 @@ impl Api {
             .map_err(|e| *e)
     }
 
+    pub(super) fn limits(&self, codec: &CStr) -> Option<[u32; 3]> {
+        let mut size = [0i32; 3];
+        // SAFETY: name is terminated. The bridge writes three integers
+        // synchronously. A missing table is different from a refused codec.
+        let status =
+            unsafe { (self.limits)(codec.as_ptr(), size.as_mut_ptr()) };
+        match status {
+            1 if size.iter().all(|n| *n > 0) => Some(size.map(|n| n as u32)),
+            0 => Some([0; 3]),
+            _ => None,
+        }
+    }
+
     fn open() -> Result<Self, Box<dyn std::error::Error>> {
         let mut path = std::env::current_exe()?;
         path.pop();
@@ -59,6 +73,7 @@ impl Api {
                 window: *image.get(b"fx_window\0")?,
                 place: *image.get(b"fx_place\0")?,
                 close: *image.get(b"fx_close\0")?,
+                limits: *image.get(b"fx_limits\0")?,
                 create: *image.get(b"fx_new\0")?,
                 load: *image.get(b"fx_load\0")?,
                 hdr: *image.get(b"fx_hdr\0")?,

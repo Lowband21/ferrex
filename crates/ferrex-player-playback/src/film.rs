@@ -866,6 +866,12 @@ fn decodes_less(width: u32, height: u32) -> bool {
     size.is_some_and(|size| LARGEST.fetch_max(size, Ordering::Relaxed) < size)
 }
 
+#[cfg(ferrex_webos)]
+mod webos;
+#[cfg(ferrex_webos)]
+use webos::report;
+
+#[cfg(not(ferrex_webos))]
 /// What mpv plays: everything. Whether this computer is fast enough for it
 /// shows only once it plays, so the original always gets its chance.
 fn report((max_width, max_height): (u32, u32)) -> FilmDevice {
@@ -922,6 +928,7 @@ fn report((max_width, max_height): (u32, u32)) -> FilmDevice {
                 max_width,
                 max_height,
                 max_frame_rate: None,
+                frame_rate_limit: None,
                 max_bit_rate: None,
                 bit_depth: 12,
                 chroma: vec![

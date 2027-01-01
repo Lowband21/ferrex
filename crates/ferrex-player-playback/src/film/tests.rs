@@ -243,7 +243,10 @@ async fn a_film_opens_in_the_form_the_server_names() {
     let player = &asked["device"]["players"][0];
     assert_eq!(player["name"], "mpv");
     for all in ["containers", "subtitles"] {
-        assert!(player[all].as_array().unwrap().contains(&json!("*")));
+        assert_eq!(
+            player[all].as_array().unwrap().contains(&json!("*")),
+            !cfg!(ferrex_webos)
+        );
     }
 
     let sentence = "This device cannot play this video";
@@ -635,7 +638,10 @@ async fn a_slow_computer_gets_a_smaller_picture_once() {
     };
     let api = api();
     let source = opened(&api, plays(None, json!([]))).await.unwrap();
-    assert_eq!(width(&api), 8192);
+    assert_eq!(
+        width(&api),
+        u64::from(report(SIZES[0]).players[0].video[0].max_width)
+    );
     api.answer_film_requests([plays(Some("a"), json!([]))]);
     let source = next(settled(&source, Doubt::Slow(3840, 2160)).await);
     assert_eq!(width(&api), 1920);
@@ -649,7 +655,10 @@ async fn a_slow_computer_gets_a_smaller_picture_once() {
     // The next film starts from there, unless that is not to be had.
     api.answer_film_requests([refuses("There is no converter")]);
     let source = opened(&api, plays(None, json!([]))).await.unwrap();
-    assert_eq!(width(&api), 8192);
+    assert_eq!(
+        width(&api),
+        u64::from(report(SIZES[0]).players[0].video[0].max_width)
+    );
     let verdict = settled(&source, Doubt::Slow(640, 480)).await;
     assert_eq!(verdict, Verdict::Stands, "there is no smaller one");
     LARGEST.store(0, Ordering::Relaxed);

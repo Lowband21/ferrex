@@ -342,7 +342,7 @@ static void video_color(struct packet_format *f, const struct mp_codec_params *c
 static bool video_init(struct decoder *d, const AVCodecParameters *par)
 {
     int w = par->width, h = par->height;
-    if (w <= 0 || w > 4096 || h <= 0 || h > 2160)
+    if (w <= 0 || w > 4096 || h <= 0 || h > 4096 || (w > 2304 && h > 2304))
         return false;
     d->blank = mp_image_alloc(IMGFMT_420P, w, h);
     if (!d->blank)

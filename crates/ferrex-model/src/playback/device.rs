@@ -86,6 +86,9 @@ pub struct VideoSupport {
     /// proportionally faster.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_frame_rate: Option<f64>,
+    /// Fixed ceiling even for a smaller picture, when the decoder has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_rate_limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bit_rate: Option<u64>,
     #[serde(default = "eight")]

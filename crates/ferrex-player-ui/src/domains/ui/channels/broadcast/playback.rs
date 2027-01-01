@@ -366,7 +366,12 @@ fn watch(
     DomainUpdateResult::task(task(
         epoch(state),
         async move {
-            let result = match api.tune(target).await {
+            let compatible = cfg!(all(
+                feature = "webos",
+                target_os = "linux",
+                not(feature = "mpv-vulkan-composited")
+            ));
+            let result = match api.tune_as(target, compatible).await {
                 Err(e) => Err(explain(&e)),
                 Ok(screen) => match api.renew(screen.id, None).await {
                     Ok(r) => Ok((screen, r)),

@@ -106,6 +106,7 @@ impl BroadcastApi {
     async fn post<T: serde::de::DeserializeOwned>(
         &self,
         endpoint: &str,
+        params: &[(&str, String)],
         body: &impl serde::Serialize,
     ) -> PersonalResult<T> {
         let bytes = serde_json::to_vec(body).map_err(|_| invalid())?;
@@ -114,7 +115,7 @@ impl BroadcastApi {
                 &self.lineage,
                 Method::POST,
                 &format!("{ROOT}/{endpoint}"),
-                &[],
+                params,
                 Some(&bytes),
                 true,
                 MAX_JSON,
@@ -138,11 +139,25 @@ impl BroadcastApi {
     }
     /// Return fresh state after a single change.
     pub async fn command(&self, command: &Command) -> PersonalResult<Recorder> {
-        self.post("recordings", command).await
+        self.post("recordings", &[], command).await
     }
     /// Ask the server to tune, replacing the previous live presentation.
     pub async fn tune(&self, target: Tune) -> PersonalResult<Screen> {
-        let screen = self.post("screens", &target).await?;
+        self.tune_as(target, false).await
+    }
+    /// Asks for a compatible copy of the live feed for a limited decoder.
+    /// This choice belongs to the authenticated tune, never the decoder URL.
+    pub async fn tune_as(
+        &self,
+        target: Tune,
+        compatible: bool,
+    ) -> PersonalResult<Screen> {
+        let params = if compatible {
+            vec![("compatible", "true".to_owned())]
+        } else {
+            vec![]
+        };
+        let screen = self.post("screens", &params, &target).await?;
         check_ticket(&screen)?;
         Ok(screen)
     }

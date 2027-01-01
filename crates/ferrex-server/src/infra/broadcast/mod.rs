@@ -4,6 +4,7 @@ mod captions;
 mod capture;
 mod catalogue;
 pub(crate) use catalogue::home as recording_library;
+mod compatible;
 mod config;
 pub(crate) use config::admin;
 mod disk;

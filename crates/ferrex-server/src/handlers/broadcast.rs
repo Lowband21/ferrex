@@ -149,8 +149,17 @@ async fn grant(
         .map_err(|_| AppError::unauthorized("Refresh your session to watch TV"))
 }
 
+#[derive(Default, Deserialize)]
+struct Delivery {
+    /// Only this screen needs a compatible presentation. The tuner and
+    /// recordings retain the administrator's source-wide capture mode.
+    #[serde(default)]
+    compatible: bool,
+}
+
 async fn tune(
     State(state): State<AppState>,
+    Query(delivery): Query<Delivery>,
     Extension(perms): Extension<UserPermissions>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(auth): Extension<ValidatedAuthSessionContext>,
@@ -164,11 +173,18 @@ async fn tune(
         grant(&state, &headers, auth, corpus.account_id(), id).await?;
     let screen = match target {
         Tune::Channel { .. } => {
-            live.open(&corpus, id, target, credential).await?
+            live.open(&corpus, id, target, credential, delivery.compatible)
+                .await?
         }
         Tune::Recording { recording } => {
-            live.open_recording(&corpus, id, recording, credential)
-                .await?
+            live.open_recording(
+                &corpus,
+                id,
+                recording,
+                credential,
+                delivery.compatible,
+            )
+            .await?
         }
     };
     Ok((

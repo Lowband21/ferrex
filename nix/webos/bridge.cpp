@@ -12,6 +12,23 @@
 using Player = StarfishMediaAPIs;
 using Report = void (*)(int, int64_t, const char *, void *);
 
+// The C6H exposes the const-reference overload. The by-value overload
+// resolved by the cross toolchain is absent on the set. Keep this optional
+// so a missing table uses the conservative limits, even with eager binding.
+namespace smp::util {
+bool getMaxVideoResolution(const std::string &, int32_t *, int32_t *, int32_t *)
+    __attribute__((weak));
+}
+
+EXPORT int fx_limits(const char *codec, int32_t *size) noexcept {
+    using Ref = bool (*)(const std::string &, int32_t *, int32_t *, int32_t *);
+    Ref lookup = smp::util::getMaxVideoResolution;
+    try {
+        if (lookup) return lookup(codec, size, size + 1, size + 2);
+    } catch (...) {}
+    return -1;
+}
+
 // These three functions belong to SDL's window thread. The identifier is
 // borrowed from SDL until the matching destroy call.
 EXPORT const char *fx_window() noexcept {
