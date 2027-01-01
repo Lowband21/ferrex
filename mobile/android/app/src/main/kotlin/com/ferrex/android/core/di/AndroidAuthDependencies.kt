@@ -11,6 +11,7 @@ import android.net.Network
 import com.ferrex.android.BuildConfig
 import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.api.FerrexApiClient
+import com.ferrex.android.core.api.PlaysFromTransport
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
 import com.ferrex.android.core.appearance.LookKeeper
@@ -97,6 +98,7 @@ internal class AndroidAuthDependencies(
 
     private val storage = EncryptedAuthStorage(context)
     private val apiClient = FerrexApiClient(httpClient, serverConfig)
+    val playsFromTransport: PlaysFromTransport = apiClient
     val adminTransport by lazy { apiClient.adminTransport(authInterceptor, deviceSessionId = { expected ->
         authManager.authenticatedDeviceIdentity()?.takeIf {
             it.serverUrl == expected.origin && it.accountId == expected.userId && it.sessionKey == expected.sessionKey

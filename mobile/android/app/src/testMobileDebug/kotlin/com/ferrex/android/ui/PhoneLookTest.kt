@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.admin.ServerSample
+import com.ferrex.android.core.api.PlaysFrom
 import com.ferrex.android.core.appearance.SelectedBackgroundHost
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.browse.BrowseFilterField
@@ -280,6 +281,7 @@ internal class PhoneLookTest {
                 onClearAllCache = {}, onChangeServer = {}, onResetConnection = {}, onRetryWatch = {}, onRetryEpisodes = {},
                 onClearProgress = {}, onMarkMovieWatched = { _, _ -> }, onMarkEpisodeWatched = { _, _ -> },
                 onMarkSeriesWatched = { _, _ -> }, onPlaybackContract = {}, onSave = {}, callerLabel = "library", onConnections = {},
+                playsFrom = if (title is DetailLoadResult.Movie) PlaysFrom("From North TV") else PlaysFrom("North TV does not answer", isAway = true),
             )
         }
 

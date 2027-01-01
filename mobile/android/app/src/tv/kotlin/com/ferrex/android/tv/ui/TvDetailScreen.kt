@@ -60,6 +60,7 @@ import com.ferrex.android.tv.ui.detail.tvSlots
 import com.ferrex.android.tv.ui.detail.tvStart
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -71,10 +72,12 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
+import com.ferrex.android.core.api.PlaysFrom
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.detail.DetailArtRole
@@ -127,6 +130,7 @@ import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.detail.PhoneDetailFollow
 import com.ferrex.android.ui.detail.PhoneDetailRecovery
+import com.ferrex.android.ui.detail.color
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
@@ -190,6 +194,7 @@ internal fun TvMediaDetailScreen(
     onManualWatch: ((() -> kotlinx.coroutines.Deferred<com.ferrex.android.core.watch.ManualWatchOutcome>) -> Unit)? = null,
     placeHost: com.ferrex.android.ui.detail.StoryPlaceHost? = null,
     watchLoading: Boolean = false,
+    playsFrom: PlaysFrom? = null,
 ) {
     val networkEnabled = connectionStatus.networkActionsEnabled
     val ordinaryPage = remember(detailResult, watchState, libraryFreshness, imageResolutions, networkEnabled,
@@ -427,7 +432,7 @@ internal fun TvMediaDetailScreen(
                             when {
                                 page == null -> TvCompactText("Loading details…", TvCompactTextRole.Heading)
                                 page.emptyState != null -> TvCompactText(page.emptyState.title, TvCompactTextRole.Heading)
-                                else -> TvDetailHero(page, detailResult, art, bar, couch, watchState, artwork, onConnections, ::choose) {
+                                else -> TvDetailHero(page, detailResult, playsFrom, art, bar, couch, watchState, artwork, onConnections, ::choose) {
                                     options = TvDetailOptions(page.title, null, bar.more, titleActions = true)
                                 }
                             }
@@ -514,8 +519,8 @@ private fun tvHeroArt(page: DetailPageModel, width: Dp): TvHeroArt? {
 
 /** Title, facts, the first lines of the synopsis and the watch bar: everything needed to press Play. */
 @Composable
-private fun TvDetailHero(page: DetailPageModel, result: DetailLoadResult?, art: TvHeroArt?, bar: DetailWatchBar, couch: TvCouchPage,
-    watchState: WatchRepositoryState, artwork: TvDetailArtwork, onConnections: (() -> Unit)?,
+private fun TvDetailHero(page: DetailPageModel, result: DetailLoadResult?, playsFrom: PlaysFrom?, art: TvHeroArt?, bar: DetailWatchBar,
+    couch: TvCouchPage, watchState: WatchRepositoryState, artwork: TvDetailArtwork, onConnections: (() -> Unit)?,
     onSelect: (WatchBarItem) -> Unit, onMore: () -> Unit) {
     val playing = (bar.primary?.target as? WatchBarTarget.Action)?.action
     val saved = playing?.takeIf { it.kind == DetailPageActionKind.Resume }?.playbackContract?.logicalMediaId?.let(watchState::mediaProgress)
@@ -541,9 +546,9 @@ private fun TvDetailHero(page: DetailPageModel, result: DetailLoadResult?, art: 
             Text(page.title, Modifier.semantics { heading() }, color = ModernBrowseTheme.Text, fontSize = 27.sp, lineHeight = 32.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             // An episode's season and number are in the line above its title.
-            (page.metadata.filter { (it.kind == DetailMetadataKind.Descriptive || it.kind == DetailMetadataKind.AudienceRating) &&
+            TvFacts(page.metadata.filter { (it.kind == DetailMetadataKind.Descriptive || it.kind == DetailMetadataKind.AudienceRating) &&
                 !(page.kind == DetailPageKind.Episode && EpisodeCoordinate.matches(it.label)) }.map { it.label } +
-                result.genres().take(2)).joinToString("  ·  ").takeIf { it.isNotBlank() }?.let { TvCompactText(it, TvCompactTextRole.Control, maxLines = 1) }
+                result.genres().take(2), playsFrom)
             page.overview?.takeIf { it.isNotBlank() }?.let {
                 Text(it, Modifier.widthIn(max = 474.dp), color = ModernBrowseTheme.Text, fontSize = 13.sp, lineHeight = 19.sp,
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -561,6 +566,35 @@ private fun TvDetailHero(page: DetailPageModel, result: DetailLoadResult?, art: 
             // One line under the bar: why the focused control is off, what just happened, or where playback stands.
             TvCompactText(focused?.takeIf { !it.enabled }?.reason ?: page.statusNote ?: listOfNotNull(next, left, watch).joinToString("  ·  "),
                 TvCompactTextRole.Metadata, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2, minLines = 1)
+        }
+    }
+}
+
+private const val Between = "  ·  "
+
+/** The line under the title. Which source plays it stands last, and where there is too little room the facts before it make way, the last ones first. */
+@Composable
+private fun TvFacts(facts: List<String>, from: PlaysFrom?) {
+    val words = from?.words
+    if (words == null) {
+        if (facts.isNotEmpty()) TvCompactText(facts.joinToString(Between), TvCompactTextRole.Control, maxLines = 1)
+        return
+    }
+    Layout(content = {
+        facts.forEach { TvCompactText(it + Between, TvCompactTextRole.Control, maxLines = 1) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val color = from.color(otherwise = ModernBrowseTheme.Text)
+            if (from.isAway) BrowseIcon("warning", Modifier.padding(end = 5.dp), size = 12.dp, tint = color)
+            TvCompactText(words, TvCompactTextRole.Control, maxLines = 2, color = color)
+        }
+    }) { parts, room ->
+        val source = parts.last().measure(room.copy(minWidth = 0, minHeight = 0))
+        var left = room.maxWidth - source.width
+        val line = parts.dropLast(1).map { it.measure(Constraints()) }.takeWhile { left -= it.width; left >= 0 } + source
+        val height = line.maxOf { it.height }
+        layout(line.sumOf { it.width }, height) {
+            var x = 0
+            line.forEach { it.placeRelative(x, (height - it.height) / 2); x += it.width }
         }
     }
 }

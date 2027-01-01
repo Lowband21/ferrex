@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.ferrex.android.core.api.PlaysFrom
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.detail.SampleDetails
@@ -50,6 +51,7 @@ class PhoneDetailWatchBarTest {
     private var following: FollowingCheck? = null
     private val freshness = mutableStateOf<LibraryFreshness?>(null)
     private val connection = mutableStateOf(AuthenticatedConnectionUi(true, false, false, "", "", "Retry", false, true, null))
+    private val playsFrom = mutableStateOf<PlaysFrom?>(null)
     private var retries = 0
     private val catchUp = mutableListOf<PlaybackRouteContract>()
     private val played = mutableListOf<PlaybackRouteContract>()
@@ -379,6 +381,37 @@ class PhoneDetailWatchBarTest {
         assertTrue(marked.isEmpty())
     }
 
+    /** It is the last line beside the poster, and it says everything also where it needs more than one line. */
+    @Test(timeout = 120_000) fun whichSourcePlaysATitleStandsUnderItsGenres() {
+        fun RenderedScreen.top(tag: String) = nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }.boundsInRoot.top
+        // Long names run onto another line instead of ending in dots.
+        fun RenderedScreen.isWhole(words: String) = textLayouts().single { it.layoutInput.text.text == words }
+            .let { text -> !text.didOverflowHeight && (0 until text.lineCount).none(text::isLineEllipsized) }
+        for ((name, page) in listOf("film" to sample.movie(), "series" to sample.series(), "episode" to sample.episodePage())) visit(page) {
+            val title = top("phone-detail-title")
+            assertNull("it plays from this server", says("phone-detail-plays-from"))
+            playsFrom.value = PlaysFrom("From North TV")
+            settle()
+            assertEquals("From North TV", says("phone-detail-plays-from"))
+            val before = if (name == "episode") "phone-detail-metadata" else "phone-detail-genres"
+            assertTrue(top("phone-detail-plays-from") > top(before))
+            assertEquals("what stands above it stays", title, top("phone-detail-title"))
+            picture("source-$name")
+            val long = "North TV and Grandma's old living room server do not answer"
+            playsFrom.value = PlaysFrom(long, isAway = true)
+            settle()
+            assertTrue(isWhole(long))
+            assertStarts(if (name == "film") "Resume" else "Resume S2 E3", says("phone-detail-playback"))
+            picture("source-$name-away-long")
+            playsFrom.value = PlaysFrom("North TV does not answer", isAway = true)
+            settle()
+            picture("source-$name-away")
+            playsFrom.value = PlaysFrom()
+            settle()
+            assertNull(says("phone-detail-plays-from"))
+        }
+    }
+
     private fun assertStarts(expected: String, actual: String?) = assertTrue("expected $expected, not $actual", actual?.startsWith(expected) == true)
 
     @Composable
@@ -387,7 +420,7 @@ class PhoneDetailWatchBarTest {
         CompositionLocalProvider(LocalContentColor provides ModernBrowseTheme.Text, LocalBulkWatchActions provides BulkWatchActions(null, true) { scope, watched -> marked += scope to watched }) {
             PhoneDetailScreen(
                 detailResult = result, watchState = watch, libraryFreshness = freshness.value,
-                watchLoading = watchLoading.value, seriesFollow = following?.control(result),
+                watchLoading = watchLoading.value, seriesFollow = following?.control(result), playsFrom = playsFrom.value,
                 imageResolutions = sample.art, imageLoaderAvailable = true,
                 imageLoader = sample.loader, scope = sample.scope, preparedPlaybackContract = null,
                 connectionStatus = connection.value, actionNotice = null,

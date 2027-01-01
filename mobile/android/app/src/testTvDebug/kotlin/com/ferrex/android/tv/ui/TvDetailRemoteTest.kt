@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.ferrex.android.core.api.PlaysFrom
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.MediaRouteArgs
@@ -46,6 +47,7 @@ class TvDetailRemoteTest {
     private var following: FollowingCheck? = null
     private var watch by mutableStateOf(sample.watching())
     private var watchLoading by mutableStateOf(false)
+    private var playsFrom by mutableStateOf<PlaysFrom?>(null)
     private var connections: (() -> Unit)? = null
     private var offerStory = false
     private var places: com.ferrex.android.ui.detail.StoryPlaceHost? = null
@@ -305,6 +307,36 @@ class TvDetailRemoteTest {
         }
     }
 
+    /** It stands last in the line under the title. Where there is too little room the genres make way, and nothing is cut. */
+    @Test(timeout = 120_000) fun whichSourcePlaysATitleIsNeverCut() {
+        fun RenderedScreen.isWhole(words: String) = textLayouts().single { words in it.layoutInput.text.text }
+            .let { it.multiParagraph.maxIntrinsicWidth <= it.size.width }
+        for ((name, page) in listOf("film" to sample.movie(), "series" to sample.series(), "episode" to sample.episodePage())) visit(page) {
+            val play = requireNotNull(focused())
+            playsFrom = PlaysFrom("From North TV")
+            settle()
+            assertTrue(isWhole("From North TV"))
+            picture("source-$name")
+            playsFrom = PlaysFrom("North TV does not answer", isAway = true)
+            settle()
+            assertTrue(isWhole("North TV does not answer"))
+            assertEquals("the remote stays where it is", play, focused())
+            picture("source-$name-away")
+            playsFrom = null
+            settle()
+        }
+        val long = sample.movie().let { it.copy(detail = it.detail.copy(genres = listOf("Science Fiction & Fantasy", "Action & Adventure"))) }
+        visit(long, rows = 2) {
+            playsFrom = PlaysFrom("From North TV and Grandma's old living room")
+            settle()
+            assertTrue(isWhole("From North TV and Grandma's old living room"))
+            val placed = nodes().filter { it.layoutInfo.isPlaced }.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+            assertTrue("the year stays", "2024  ·  " in placed)
+            assertFalse("the genres make way", "Science Fiction & Fantasy  ·  " in placed)
+            picture("source-film-long")
+        }
+    }
+
     private fun assertStarts(expected: String, actual: String) = assertTrue("expected $expected, not $actual", actual.startsWith(expected))
 
     @Composable
@@ -314,7 +346,7 @@ class TvDetailRemoteTest {
         TvNavigationShell(destination, "Collections", enabled = true, modalVisible = false, headerFocus = remember { FocusRequester() }, onDestination = {},
             back = TvSidebarBack("Back to library", sidebar) { backs++ }, visit = 1uL, onDiagnostics = {}, channelsEnabled = true, onWatchParty = {}) {
             TvMediaDetailScreen(
-                detailResult = shown, watchState = watch, watchLoading = watchLoading, libraryFreshness = LibraryFreshness.Fresh(26, 0L),
+                detailResult = shown, watchState = watch, watchLoading = watchLoading, playsFrom = playsFrom, libraryFreshness = LibraryFreshness.Fresh(26, 0L),
                 imageResolutions = sample.art, imageLoader = sample.loader, scope = sample.scope, playbackNotice = null,
                 connectionStatus = AuthenticatedConnectionUi(true, false, false, "", "", "Retry", false, true, null),
                 onBack = {}, onRetryConnection = {}, onRetryCacheSync = {}, onClearSelectedCache = {}, onClearAllCache = {},

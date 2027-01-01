@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
+import com.ferrex.android.core.api.PlaysFrom
 import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
@@ -104,6 +105,7 @@ class PhoneDetailComposition(
     val onFindPlace: (() -> Unit)? = null,
     val watchLoading: Boolean = false,
     val watchReadIssue: PhoneDetailRecovery? = null,
+    val playsFrom: PlaysFrom? = null,
 )
 /** A control beside the page's Rust actions; [control] says which, so the bar places it. */
 class PhoneDetailSecondaryAction(val control: BarControl, val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
@@ -291,6 +293,7 @@ internal fun PhoneCompactDetail(
                         val metadata = page.metadata.filter { it.kind != DetailMetadataKind.Recovery && it.kind != DetailMetadataKind.WatchState }.map { it.label }.distinct()
                         if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp), modifier = Modifier.testTag("phone-detail-metadata"))
                         if (composition.genres.isNotEmpty()) Text(composition.genres.joinToString(" · "), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), modifier = Modifier.testTag("phone-detail-genres"))
+                        PlaysFromLine(composition.playsFrom)
                         if (policy.inlineSynopsis) page.overview?.takeIf { it.isNotBlank() }?.let {
                             Text(it, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.widthIn(max = 720.dp).testTag("phone-detail-synopsis"))
                         }

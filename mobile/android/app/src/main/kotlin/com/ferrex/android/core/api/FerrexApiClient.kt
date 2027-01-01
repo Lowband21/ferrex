@@ -55,12 +55,17 @@ interface FerrexApi {
     suspend fun currentUser(binding: AuthRequestBinding): ApiResult<CurrentUser>
 }
 
+fun interface PlaysFromTransport {
+    /** [title] is a film, a series, a season or an episode. An older server does not know the question. */
+    suspend fun playsFrom(title: String): ApiResult<PlaysFrom>
+}
+
 class FerrexApiClient(
     private val httpClient: OkHttpClient,
     private val serverConfig: ServerConfig,
     private val json: Json = DefaultJson,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : FerrexApi {
+) : FerrexApi, PlaysFromTransport {
     private val boundClient = httpClient.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
@@ -124,6 +129,9 @@ class FerrexApiClient(
 
     override suspend fun currentUser(binding: AuthRequestBinding): ApiResult<CurrentUser> =
         get(binding.baseUrl, Routes.USERS_ME, binding)
+
+    override suspend fun playsFrom(title: String): ApiResult<PlaysFrom> =
+        get(serverConfig.serverUrl, "/api/v1/media/$title/from")
 
     private suspend inline fun <reified T> get(
         baseUrl: String,

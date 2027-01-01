@@ -22,6 +22,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.ferrex.android.core.collections.CollectionSaveController
+import com.ferrex.android.core.api.PlaysFromTransport
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.navigation.ContentAccessGate
 import com.ferrex.android.core.connection.ConnectionHost
@@ -109,6 +110,7 @@ internal fun TvFerrexNavGraph(
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
+    playsFromTransport: PlaysFromTransport? = null,
     playbackTicketTransport: PlaybackTicketTransport? = null,
     playbackStreamUrlFactory: PlaybackStreamUrlFactory? = null,
     playbackProgressReporter: PlaybackProgressReporter? = null,
@@ -243,6 +245,7 @@ internal fun TvFerrexNavGraph(
             watchRepository = watchRepository,
             watchStateInvalidationBus = watchStateInvalidationBus,
             playbackSession = playbackSession,
+            playsFromTransport = playsFromTransport,
             playbackTicketTransport = playbackTicketTransport,
             playbackStreamUrlFactory = playbackStreamUrlFactory,
             playbackProgressReporter = playbackProgressReporter,

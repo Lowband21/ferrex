@@ -11,6 +11,7 @@ import com.ferrex.android.tv.ui.channels.inspectableTurn
 
 import com.ferrex.android.tv.ui.channels.TvCollectionLayoutState
 
+import com.ferrex.android.core.api.PlaysFromTransport
 import com.ferrex.android.core.appearance.SelectedBackgroundHost
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.createSavedStateHandle
@@ -128,6 +129,7 @@ internal fun TvHomeScreen(
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
     playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel? = null,
+    playsFromTransport: PlaysFromTransport? = null,
     playbackTicketTransport: PlaybackTicketTransport? = null,
     playbackStreamUrlFactory: PlaybackStreamUrlFactory? = null,
     playbackProgressReporter: PlaybackProgressReporter? = null,
@@ -673,6 +675,8 @@ internal fun TvHomeScreen(
         (childScreen as? TvHomeChild.Detail)?.route == detail?.route && playbackSession?.activeRoute == null && watchReadAuthorityCurrent()
     val detailWatchLoading = com.ferrex.android.ui.detail.rememberDetailWatchLoading(
         watchRepository, detailResult, watchDetailVisit) { detailWatchCurrent(detailResult) }
+    val playsFrom = com.ferrex.android.ui.detail.rememberPlaysFrom(playsFromTransport, state.sessionKey, detailScreen?.route?.mediaId,
+        reachable = !playerVisible && detailConnectionUi.networkActionsEnabled)
     LaunchedEffect(watchStateInvalidationBus, watchRepository, detailResult, watchDetailVisit) {
         watchStateInvalidationBus?.events?.collect {
             watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
@@ -1728,6 +1732,7 @@ internal fun TvHomeScreen(
             onSave = if (collectionSaveController != null && CollectionMediaId.saveTarget(screen.route) != null) { { saveDetail(screen) } } else null,
             follow = detailFollow,
             watchLoading = detailWatchLoading,
+            playsFrom = playsFrom,
             retainedCouch = currentDetailCouch,
             onLeaveToSidebar = { runCatching { sidebarBack.requestFocus() } },
             retainedScrollState = currentDetailScroll,

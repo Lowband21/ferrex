@@ -132,6 +132,13 @@ data class RefreshRequest(
     @SerialName("refresh_token") val refreshToken: String,
 )
 
+/** Which source plays a title, in the server's words. There are none while the server plays a file of its own. */
+@Serializable
+data class PlaysFrom(
+    val words: String? = null,
+    @SerialName("is_away") val isAway: Boolean = false,
+)
+
 @Serializable
 data class CurrentUser(
     val id: String,

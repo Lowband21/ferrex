@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
                         collectionViewQueryReader = dependencies.collectionViewQueryReader,
                         collectionViewQueryOwner = dependencies.collectionViewQueryOwner,
                         collectionOccurrenceResolver = dependencies.collectionOccurrenceResolver,
+                        playsFromTransport = dependencies.playsFromTransport,
                         playbackTicketTransport = dependencies.playbackTicketTransport,
                         playbackStreamUrlFactory = dependencies.playbackStreamUrlFactory,
                         playbackProgressReporter = dependencies.playbackProgressReporter,

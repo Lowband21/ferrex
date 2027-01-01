@@ -111,6 +111,7 @@ class TvMainActivity : ComponentActivity() {
                     continueWatchingRepository = dependencies.continueWatchingRepository,
                     watchRepository = dependencies.watchRepository,
                     watchStateInvalidationBus = dependencies.watchStateInvalidationBus,
+                    playsFromTransport = dependencies.playsFromTransport,
                     playbackTicketTransport = dependencies.playbackTicketTransport,
                     playbackStreamUrlFactory = dependencies.playbackStreamUrlFactory,
                     playbackProgressReporter = dependencies.playbackProgressReporter,

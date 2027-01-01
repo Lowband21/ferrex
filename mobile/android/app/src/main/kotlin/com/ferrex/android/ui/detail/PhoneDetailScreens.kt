@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import com.ferrex.android.core.api.PlaysFrom
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.detail.DetailPageAction
@@ -102,6 +103,7 @@ internal fun PhoneDetailScreen(
     onCatchUp: ((PlaybackRouteContract) -> Unit)? = null,
     placeHost: StoryPlaceHost? = null,
     watchLoading: Boolean = false,
+    playsFrom: PlaysFrom? = null,
 ) {
     val bulkActions = com.ferrex.android.ui.watch.LocalBulkWatchActions.current
     val surfacedFreshness = remember(libraryFreshness, connectionStatus.visible) {
@@ -278,6 +280,7 @@ internal fun PhoneDetailScreen(
                         is DetailLoadResult.Series -> detailResult.detail.series.genres
                         else -> emptyList()
                     },
+                    playsFrom = playsFrom,
                     onBack = onBack, onSave = onSave, saveEnabled = connectionStatus.networkActionsEnabled,
                     recovery = listOfNotNull(manualRecovery, seriesFollow?.recovery),
                     watchLoading = checkingWatch,

@@ -121,6 +121,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import com.ferrex.android.core.home.*
+import com.ferrex.android.core.api.PlaysFromTransport
 import com.ferrex.android.core.appearance.SelectedBackgroundHost
 import okhttp3.OkHttpClient
 
@@ -161,6 +162,7 @@ internal fun PhoneHomeScreen(
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
     playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel? = null,
+    playsFromTransport: PlaysFromTransport? = null,
     playbackTicketTransport: PlaybackTicketTransport? = null,
     playbackStreamUrlFactory: PlaybackStreamUrlFactory? = null,
     playbackProgressReporter: PlaybackProgressReporter? = null,
@@ -903,6 +905,8 @@ internal fun PhoneHomeScreen(
         }
     val detailWatchLoading = com.ferrex.android.ui.detail.rememberDetailWatchLoading(
         watchRepository, detailResult, watchDetailVisit) { detailWatchCurrent(detailResult) }
+    val playsFrom = com.ferrex.android.ui.detail.rememberPlaysFrom(playsFromTransport, state.sessionKey, selectedDetailRoute?.mediaId,
+        reachable = !playerVisible && detailConnectionUi.networkActionsEnabled)
     LaunchedEffect(watchStateInvalidationBus, watchRepository, detailResult, watchDetailVisit, globalWatchPort) {
         watchStateInvalidationBus?.events?.collect {
             watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
@@ -1724,6 +1728,7 @@ internal fun PhoneHomeScreen(
                 }?.let { callerTitle.value } ?: collectionState.inspection?.title ?: if (selectedDestination == PhoneShellDestination.Libraries) "Browse" else selectedDestination.label,
                 seriesFollow = loadedSeriesFollow,
                 watchLoading = detailWatchLoading,
+                playsFrom = playsFrom,
                 onSave = if (collectionSaveController != null && (detailResult is DetailLoadResult.Movie || detailResult is DetailLoadResult.Series)) ({ saveCurrentDetail(detailResult.route) }) else null,
             )
             }

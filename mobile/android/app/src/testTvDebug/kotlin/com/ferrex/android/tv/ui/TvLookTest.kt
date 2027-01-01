@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.api.PlaysFrom
 import com.ferrex.android.core.appearance.SelectedBackgroundHost
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.auth.tv.TvSignInStage
@@ -265,6 +266,7 @@ internal class TvLookTest {
                 onBulkWatch = { _, _ -> }, bulkWatchAvailable = true, onPlaybackContract = {}, onOpenDetail = {},
                 onOpenDiagnostics = {}, onSave = {}, onConnections = {}, onLeaveToSidebar = { sidebar.requestFocus() },
                 retainedCouch = remember { TvCouchPage() },
+                playsFrom = if (title is DetailLoadResult.Movie) PlaysFrom("From North TV") else PlaysFrom("North TV does not answer", isAway = true),
             )
         }
     }

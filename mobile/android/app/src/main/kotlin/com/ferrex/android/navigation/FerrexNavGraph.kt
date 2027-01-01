@@ -18,6 +18,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.ferrex.android.core.api.PlaysFromTransport
 import com.ferrex.android.core.appearance.selectedBackground
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.collections.CollectionSaveController
@@ -87,6 +88,7 @@ internal fun FerrexNavGraph(
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
+    playsFromTransport: PlaysFromTransport? = null,
     playbackTicketTransport: PlaybackTicketTransport? = null,
     playbackStreamUrlFactory: PlaybackStreamUrlFactory? = null,
     playbackProgressReporter: PlaybackProgressReporter? = null,
@@ -230,6 +232,7 @@ internal fun FerrexNavGraph(
                         watchRepository = watchRepository,
                         watchStateInvalidationBus = watchStateInvalidationBus,
                         playbackSession = playbackSession,
+                        playsFromTransport = playsFromTransport,
                         playbackTicketTransport = playbackTicketTransport,
                         playbackStreamUrlFactory = playbackStreamUrlFactory,
                         playbackProgressReporter = playbackProgressReporter,
