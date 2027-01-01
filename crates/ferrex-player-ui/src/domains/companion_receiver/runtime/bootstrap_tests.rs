@@ -292,8 +292,10 @@ async fn fresh_idle_startup_publishes_startable_native_state_without_history() {
             }
             if fail_registration && !runtime.process_registered && saw_failure {
                 assert!(
-                    warning.is_some(),
-                    "publication cannot claim registration succeeded"
+                    warning.is_none()
+                        && displayed.is_none()
+                        && !runtime.process_ready,
+                    "automatic registration retries must stay silent and keep the remote gate closed"
                 );
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -301,7 +303,7 @@ async fn fresh_idle_startup_publishes_startable_native_state_without_history() {
         assert_eq!(saw_failure, fail_registration);
         assert!(
             warning.is_none() && displayed.is_none(),
-            "registration after publication clears its own retry warning"
+            "registration after publication needs no notification"
         );
         let facts = http.facts.lock().unwrap();
         assert_eq!(facts.snapshots.len(), 1);
@@ -391,8 +393,10 @@ async fn fresh_idle_restart_publishes_before_retiring_predecessor_and_is_startab
         let facts = http.facts.lock().unwrap();
         if saw_failure && !facts.closed {
             assert!(
-                warning.is_some(),
-                "publication alone cannot clear an unresolved closure warning"
+                warning.is_none()
+                    && displayed.is_none()
+                    && !runtime.process_ready,
+                "retries keep waiting for closure without asking the viewer to intervene"
             );
         }
         if facts.closed
@@ -416,7 +420,7 @@ async fn fresh_idle_restart_publishes_before_retiring_predecessor_and_is_startab
     );
     assert!(
         warning.is_none() && displayed.is_none(),
-        "only successful recovery clears its warning"
+        "automatic recovery stays silent"
     );
     assert!(
         runtime

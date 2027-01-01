@@ -15,8 +15,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Payloads are never sent through the persistent image or video caches. */
-internal class CatalogFailure(val status: Int? = null) : IOException("Catalog request failed") {
+internal class CatalogFailure(val status: Int? = null, private val unreachable: Boolean = false) : IOException("Catalog request failed") {
     val expired get() = status == 401 || status == 403 || status == 404 || status == 410
+    val temporary get() = unreachable || status in setOf(408, 425, 429, 500, 502, 503, 504)
 }
 internal class CatalogChunk(
     val bytes: ByteArray,
@@ -45,7 +46,7 @@ internal class CatalogNetwork(
         return when (result) {
             is LibraryIndexResult.Success -> result.value
             is LibraryIndexResult.Unsupported -> throw CatalogFailure(426)
-            is LibraryIndexResult.Failure -> throw CatalogFailure(result.status)
+            is LibraryIndexResult.Failure -> throw CatalogFailure(result.status, result.unreachable)
             else -> throw CatalogFailure()
         }
     }

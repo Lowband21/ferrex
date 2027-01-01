@@ -871,6 +871,16 @@ internal class CatalogBrowser(
         playTarget(parent, target, start)
     }
 
+    // A missed periodic read can wait for the next tick under the same live grant.
+    // Never suppress a refusal, a malformed response or a required reload after
+    // the server has told us the displayed page changed.
+    private suspend fun probe(request: CatalogRequestHandle): CatalogResult? = try {
+        network.send(request)
+    } catch (failure: CatalogFailure) {
+        if (!failure.temporary || !network.current()) throw failure
+        null
+    }
+
     suspend fun act(shown: CatalogVisit, command: CatalogCommand, background: Boolean = false) {
         if (closed || shown != nav.visit()) return
         val failure = if (background || command == CatalogCommand.Check) CatalogNoticeKind.Warning else CatalogNoticeKind.FailedAction
@@ -928,7 +938,7 @@ internal class CatalogBrowser(
         if (checking && (shown.route == CatalogRoute.Create || shown.route is CatalogRoute.Sharing)) {
             val read = pages.lastOrNull() ?: return
             try {
-                network.send(read)
+                probe(read)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1049,7 +1059,10 @@ internal class CatalogBrowser(
                 } else load()
                 else -> first()
             }
-            var reply = request?.let { network.send(it) }
+            var reply = request?.let {
+                if (checking) probe(it) ?: return
+                else network.send(it)
+            }
             currentCoroutineContext().ensureActive()
             if (!current(token)) return
             var reload = false

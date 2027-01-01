@@ -67,8 +67,7 @@ fn apply(state: &mut State, message: LibraryMessage) {
 }
 
 #[tokio::test]
-async fn scan_monitor_transport_denial_is_scoped_and_server_failures_remain_visible()
- {
+async fn scan_monitor_denial_is_scoped_and_poll_failures_stay_diagnostic() {
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -81,7 +80,7 @@ async fn scan_monitor_transport_denial_is_scoped_and_server_failures_remain_visi
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
     let server = std::thread::spawn(move || {
-        for status in [403, 200, 500] {
+        for status in [403, 200, 500, 500, 200] {
             let deadline = std::time::Instant::now() + Duration::from_secs(15);
             let mut socket = loop {
                 if let Ok((socket, _)) = listener.accept() {
@@ -147,16 +146,29 @@ async fn scan_monitor_transport_denial_is_scoped_and_server_failures_remain_visi
     apply(&mut state, message);
     assert!(
         state
-            .domains
-            .ui
-            .state
-            .error_message
-            .as_ref()
+            .scan_monitor
+            .last_error
+            .as_deref()
             .unwrap()
             .contains("500")
     );
+    assert!(state.domains.ui.state.error_message.is_none());
+    state.domains.ui.state.error_message = Some("Save failed".into());
+    let message = response(fetch(&mut state)).await;
+    apply(&mut state, message);
     assert!(state.scan_monitor.last_error.is_some());
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        state.domains.ui.state.error_message.as_deref(),
+        Some("Save failed")
+    );
+    let message = response(fetch(&mut state)).await;
+    apply(&mut state, message);
+    assert!(state.scan_monitor.last_error.is_none());
+    assert_eq!(
+        state.domains.ui.state.error_message.as_deref(),
+        Some("Save failed")
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
     server.join().unwrap();
 }
 

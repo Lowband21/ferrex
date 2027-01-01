@@ -16,14 +16,19 @@ use crate::{
     common::messages::{DomainMessage, DomainUpdateResult},
     domains::{
         search::keyboard::TenFootKeyboardKey as Key,
-        ui::{messages::UiMessage, types::ViewState},
+        ui::{
+            feedback_ui::alerts::Alert, messages::UiMessage, types::ViewState,
+        },
     },
     state::State,
 };
 use ferrex_core::api::types::broadcast::*;
 use ferrex_player_api::{
     broadcast::BroadcastApi,
-    channels::{PersonalChannelError, PersonalDelivery},
+    channels::{
+        PersonalChannelCode, PersonalChannelError, PersonalDelivery,
+        PersonalResult,
+    },
 };
 use iced::Task;
 use std::time::Duration;
@@ -199,6 +204,12 @@ impl Draft {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct GuideRead {
+    id: Uuid,
+    automatic: bool,
+}
+
 #[derive(Default, Debug)]
 pub struct Live {
     pub open: bool,
@@ -218,8 +229,9 @@ pub struct Live {
     draft: Option<Draft>,
     confirmation: Option<(String, Command)>,
     error: Option<String>,
-    notice: Option<String>,
-    loading: Option<Uuid>,
+    read_error: Option<String>,
+    refresh_failed: bool,
+    loading: Option<GuideRead>,
     writing: Option<Uuid>,
     uncertain: Option<Command>,
     visit: Uuid,
@@ -257,8 +269,8 @@ pub enum Message {
     Send(Command),
     Loaded(
         Uuid,
-        Result<Box<Guide>, String>,
-        Result<Option<Box<Recorder>>, String>,
+        PersonalResult<Box<Guide>>,
+        PersonalResult<Option<Box<Recorder>>>,
     ),
     Wrote(Uuid, Command, Result<Box<Recorder>, (String, bool)>),
     Player(playback::Action),
@@ -301,6 +313,42 @@ fn explain(error: &PersonalChannelError) -> String {
 }
 
 impl Live {
+    pub(crate) fn saving(&self) -> bool {
+        self.open && self.writing.is_some()
+    }
+
+    fn show_loading(&self) -> bool {
+        self.loading.is_some_and(|read| !read.automatic)
+    }
+
+    pub(crate) fn alerts(&self, all: &mut Vec<Alert>) {
+        if self.search.is_some() || self.confirmation.is_some() {
+            return;
+        }
+        if let Some(error) = &self.error {
+            let mut alert = Alert::new("Live TV", error).about(self.visit);
+            if let Some(command) = &self.uncertain {
+                alert = alert.ui(
+                    "Retry same request",
+                    "live-retry-schedule",
+                    ui(Message::Send(command.clone())),
+                );
+            }
+            all.push(alert);
+        }
+        if self.draft.is_none()
+            && let Some(error) = &self.read_error
+        {
+            all.push(
+                Alert::new("Live TV", error).about(self.visit).quietly().ui(
+                    "Refresh",
+                    "live-retry-read",
+                    ui(Message::Refresh),
+                ),
+            );
+        }
+    }
+
     fn query(&self) -> GuideQuery {
         GuideQuery {
             start: self.start,
@@ -325,7 +373,7 @@ impl Live {
         self.start = None;
         self.guide = None;
         self.error = None;
-        self.notice = None;
+        self.read_error = None;
     }
     fn station(&self, channel: Uuid) -> Option<&Station> {
         self.guide
@@ -478,10 +526,14 @@ impl Live {
     }
 }
 
-fn refresh(state: &mut State) -> Task<DomainMessage> {
+fn refresh(state: &mut State, automatic: bool) -> Task<DomainMessage> {
     let Some(api) = state.api_service.broadcast_api() else {
-        live_mut(state).error =
-            Some("This player has no connection to Live TV.".into());
+        let s = live_mut(state);
+        s.refresh_failed = true;
+        if !automatic {
+            s.read_error =
+                Some("This player has no connection to Live TV.".into());
+        }
         return Task::none();
     };
     let id = Uuid::new_v4();
@@ -489,28 +541,31 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
     if s.writing.is_some() {
         return Task::none();
     }
-    s.loading = Some(id);
+    if !automatic {
+        s.read_error = None;
+    }
+    s.loading = Some(GuideRead { id, automatic });
     let query = s.query();
     task(
         epoch(state),
         async move {
-            let guide = api
-                .guide(query)
-                .await
-                .map(Box::new)
-                .map_err(|e| explain(&e));
+            let guide = api.guide(query).await.map(Box::new);
             let recorder = if matches!(&guide,Ok(g) if g.sources.is_empty() && !g.recordings_available)
             {
                 Ok(None)
             } else {
-                api.recorder()
-                    .await
-                    .map(|r| Some(Box::new(r)))
-                    .map_err(|e| explain(&e))
+                api.recorder().await.map(|r| Some(Box::new(r)))
             };
             if !api.current() {
                 return (
-                    Err("Sign in again to refresh Live TV.".into()),
+                    Err(PersonalChannelError {
+                        code: PersonalChannelCode::Authentication,
+                        delivery: PersonalDelivery::ReadOnly,
+                        status: Some(401),
+                        message: Some(
+                            "Sign in again to refresh Live TV.".into(),
+                        ),
+                    }),
                     Ok(None),
                 );
             }
@@ -523,7 +578,7 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
 fn poll(state: &State) -> Task<DomainMessage> {
     let s = live(state);
     let visit = s.visit;
-    let interval = if s.error.is_none()
+    let interval = if !s.refresh_failed
         && s.guide.as_ref().is_none_or(|g| g.initializing)
     {
         3
@@ -566,13 +621,12 @@ pub(super) fn update(
             s.visit = Uuid::new_v4();
             s.error = None;
             return DomainUpdateResult::task(Task::batch([
-                refresh(state),
+                refresh(state, false),
                 poll(state),
             ]));
         }
         Go(page) => {
             s.go(page);
-            s.notice = None;
             return empty();
         }
         Back => {
@@ -744,23 +798,37 @@ pub(super) fn update(
                     s.draft = None;
                     s.error = None;
                     s.uncertain = None;
-                    match command {
+                    let confirmation = match command {
                         Command::Preference { .. } => {
-                            return DomainUpdateResult::task(refresh(state));
+                            return DomainUpdateResult::task(refresh(
+                                state, false,
+                            ));
                         }
                         Command::Schedule { .. } => {
                             s.go(Page::Library(Filter::All));
-                            s.notice=Some("Schedule saved. Check the upcoming list for conflicts.".into());
+                            "Schedule saved. Check the upcoming list for conflicts."
                         }
-                        Command::CancelRule { .. } => s.go(Page::Rules),
+                        Command::CancelRule { .. } => {
+                            s.go(Page::Rules);
+                            return empty();
+                        }
                         Command::Delete { .. } => {
                             s.go(Page::Library(s.filter));
-                            s.notice=Some("Moved to trash. Restore it there before it expires.".into());
+                            "Moved to trash. Restore it there before it expires."
                         }
                         Command::Restore { .. } => {
-                            s.go(Page::Library(Filter::All))
+                            s.go(Page::Library(Filter::All));
+                            return empty();
                         }
-                        _ => s.notice = Some("Recording updated.".into()),
+                        _ => "Recording updated.",
+                    };
+                    if s.open {
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .toast_manager
+                            .success(confirmation);
                     }
                 }
                 Err((e, uncertain)) => {
@@ -779,11 +847,26 @@ pub(super) fn update(
             return empty();
         }
         Loaded(id, guide, recorder) => {
-            if s.loading != Some(id) {
+            let Some(read) = s.loading.filter(|read| read.id == id) else {
                 return empty();
-            }
+            };
             s.loading = None;
-            s.error = guide.as_ref().err().or(recorder.as_ref().err()).cloned();
+            // A poll can resolve a previous read failure. It cannot tell
+            // whether a recording command was accepted or replace its retry.
+            s.refresh_failed = guide.is_err() || recorder.is_err();
+            if !s.refresh_failed {
+                s.read_error = None;
+            } else if let Some(error) = guide
+                .as_ref()
+                .err()
+                .into_iter()
+                .chain(recorder.as_ref().err())
+                .find(|e| {
+                    !read.automatic || matches!(e.status, Some(401 | 403 | 404))
+                })
+            {
+                s.read_error = Some(explain(error));
+            }
             if let Ok(guide) = guide {
                 s.guide = Some(*guide)
             }
@@ -802,7 +885,7 @@ pub(super) fn update(
                 && s.confirmation.is_none()
                 && matches!(state.domains.ui.state.view, ViewState::Channels)
             {
-                refresh(state)
+                refresh(state, true)
             } else {
                 Task::none()
             };
@@ -813,7 +896,7 @@ pub(super) fn update(
         }
         Refresh => {}
     }
-    DomainUpdateResult::task(refresh(state))
+    DomainUpdateResult::task(refresh(state, false))
 }
 
 #[cfg(test)]
@@ -995,6 +1078,70 @@ pub(crate) mod tests {
             }
         ));
         assert!(s.begin(id, Some(Uuid::new_v4()), Plan::Once).is_none());
+    }
+
+    #[tokio::test]
+    async fn polls_leave_the_guide_and_failed_recording_action_alone() {
+        use crate::domains::ui::{feedback_ui::alerts, windows::WindowKind};
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.is_authenticated = true;
+        state.domains.ui.state.view = ViewState::Channels;
+        let (s, station, airing) = fixture();
+        let guide = s.guide.clone().unwrap();
+        *live_mut(&mut state) = s;
+        let failed = |status| PersonalChannelError {
+            status: Some(status),
+            ..PersonalChannelError::protocol(PersonalDelivery::ReadOnly)
+        };
+        let complete = |state: &mut State, automatic, result, recorder| {
+            let id = Uuid::new_v4();
+            live_mut(state).loading = Some(GuideRead { id, automatic });
+            assert_eq!(live(state).show_loading(), !automatic);
+            drop(update(state, Message::Loaded(id, result, recorder)));
+            alerts::reconcile(state);
+        };
+        for _ in 0..3 {
+            complete(&mut state, true, Err(failed(503)), Ok(None));
+            assert!(live(&state).refresh_failed);
+            assert_eq!(live(&state).guide.as_ref(), Some(&guide));
+            assert_eq!(alerts::count(&state), 0);
+            assert!(!alerts::covers_input(&state));
+        }
+        // A recorder access failure still matters if the guide itself is offline.
+        complete(&mut state, true, Err(failed(503)), Err(failed(403)));
+        assert_eq!(live(&state).read_error, Some(explain(&failed(403))));
+        assert_eq!(alerts::count(&state), 1);
+        complete(&mut state, false, Err(failed(503)), Ok(None));
+        let manual = live(&state).read_error.clone();
+        assert!(manual.is_some());
+        complete(&mut state, true, Err(failed(500)), Ok(None));
+        assert_eq!(live(&state).read_error, manual);
+        let command = live(&state)
+            .begin(station, Some(airing), Plan::Series)
+            .unwrap()
+            .command()
+            .unwrap();
+        let id = Uuid::new_v4();
+        live_mut(&mut state).writing = Some(id);
+        drop(update(
+            &mut state,
+            Message::Wrote(
+                id,
+                command.clone(),
+                Err(("No receipt".into(), true)),
+            ),
+        ));
+        complete(&mut state, true, Ok(Box::new(guide)), Ok(None));
+        assert!(!live(&state).refresh_failed);
+        assert!(live(&state).read_error.is_none());
+        assert_eq!(live(&state).uncertain.as_ref(), Some(&command));
+        assert!(alerts::covers_input(&state));
+        let mut screen = iced_test::Simulator::new(alerts::compose(
+            &state,
+            WindowKind::Main,
+            view(&state).map(DomainMessage::Ui),
+        ));
+        assert!(screen.find("Retry same request").is_ok());
     }
 
     #[tokio::test]

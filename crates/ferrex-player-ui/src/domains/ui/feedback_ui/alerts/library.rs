@@ -34,13 +34,10 @@ pub(super) fn collect(state: &State, all: &mut Vec<Alert>) {
     if let Some(words) =
         ui.error_message.as_deref().filter(|s| !s.trim().is_empty())
     {
-        let alert = Alert::new("Library", words)
-            .on_close("library-dismiss-error", FeedbackMessage::ClearError);
-        all.push(if state.scan_monitor.last_error.as_deref() == Some(words) {
-            alert.quietly()
-        } else {
-            alert
-        });
+        all.push(
+            Alert::new("Library", words)
+                .on_close("library-dismiss-error", FeedbackMessage::ClearError),
+        );
     }
     match tenfoot::route(state) {
         Some(tenfoot::Route::Browse(id)) => {

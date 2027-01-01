@@ -16,6 +16,28 @@ private func broadcastSample() throws -> [String: Any] {
 }
 
 final class BroadcastTests: XCTestCase {
+    @MainActor
+    func testGuideRetriesBackOffSilentlyAndKeepAccessAndForegroundFailures() {
+        var refresh = BroadcastRefresh()
+        for failure in [NativeRequestError.unreachable, .http(status: 503), .closed] {
+            refresh.finish(failure, automatic: true)
+            XCTAssertTrue(refresh.failed)
+            XCTAssertNil(refresh.issue)
+        }
+        refresh.finish(NativeRequestError.http(status: 403), automatic: true)
+        XCTAssertNotNil(refresh.issue)
+        refresh.finish(nil, automatic: true)
+        XCTAssertFalse(refresh.failed)
+        XCTAssertNil(refresh.issue)
+        refresh.finish(NativeRequestError.http(status: 503), automatic: false)
+        let issue = refresh.issue
+        XCTAssertNotNil(issue)
+        refresh.finish(NativeRequestError.unreachable, automatic: true)
+        XCTAssertEqual(refresh.issue, issue)
+        refresh.finish(nil, automatic: true)
+        XCTAssertNil(refresh.issue)
+    }
+
     func testPublicationAndFilingMatchTheServerSeriesFixture() throws {
         let sample = try broadcastSample()
         func response<T: Decodable>(_ name: String, _ type: T.Type) throws -> T {

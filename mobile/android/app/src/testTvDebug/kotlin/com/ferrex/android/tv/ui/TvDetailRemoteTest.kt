@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.MediaRouteArgs
@@ -16,8 +18,10 @@ import com.ferrex.android.core.detail.SampleDetails
 import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.watch.BulkWatchScope
+import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.tv.ui.detail.TvCouchPage
 import com.ferrex.android.ui.RenderedScreen
+import com.ferrex.android.ui.detail.FollowingCheck
 import com.ferrex.android.ui.detail.PhoneDetailFollow
 import com.ferrex.android.ui.theme.FerrexTheme
 import org.junit.Assert.assertEquals
@@ -39,6 +43,9 @@ class TvDetailRemoteTest {
     private val sample = SampleDetails()
     private var backs = 0
     private var follows = 0
+    private var following: FollowingCheck? = null
+    private var watch by mutableStateOf(sample.watching())
+    private var watchLoading by mutableStateOf(false)
     private var connections: (() -> Unit)? = null
     private var offerStory = false
     private var places: com.ferrex.android.ui.detail.StoryPlaceHost? = null
@@ -57,6 +64,17 @@ class TvDetailRemoteTest {
     }
 
     private fun RenderedScreen.go(vararg keys: Int): String { press(*keys); return requireNotNull(focused()) { "nothing has focus" } }
+
+    @Test(timeout = 120_000) fun aLoadingTitleHasNoWarningOrRetryAndFocusArrivesOnPlay() {
+        RenderedScreen { TvUiScaled(3) { Page() } }.use { screen ->
+            assertTrue(screen.visible("Loading details…"))
+            assertFalse(screen.visible("Loading the selected title"))
+            assertFalse(screen.visible("Retry"))
+            shown = sample.series()
+            screen.settle()
+            assertStarts("Resume S2 E3", requireNotNull(screen.focused()))
+        }
+    }
 
     /**
      * The page opens on its title with Play focused. Down lands on the season being watched, then on the
@@ -156,6 +174,55 @@ class TvDetailRemoteTest {
         }
     }
 
+    @Test(timeout = 120_000) fun followingReadsKeepRemoteFocusAndOnlyMoreOffersARecheck() {
+        val check = FollowingCheck()
+        following = check
+        visit(sample.series()) {
+            fun focusedBounds() = nodes().single {
+                it.config.getOrNull(SemanticsProperties.Focused) == true
+            }.boundsInRoot
+            val before = focusedBounds()
+            assertStarts("Resume S2 E3", requireNotNull(focused()))
+            assertEquals(1, check.checks)
+            check.succeed()
+            settle()
+            resumeVisit()
+            assertEquals(2, check.checks)
+            check.fail()
+            settle()
+            assertStarts("Resume S2 E3", requireNotNull(focused()))
+            assertEquals(before, focusedBounds())
+            picture("tv-series-following-unavailable")
+            assertTrue(says("tv-sidebar:issues") == null)
+            assertStarts("More options", go(RIGHT, RIGHT, RIGHT))
+            assertStarts("Start series over", go(OK))
+            assertStarts("Check Following", go(DOWN))
+            press(OK)
+            assertEquals(3, check.checks)
+            assertEquals(0, check.writes)
+            assertStarts("More options", requireNotNull(focused()))
+            assertTrue(played.isEmpty())
+        }
+    }
+
+    @Test(timeout = 120_000) fun missingProgressOnlyEntersIssuesAfterLoadingAndLeavesOnRecovery() {
+        watchLoading = true
+        watch = WatchRepositoryState()
+        visit(sample.series()) {
+            val focus = requireNotNull(focused())
+            assertTrue(says("tv-sidebar:issues") == null)
+            assertFalse(visible("Watch progress unavailable"))
+            watchLoading = false
+            settle()
+            assertFalse(visible("Watch progress unavailable"))
+            assertStarts("Review issues (1)", requireNotNull(says("tv-sidebar:issues")))
+            assertEquals(focus, focused())
+            watch = sample.watching()
+            settle()
+            assertTrue(says("tv-sidebar:issues") == null)
+        }
+    }
+
     /** What a series offers beyond the row, Follow among it, is one press behind `⋯` in full names. */
     @Test(timeout = 120_000) fun aSeriesKeepsTheRestBehindMore() = visit(sample.series()) {
         assertStarts("More options", go(RIGHT, RIGHT, RIGHT))
@@ -241,13 +308,13 @@ class TvDetailRemoteTest {
     private fun assertStarts(expected: String, actual: String) = assertTrue("expected $expected, not $actual", actual.startsWith(expected))
 
     @Composable
-    private fun Page() = FerrexTheme {
+    private fun Page() = FerrexTheme(tv = true) {
         val sidebar = remember { FocusRequester() }
         val couch = remember { TvCouchPage() }
         TvNavigationShell(destination, "Collections", enabled = true, modalVisible = false, headerFocus = remember { FocusRequester() }, onDestination = {},
             back = TvSidebarBack("Back to library", sidebar) { backs++ }, visit = 1uL, onDiagnostics = {}, channelsEnabled = true, onWatchParty = {}) {
             TvMediaDetailScreen(
-                detailResult = shown, watchState = sample.watching(), libraryFreshness = LibraryFreshness.Fresh(26, 0L),
+                detailResult = shown, watchState = watch, watchLoading = watchLoading, libraryFreshness = LibraryFreshness.Fresh(26, 0L),
                 imageResolutions = sample.art, imageLoader = sample.loader, scope = sample.scope, playbackNotice = null,
                 connectionStatus = AuthenticatedConnectionUi(true, false, false, "", "", "Retry", false, true, null),
                 onBack = {}, onRetryConnection = {}, onRetryCacheSync = {}, onClearSelectedCache = {}, onClearAllCache = {},
@@ -264,7 +331,8 @@ class TvDetailRemoteTest {
                         shown = it.copy(route = it.route.copy(selectedSeasonId = route.selectedSeasonId)) }
                 },
                 onOpenDiagnostics = {}, onSave = if (shown is DetailLoadResult.Episode) null else ({}),
-                follow = if (shown is DetailLoadResult.Series) PhoneDetailFollow("Follow", true, { follows++ }, null) else null,
+                follow = if (following != null) following?.control(shown)
+                    else if (shown is DetailLoadResult.Series) PhoneDetailFollow("Follow", true, { follows++ }, null) else null,
                 onConnections = connections,
                 onLeaveToSidebar = { sidebar.requestFocus() }, retainedCouch = couch,
             )

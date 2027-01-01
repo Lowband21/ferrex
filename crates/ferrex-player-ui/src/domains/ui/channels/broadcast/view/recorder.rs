@@ -26,7 +26,7 @@ pub(super) fn recordings<'a>(
     let Some(r) = &s.recorder else {
         return c
             .muted(
-                if s.loading.is_some() {
+                if s.show_loading() {
                     "Loading recordings…"
                 } else {
                     "Live TV is unavailable."

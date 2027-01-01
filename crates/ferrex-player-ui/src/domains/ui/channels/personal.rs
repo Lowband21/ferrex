@@ -910,7 +910,14 @@ impl PersonalState {
         {
             return Vec::new();
         }
-        self.request(ReadTarget::Following, ReadRequest::Following)
+        let effects =
+            self.request(ReadTarget::Following, ReadRequest::Following);
+        // A foreground event or invalidation can queue a second check while
+        // the first is running. Only the last result can call for a retry.
+        if self.reads.in_flight(&ReadTarget::Following) {
+            self.following.error = None;
+        }
+        effects
     }
     fn write(&mut self, payload: WritePayload) -> Vec<Effect> {
         if self.writes.values().filter(|a| a.unresolved()).count() >= 64 {

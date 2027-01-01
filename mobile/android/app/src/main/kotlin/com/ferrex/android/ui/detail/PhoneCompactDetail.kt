@@ -102,6 +102,8 @@ class PhoneDetailComposition(
     val onCatchUp: (() -> Unit)? = null,
     val catchUpReason: String? = null,
     val onFindPlace: (() -> Unit)? = null,
+    val watchLoading: Boolean = false,
+    val watchReadIssue: PhoneDetailRecovery? = null,
 )
 /** A control beside the page's Rust actions; [control] says which, so the bar places it. */
 class PhoneDetailSecondaryAction(val control: BarControl, val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
@@ -217,22 +219,27 @@ internal fun PhoneCompactDetail(
     }
     composition.actionNotice?.let { PhoneDetailRecoveryNotice(it) }
     composition.recovery.forEach { notice -> PhoneDetailRecoveryNotice(notice) }
-    if (bar.retries.isEmpty()) page.statusNote?.let { FerrexFeedback("Watch progress", it, FeedbackKind.WarningToast) }
+    if (!composition.watchLoading && bar.retries.isEmpty()) {
+        if (composition.watchReadIssue != null) PhoneDetailRecoveryNotice(composition.watchReadIssue, FeedbackKind.Issue)
+        else page.statusNote?.let { FerrexFeedback("Watch progress", it, FeedbackKind.Issue) }
+    }
     bar.retries.forEach { retry ->
         val write = (retry.target as? WatchBarTarget.Action)?.action?.source == com.ferrex.presentation.core.DetailActionKind.RetryWatchWrite
+        if (!write && composition.watchLoading) return@forEach
         PhoneDetailRecoveryNotice(PhoneDetailRecovery(page.statusNote ?: "Progress unavailable", "Retry", retry.enabled) {
             retry.select(callbacks.onAction)
-        }, if (write) FeedbackKind.Alert else FeedbackKind.WarningToast)
+        }, if (write) FeedbackKind.Alert else FeedbackKind.Issue)
     }
-    page.recovery.freshness?.takeIf { it.kind != DetailFreshnessKind.Fresh }?.let { freshness ->
+    // This compact page already has a title, even if the library cache is still empty.
+    page.recovery.freshness?.takeIf {
+        it.kind == DetailFreshnessKind.StaleOffline || it.kind == DetailFreshnessKind.RecoverableError
+    }?.let { freshness ->
         val retry = page.recovery.actions.firstOrNull { it.kind == DetailPageActionKind.RetryCache }
         PhoneDetailRecoveryNotice(PhoneDetailRecovery(when (freshness.kind) {
-            DetailFreshnessKind.Syncing -> freshness.title
-            DetailFreshnessKind.Empty -> "Details unavailable"
             DetailFreshnessKind.StaleOffline -> "Offline details"
             else -> "Couldn't update details"
         }, retry?.let { "Retry" }, retry?.enabled ?: false, retry?.let { { callbacks.onAction(it) } }),
-            if (freshness.kind == DetailFreshnessKind.Syncing) FeedbackKind.Progress else FeedbackKind.WarningToast)
+            FeedbackKind.WarningToast)
     }
 
     PhonePageColumn(

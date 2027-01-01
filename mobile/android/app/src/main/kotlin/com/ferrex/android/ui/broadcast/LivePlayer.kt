@@ -27,6 +27,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.ferrex.android.core.broadcast.*
 import com.ferrex.android.ui.channels.channelFocus
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FerrexFeedbackHost
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -44,6 +47,7 @@ internal fun LivePlayer(
     ticket: ScreenTicket,
     title: String,
     switch: ((Int) -> Unit)?,
+    television: Boolean,
     issue: String?,
     finish: () -> Unit,
     failure: (String) -> Unit,
@@ -131,7 +135,6 @@ internal fun LivePlayer(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                problem = e.liveReason()
                 if (++failures >= 3 || !session.current()) {
                     latestFailure(e.liveReason())
                     return@LaunchedEffect
@@ -192,7 +195,7 @@ internal fun LivePlayer(
                     onRelease = { it.player = null },
                 )
             }
-            if (visible || problem != null || issue != null) {
+            if (visible || ended) {
                 Column(
                     Modifier.fillMaxWidth()
                         .align(Alignment.TopCenter)
@@ -242,7 +245,16 @@ internal fun LivePlayer(
                         }
                         Button(finish, Modifier.channelFocus()) { Text("Close") }
                     }
-                    (issue ?: problem)?.let { Text(it, color = Color.White) }
+                }
+            }
+            // The player owns a separate window. Keep controls and focus in
+            // place when a channel switch fails but playback continues.
+            (issue ?: problem)?.let { message ->
+                Box(Modifier.matchParentSize(), propagateMinConstraints = true) {
+                    FerrexFeedbackHost(tv = television) {
+                        FerrexFeedback("Live TV", message, FeedbackKind.WarningToast,
+                            toastAlignment = Alignment.TopCenter)
+                    }
                 }
             }
         }

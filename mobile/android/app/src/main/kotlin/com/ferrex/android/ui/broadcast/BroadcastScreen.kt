@@ -27,11 +27,15 @@ import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.broadcast.*
 import com.ferrex.android.core.channels.ChannelBinding
 import com.ferrex.android.ui.channels.channelFocus
+import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.FerrexFeedback
+import com.ferrex.android.ui.components.FerrexStatusAction
 import com.ferrex.android.ui.components.remoteFocusRing
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 
 internal fun clock(at: Long, pattern: String = "EEE d MMM  HH:mm"): String =
@@ -126,7 +130,7 @@ internal fun BroadcastScreen(
         LaunchedEffect(b) {
             b.refresh()
             while (isActive) {
-                delay(if (b.error == null && b.guide?.initializing != false) 3_000L else 20_000L)
+                delay(if (!b.refreshFailed && b.guide?.initializing != false) 3_000L else 20_000L)
                 if (
                     !b.busy &&
                         !b.loading &&
@@ -147,24 +151,18 @@ internal fun BroadcastScreen(
         val first = remember { FocusRequester() }
         val input = LocalInputModeManager.current
         var focusOnOpen by remember { mutableStateOf(television && tab == BroadcastTab.Guide) }
-        // Focus the first programme once, even if the lineup arrives after
-        // the shell. An operator already navigating the controls keeps focus.
+        LaunchedEffect(b.tab, b.query, b.filter, b.category) {
+            b.guideSelection = null
+            shelf.scrollToItem(0)
+        }
+        // The lineup can arrive after the shell. Pick a target here, but wait
+        // for its lazy row to compose before requesting remote focus.
         LaunchedEffect(b.tab, child, b.guide?.channels?.isNotEmpty()) {
             if (!focusOnOpen || child || b.tab != BroadcastTab.Guide) return@LaunchedEffect
             val guide = b.guide ?: return@LaunchedEffect
             val channel = guide.channels.firstOrNull() ?: return@LaunchedEffect
             b.guideSelection =
                 channel.id to channel.programmes.firstOrNull { it.end > guide.now }?.id
-            input.requestInputMode(InputMode.Keyboard)
-            withFrameNanos {}
-            if (focusOnOpen) {
-                runCatching { restore.requestFocus() }
-                focusOnOpen = false
-            }
-        }
-        LaunchedEffect(b.tab, b.query, b.filter, b.category) {
-            b.guideSelection = null
-            shelf.scrollToItem(0)
         }
         LaunchedEffect(
             b.tab,
@@ -179,6 +177,14 @@ internal fun BroadcastScreen(
             if (child) detail.scrollToItem(0)
             if (television) {
                 input.requestInputMode(InputMode.Keyboard)
+                if (focusOnOpen) {
+                    // A frame can run before the lazy navigation buttons exist.
+                    // Give the remote a starting point while waiting for the guide.
+                    snapshotFlow { shelf.layoutInfo.visibleItemsInfo.any { it.key == "navigation" } }
+                        .first { it }
+                    if (focusOnOpen && b.guideSelection == null) first.requestFocus()
+                    return@LaunchedEffect
+                }
                 withFrameNanos {}
                 val returned =
                     !child &&
@@ -240,14 +246,6 @@ internal fun BroadcastScreen(
                             }
                         }
                 }
-                if (b.busy || (b.loading && !b.refreshing))
-                    item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                b.error?.let { message ->
-                    item { Text(message, color = MaterialTheme.colorScheme.error) }
-                }
-                b.notice?.let { message ->
-                    item { Text(message, color = MaterialTheme.colorScheme.primary) }
-                }
                 when {
                     editing != null -> item { Editor(b, editing, television) }
                     b.recording != null ->
@@ -298,6 +296,16 @@ internal fun BroadcastScreen(
                                 }
                             items(g.channels, key = { it.id }) { ch ->
                                 GuideRow(b, g, ch, television, restore)
+                                if (focusOnOpen && b.guideSelection?.first == ch.id) {
+                                    LaunchedEffect(restore) {
+                                        input.requestInputMode(InputMode.Keyboard)
+                                        withFrameNanos {}
+                                        if (focusOnOpen && b.guideSelection?.first == ch.id) {
+                                            restore.requestFocus()
+                                            focusOnOpen = false
+                                        }
+                                    }
+                                }
                             }
                             item { Pager(b, g) }
                         }
@@ -428,11 +436,11 @@ internal fun BroadcastScreen(
                                     }
                                 }
                             }
-                        } else if (!b.loading) item { Unavailable() }
+                        } else if (!b.showLoading) item { Unavailable() }
                     }
                     else -> {
                         val rules = b.schedule?.rules.orEmpty()
-                        if (rules.isEmpty() && !b.loading)
+                        if (rules.isEmpty() && !b.showLoading)
                             item { Text("Set a timer or record a series from the guide.") }
                         items(rules, key = { it.id }) { rule ->
                             Card(
@@ -483,11 +491,38 @@ internal fun BroadcastScreen(
                 screen.ticket,
                 screen.title,
                 next,
+                television = television,
                 issue = b.error,
                 finish = { b.stop(screen) },
                 failure = { b.stop(screen, it) },
             )
         }
+        BroadcastFeedback(b)
+    }
+}
+
+/** Keep the guide's composition stable when loading feedback comes and goes.
+ * Recreating the lazy rows loses the focused remote control or search field. */
+@Composable
+private fun BroadcastFeedback(b: Browser) {
+    if (b.playing != null || b.confirmation != null) return
+    b.error?.let { FerrexFeedback("Live TV", it, onDismiss = { b.error = null }) }
+    b.notice?.let { FerrexFeedback(it, kind = FeedbackKind.Toast, onDismiss = { b.notice = null }) }
+    if (b.draft == null) {
+        b.readError?.let {
+            FerrexFeedback(
+                "Live TV",
+                it,
+                FeedbackKind.WarningToast,
+                action = FerrexStatusAction("Refresh", enabled = !b.busy) { b.refresh() },
+            )
+        }
+    }
+    if (b.busy || b.showLoading) {
+        FerrexFeedback(
+            if (b.busy) "Updating Live TV…" else "Loading Live TV…",
+            kind = FeedbackKind.Progress,
+        )
     }
 }
 

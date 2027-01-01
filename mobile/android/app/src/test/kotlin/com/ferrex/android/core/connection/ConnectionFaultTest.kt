@@ -1,6 +1,7 @@
 package com.ferrex.android.core.connection
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.home.HomeBinding
 import com.ferrex.android.core.home.HomeCredentials
@@ -84,6 +85,13 @@ class ConnectionFaultTest {
         assertEquals(OutageCause.UNREACHABLE, state.cause)
         assertNotNull(state.authority)
         assertTrue("the grant is still current: cached content stays", state.cached)
+        val cached = requireNotNull(host.connection.session.value)
+        val waiting = cached.connectionRecoveryUi()
+        assertTrue(waiting.visible && !waiting.networkActionsEnabled && !waiting.showNotice)
+        val probing = state.copy(checking = true, nextRetryAtUs = null)
+        assertTrue(!cached.copy(view = testView(probing)).connectionRecoveryUi().showNotice)
+        val stopped = state.copy(cause = OutageCause.UNEXPECTED, nextRetryAtUs = null)
+        assertTrue(cached.copy(view = testView(stopped)).connectionRecoveryUi().showNotice)
         assertTrue("retry at +${retry - seen} µs", retry >= seen + 500_000 && retry <= seen + 1_000_000)
         fake.cutAccess = false
         val failed = fake.count()
@@ -93,6 +101,7 @@ class ConnectionFaultTest {
         val probe = fake.arrived("/api/v1/setup/status", failed).first()
         assertTrue("probed once the retry came due", 1_000_000_000L + probe.hostMs * 1_000L + host.sleptUs >= retry)
         // The same session, read back: nothing was written.
+        assertTrue(!requireNotNull(host.connection.session.value).connectionRecoveryUi().showNotice)
         assertEquals(authority, host.authority)
         assertTrue(fake.arrivals.drop(from).joinToString { "${it.method} ${it.path}" }, fake.arrivals.drop(from).all { it.method == "GET" })
     }

@@ -445,10 +445,12 @@ internal class ChannelController(
         } == true
         channelFollowReadModel(s, admittedFollowing(), target, canRetry)
     }
-    fun follow(expected: ChannelFollowingReadKey, target: ChannelFollowTarget): Boolean = synchronized(lock) {
+    fun submitFollow(expected: ChannelFollowingReadKey, target: ChannelFollowTarget): ChannelFollowOperationKey? = synchronized(lock) {
         val s = admittedState(); val model = followControl(target)
-        if (!current(expected.binding) || model.readKey != expected || !model.canFollow) return false
-        submit(expected.binding, ChannelMutation.follow(target, s.capabilities!!.negotiation()))
+        if (!current(expected.binding) || model.readKey != expected || !model.canFollow) return null
+        val command = ChannelMutation.follow(target, s.capabilities!!.negotiation())
+        if (!submit(expected.binding, command)) return null
+        ChannelFollowOperationKey(expected.binding, command.operationId)
     }
     fun retryFollow(expected: ChannelFollowOperationKey): Boolean = synchronized(lock) {
         val s = admittedState(); val pending = s.pending?.mutation ?: return false
@@ -636,7 +638,7 @@ internal class ChannelController(
     }
     fun showDirectory() = synchronized(lock) {
         val s = admittedState(); if (s.binding == null) return@synchronized
-        sceneSerial++; change { it.copy(scene = ChannelScene(sceneSerial, ChannelSurface.Directory), selected = null, session = null, forecast = null) }
+        sceneSerial++; change { it.copy(scene = ChannelScene(sceneSerial, ChannelSurface.Directory), selected = null, session = null, forecast = null, forecastFailure = null) }
         pollJob?.cancel(); reload()
     }
     fun open(channelId: String) = synchronized(lock) {
@@ -1332,9 +1334,10 @@ internal class ChannelController(
                         it.id == mutation.channelId && it is ChannelDocument.Personal && it.definition.follow_role == "normal_personal"
                     })))) readFollowing(binding, refresh = true)
         if (value is ChannelMutationValue.Follow) reload() // Read current definition/future facts; never install the receipt snapshot.
-        else if (current(binding) && mutableState.value.selected is ChannelDocument.Personal) refreshForecast()
+        else if (current(binding) && mutableState.value.selected is ChannelDocument.Personal) refreshForecast(automatic = true)
     }
-    fun refreshForecast() = synchronized(lock) {
+    fun refreshForecast() = refreshForecast(automatic = false)
+    private fun refreshForecast(automatic: Boolean) = synchronized(lock) {
         val s = admittedState(); val binding = s.binding ?: return@synchronized
         val definition = (s.selected as? ChannelDocument.Personal)?.definition ?: return@synchronized
         val capabilities = s.capabilities ?: return@synchronized
@@ -1342,11 +1345,11 @@ internal class ChannelController(
         readJob?.cancel(); readSerial++; val fence = Fence(binding, s.scene, readSerial)
         readJob = scope.launch {
             when (val result = transport.forecast(binding, definition.id, capabilities.negotiation(), capabilities.personal_channels!!.max_forecast_items)) {
-                is ChannelResult.Failure -> forecastFailure(fence, result.error)
+                is ChannelResult.Failure -> forecastFailure(fence, result.error, automatic)
                 is ChannelResult.Success -> synchronized(lock) {
                     if (!accepts(fence)) return@launch
                     if (!validForecast(binding, result.value, definition.revision)) {
-                        forecastFailure(fence, ChannelFailure("channel_response_invalid", null, ChannelDelivery.ReadOnly)); return@launch
+                        forecastFailure(fence, ChannelFailure("channel_response_invalid", null, ChannelDelivery.ReadOnly), automatic); return@launch
                     }
                     retainPreview(definition.id, result.value)
                     change { it.copy(forecast = result.value, forecastFailure = null) }
@@ -1354,11 +1357,19 @@ internal class ChannelController(
             }
         }
     }
-    private fun forecastFailure(fence: Fence, error: ChannelFailure) = synchronized(lock) {
+    private fun forecastFailure(fence: Fence, error: ChannelFailure, automatic: Boolean) = synchronized(lock) {
         if (!accepts(fence)) return@synchronized
         fence.scene.channelId?.let(queuePreviews::remove)
-        // Future-only failure never replaces a mutation error or disables the current turn.
-        change { it.copy(forecast = it.forecast?.copy(stale = true), forecastFailure = error) }
+        // The board also reads the session's embedded forecast. Invalidate that fallback
+        // without replacing an explicit Refresh failure or disturbing the current turn.
+        val needsAction = error.httpStatus in setOf(401, 403, 404) || error.code in setOf(
+            "channel_authentication_required", "channel_access_denied", "channel_target_unavailable",
+            "watch_state_initialization_required", "channel_definition_changed")
+        change { state ->
+            val preview = state.forecast ?: (state.session as? ChannelSessionDocument.Personal)?.session?.future
+            state.copy(forecast = preview?.copy(stale = true),
+                forecastFailure = if (!automatic || needsAction) error else state.forecastFailure)
+        }
     }
     fun setForecastVisible(visible: Boolean) = synchronized(lock) {
         pollJob?.cancel(); pollJob = null
@@ -1368,7 +1379,11 @@ internal class ChannelController(
             while (isActive) {
                 val interval = synchronized(lock) { mutableState.value.capabilities?.personal_channels?.refresh_after_ms ?: 30_000 }
                 delay(interval.coerceIn(1_000, 60_000))
-                synchronized(lock) { if (!current(binding) || mutableState.value.scene != scene) return@launch; refreshForecast() }
+                synchronized(lock) {
+                    if (!current(binding) || mutableState.value.scene != scene) return@launch
+                    // A tick must never cancel a slow board load or an explicit Refresh.
+                    if (readJob?.isActive != true) refreshForecast(automatic = true)
+                }
             }
         }
     }

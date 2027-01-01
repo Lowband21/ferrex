@@ -54,7 +54,8 @@ internal fun channelFollowReadModel(state: ChannelFeatureState, following: Chann
     return ChannelFollowReadModel(target, following.key?.takeIf { it.binding == binding }, membership, available,
         available && current && membership == ChannelFollowMembership.NotFollowing && state.recoveryRestored && state.pending == null && !state.sending,
         binding?.let { scope -> pending?.let { ChannelFollowOperationKey(scope, it.operationId) } }, canRetryRecovery,
-        following.failure ?: state.failure?.takeIf { pending?.operationId == it.operationId },
+        following.failure?.takeIf { following.key?.binding == binding && !following.loading }
+            ?: state.failure?.takeIf { pending != null && pending.operationId == it.operationId },
         followingChannel = member?.channel_id?.takeIf { available && state.recoveryRestored && state.pending == null && !state.sending })
 }
 internal data class ChannelDirectoryItem(val id: String, val revision: Long, val title: String, val kind: ChannelProgramKind,

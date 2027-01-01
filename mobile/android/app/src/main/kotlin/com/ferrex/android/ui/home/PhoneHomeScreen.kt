@@ -901,9 +901,8 @@ internal fun PhoneHomeScreen(
         selectedDetailRoute != null && activePlaybackContract == null) {
             routes.isCurrent(watchDetailVisit) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         }
-    LaunchedEffect(detailResult, watchRepository, watchDetailVisit) {
-        watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
-    }
+    val detailWatchLoading = com.ferrex.android.ui.detail.rememberDetailWatchLoading(
+        watchRepository, detailResult, watchDetailVisit) { detailWatchCurrent(detailResult) }
     LaunchedEffect(watchStateInvalidationBus, watchRepository, detailResult, watchDetailVisit, globalWatchPort) {
         watchStateInvalidationBus?.events?.collect {
             watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
@@ -1724,6 +1723,7 @@ internal fun PhoneHomeScreen(
                     parent.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
                 }?.let { callerTitle.value } ?: collectionState.inspection?.title ?: if (selectedDestination == PhoneShellDestination.Libraries) "Browse" else selectedDestination.label,
                 seriesFollow = loadedSeriesFollow,
+                watchLoading = detailWatchLoading,
                 onSave = if (collectionSaveController != null && (detailResult is DetailLoadResult.Movie || detailResult is DetailLoadResult.Series)) ({ saveCurrentDetail(detailResult.route) }) else null,
             )
             }

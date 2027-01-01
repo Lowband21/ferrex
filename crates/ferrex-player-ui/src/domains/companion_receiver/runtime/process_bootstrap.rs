@@ -5,6 +5,7 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessRecoveryNotice {
     WaitingForState,
+    Retrying,
     NeedsIdle,
     ClosureBlocked,
     ConnectionUnavailable,
@@ -23,17 +24,18 @@ impl ProcessRecoveryNotice {
                 *error = Some(message.into());
                 *displayed = Some(message);
             }
-        } else if let Some(message) = displayed.take() {
-            if error.as_deref() == Some(message) {
-                *error = None;
-            }
+        } else if self == Self::Recovered
+            && let Some(message) = displayed.take()
+            && error.as_deref() == Some(message)
+        {
+            *error = None;
         }
     }
     pub fn message(self) -> Option<&'static str> {
         Some(match self {
-            Self::WaitingForState => {
-                "Remote playback is waiting for this desktop to publish its playback status. Recovery will retry automatically."
-            }
+            // A scheduled registration or state publication needs no input.
+            // It also cannot confirm an earlier session has closed.
+            Self::WaitingForState | Self::Retrying => return None,
             Self::NeedsIdle => {
                 "Stop playback on this desktop to finish recovering its previous session. Then select this desktop again on your phone."
             }
@@ -54,6 +56,7 @@ impl Runtime {
         self.process_notice.take()
     }
     pub(super) fn note_process_failure(&mut self, error: &DriverError) {
+        use ferrex_player_api::companion::Failure;
         self.process_notice = Some(match error {
             DriverError::Transport(error) => match error.code.as_deref() {
                 Some("receiver_state_unavailable" | "context_changed") => {
@@ -63,6 +66,16 @@ impl Runtime {
                     "positive_executor_closure_required"
                     | "executor_closure_changed",
                 ) => ProcessRecoveryNotice::ClosureBlocked,
+                _ if matches!(
+                    error.failure,
+                    Failure::Transport | Failure::Unavailable
+                ) || matches!(
+                    error.status,
+                    Some(408 | 425 | 429 | 500..=599)
+                ) =>
+                {
+                    ProcessRecoveryNotice::Retrying
+                }
                 _ => ProcessRecoveryNotice::ConnectionUnavailable,
             },
             _ => ProcessRecoveryNotice::ClosureBlocked,

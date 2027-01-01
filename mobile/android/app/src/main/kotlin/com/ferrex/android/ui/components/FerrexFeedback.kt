@@ -20,7 +20,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 import kotlinx.coroutines.delay
 
-internal enum class FeedbackKind { Alert, Toast, WarningToast, Progress }
+/** An Issue is available from the warning count without announcing it or moving focus. */
+internal enum class FeedbackKind { Alert, Toast, WarningToast, Issue, Progress }
 
 internal data class FeedbackKey(
     val title: String,
@@ -62,11 +63,12 @@ private class Report(
 
 internal fun <T> nextFeedback(items: List<T>, kind: (T) -> FeedbackKind): T? =
     items.firstOrNull { kind(it) == FeedbackKind.Alert }
-        ?: items.firstOrNull { kind(it) != FeedbackKind.Progress }
-        ?: items.firstOrNull()
+        ?: items.firstOrNull { kind(it) == FeedbackKind.Toast || kind(it) == FeedbackKind.WarningToast }
+        ?: items.firstOrNull { kind(it) == FeedbackKind.Progress }
 
 private fun List<Report>.recoverable() = filter {
-    it.key.kind == FeedbackKind.WarningToast || it.acknowledged.value && it.actions.value.isNotEmpty()
+    it.key.kind == FeedbackKind.Issue || it.key.kind == FeedbackKind.WarningToast ||
+        it.acknowledged.value && it.actions.value.isNotEmpty()
 }
 
 private class Inbox {

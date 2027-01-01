@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsOwner
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.browse.BrowseSortField
@@ -257,6 +258,69 @@ class TvRowViewportTest {
         assertEquals(1, opened)
     }
 
+    private fun enqueueGuide(server: MockWebServer) {
+        server.enqueue(MockResponse().setBody("""
+            {"data":{"version":1,"now":1000,"start":0,"end":14400,"total":1,
+                "sources":[{"id":"a","name":"Antenna","can_record":true,"streams":1,"in_use":0}],
+                "channels":[{"id":"c","source":"a","name":"Public TV","number":"12",
+                    "favourite":false,"hidden":false,"programmes":[{"id":"programme",
+                    "title":"Harbour","start":800,"end":3200,"genre":"series","new":true}]}]}}
+        """.trimIndent()))
+        server.enqueue(MockResponse().setBody("""
+            {"data":{"now":1000,"storage":{"used":0,"quota":9999999,"available":9000000,"trash_hours":8},
+                "rules":[],"recordings":[],"destinations":[]}}
+        """.trimIndent()))
+    }
+
+    @Test(timeout = 60_000)
+    fun aLateGuideKeepsTheControlChosenWhileItWasLoading() = delayedGuide { screen ->
+        screen.press(KeyEvent.KEYCODE_DPAD_RIGHT)
+    }
+
+    @Test(timeout = 60_000)
+    fun aLateGuideKeepsTheSearchDraftAndKeyboardFocus() = delayedGuide { screen ->
+        screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+        val field = requireNotNull(screen.focusedNode())
+        val type = requireNotNull(field.config.getOrNull(SemanticsActions.SetText)?.action) { screen.focusedLabel() }
+        assertTrue(type(AnnotatedString("Harb")))
+        screen.settle()
+        assertEquals("Harb", screen.focusedNode()?.config?.getOrNull(SemanticsProperties.EditableText)?.text)
+    }
+
+    private fun delayedGuide(interact: (Screen) -> Unit) {
+        val server = MockWebServer()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val binding = channelBinding(server.url("/").toString())
+            val api = BroadcastTransport(scope, { ChannelCredentials("local-session") { true } }, { true })
+            withScreen(1280, 800, 1f) { screen ->
+                screen.setContent {
+                    FerrexTheme(tv = true) {
+                        CompositionLocalProvider(LocalChannelBackInShell provides true) {
+                            BroadcastScreen(api, binding, BroadcastTab.Guide, true, { _, _ -> false }, { fail("Left guide") })
+                        }
+                    }
+                }
+                screen.settle()
+                assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertTrue("Waiting on the guide. Focus is on ${screen.focusedLabel()}",
+                    screen.label("Your channels")?.config?.getOrNull(SemanticsProperties.Focused) == true)
+                val initial = screen.focusedNode()?.id
+                interact(screen)
+                val picked = requireNotNull(screen.focusedNode()) { screen.focusedLabel() }
+                val draft = picked.config.getOrNull(SemanticsProperties.EditableText)
+                assertNotEquals("The D-pad must move focus", initial, picked.id)
+                enqueueGuide(server)
+                screen.awaitListing()
+                assertEquals("Loading a listing must not redirect the next remote press", picked.id, screen.focusedNode()?.id)
+                assertEquals(draft, screen.focusedNode()?.config?.getOrNull(SemanticsProperties.EditableText))
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
     @Test(timeout = 60_000)
     fun broadcastGuideAndSeriesEditorReturnToTheSameStationWithoutTuning() {
         val server = MockWebServer()
@@ -265,32 +329,18 @@ class TvRowViewportTest {
         try {
             val binding = channelBinding(server.url("/").toString())
             val api = BroadcastTransport(scope, { ChannelCredentials("local-session") { true } }, { true })
-            server.enqueue(MockResponse().setBody("""
-                {"data":{"version":1,"now":1000,"start":0,"end":14400,"total":1,
-                    "sources":[{"id":"a","name":"Antenna","can_record":true,"streams":1,"in_use":0}],
-                    "channels":[{"id":"c","source":"a","name":"Public TV","number":"12",
-                        "favourite":false,"hidden":false,"programmes":[{"id":"programme",
-                        "title":"Harbour","start":800,"end":3200,"genre":"series","new":true}]}]}}
-            """.trimIndent()))
-            server.enqueue(MockResponse().setBody("""
-                {"data":{"now":1000,"storage":{"used":0,"quota":9999999,"available":9000000,"trash_hours":8},
-                    "rules":[],"recordings":[],"destinations":[]}}
-            """.trimIndent()))
+            enqueueGuide(server)
             withScreen(1280, 800, 1f) { screen ->
                 var left = false
                 screen.setContent {
-                    FerrexTheme {
+                    FerrexTheme(tv = true) {
                         CompositionLocalProvider(LocalChannelBackInShell provides true) {
                             BroadcastScreen(api, binding, BroadcastTab.Guide, true, { _, _ -> false }, { left = true })
                         }
                     }
                 }
-                screen.settle()
-                repeat(5) {
-                    if (screen.label("Harbour") == null) screen.settle()
-                }
-                screen.settle()
-                assertTrue("Select should open the first listing instead of leaving the guide",
+                screen.awaitListing()
+                assertTrue("Select should open the first listing, but focus is on ${screen.focusedLabel()}",
                     screen.label("Harbour")?.config?.getOrNull(SemanticsProperties.Focused) == true)
                 screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
                 assertNotNull(screen.label("Watch live"))
@@ -368,6 +418,7 @@ class TvRowViewportTest {
         val config = activity.resources.configuration.apply { densityDpi = 160; this.fontScale = fontScale }
         @Suppress("DEPRECATION") activity.resources.updateConfiguration(config, metrics)
         controller.visible()
+        controller.windowFocusChanged(true)
         val screen = Screen(activity, width, height)
         try {
             body(screen)
@@ -429,11 +480,32 @@ class TvRowViewportTest {
             dispatcher.scheduler.runCurrent()
         }
 
-        fun label(text: String): SemanticsNode? = views(activity.window.decorView).mapNotNull { child ->
+        private fun nodes() = views(activity.window.decorView).mapNotNull { child ->
             child.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
                 ?.invoke(child) as? SemanticsOwner
-        }.flatMap { descendants(it.rootSemanticsNode) }.firstOrNull { node ->
+        }.flatMap { descendants(it.rootSemanticsNode) }
+
+        fun focusedNode() = nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.Focused) == true }
+
+        fun focusedLabel(): String {
+            val focus = focusedNode() ?: return "no control (window focused = ${activity.hasWindowFocus()})"
+            return focus.config.getOrNull(SemanticsProperties.Text)?.joinToString { it.text } ?: "control ${focus.id}"
+        }
+
+        fun label(text: String): SemanticsNode? = nodes().firstOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
+        }
+
+        fun awaitListing() {
+            // Rendering virtual frames doesn't advance the HTTP and decoding threads.
+            repeat(32) {
+                settle()
+                if (label("Harbour") != null) {
+                    settle()
+                    return
+                }
+            }
+            fail("The guide never arrived. Focus was on ${focusedLabel()}")
         }
 
         fun choose(text: String) {
@@ -442,10 +514,8 @@ class TvRowViewportTest {
             settle()
         }
 
-        fun tag(tag: String): SemanticsNode = views(activity.window.decorView).mapNotNull { child ->
-            child.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
-                ?.invoke(child) as? SemanticsOwner
-        }.flatMap { descendants(it.rootSemanticsNode) }.single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+        fun tag(tag: String): SemanticsNode =
+            nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
     }
 
     private companion object {

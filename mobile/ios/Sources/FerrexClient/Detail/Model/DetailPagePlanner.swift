@@ -581,11 +581,8 @@ enum DetailPagePlanner {
             notices.append(DetailNotice(id: "watch-write", title: "Watch history", message: message, retriesDetails: true))
         }
         switch input.freshness {
-        case .fresh:
+        case .fresh, .syncing:
             break
-        case .syncing:
-            notices.append(DetailNotice(id: "freshness", title: "Syncing library",
-                                        message: "Cached details stay shown while the library refreshes.", retriesDetails: false))
         case .staleOffline(let message):
             notices.append(DetailNotice(id: "freshness", title: "Offline details", message: message, retriesDetails: true))
         case .failed(let message):

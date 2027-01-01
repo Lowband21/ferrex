@@ -303,7 +303,8 @@ internal class TvConnectionsTest : ConnectionsScreenFixture() {
     fun browsingTheCastTakesPrecedenceOverALateReply() {
         val library = CreditLibrary()
         library.detailOnTv(watchReady = false).use { screen ->
-            assertTrue(screen.visible("Retry watch state"))
+            assertFalse(screen.visible("Retry watch state"))
+            assertTrue(screen.says("tv-sidebar:issues").orEmpty().startsWith("Review issues (1)"))
             val before = screen.focused()
             screen.tap("tv-sidebar:issues")
             assertEquals("Dismiss", screen.focused())

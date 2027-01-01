@@ -18,7 +18,12 @@ data class AuthenticatedConnectionUi(
     val retryEnabled: Boolean,
     val networkActionsEnabled: Boolean,
     val networkActionMessage: String?,
-)
+    val retryScheduled: Boolean = false,
+) {
+    /** Account always shows the actual status. Keep probes and their wait
+     * periods out of feedback on a still usable cached screen. */
+    val showNotice: Boolean get() = visible && !checking && !retryScheduled
+}
 
 /** The lifecycle's status copy, Retry and network-action gate, for a surface that keeps cached UI mounted. */
 fun SignedInSession.connectionRecoveryUi(): AuthenticatedConnectionUi {
@@ -34,5 +39,6 @@ fun SignedInSession.connectionRecoveryUi(): AuthenticatedConnectionUi {
         retryEnabled = retry?.availability == Availability.Enabled,
         networkActionsEnabled = view.networkActions,
         networkActionMessage = view.networkMessage?.en,
+        retryScheduled = state is ConnectionState.Unavailable && state.cached && state.nextRetryAtUs != null,
     )
 }

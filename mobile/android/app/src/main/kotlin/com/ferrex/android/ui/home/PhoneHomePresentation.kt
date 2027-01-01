@@ -116,9 +116,10 @@ internal fun HomeDestinationContent(
 ) {
     val onDetails = actions?.onDetails ?: onSelectHome
     playbackNotice?.let { FerrexFeedback("Playback", it, testTag = FerrexQaTags.Phone.HomeHeader) }
-    if (phoneHomeShouldShowStatusNotices(connectionStatus.visible, freshness)) {
+    if (phoneHomeShouldShowStatusNotices(connectionStatus.showNotice, freshness)) {
         ConnectionFeedback(connectionStatus, onRetryConnection, onOpenAccountServer)
-        if (homeStageHasCacheRecoveryState(freshness)) {
+        if (homeStageHasCacheRecoveryState(freshness) &&
+            !(connectionStatus.visible && freshness is LibraryFreshness.StaleOffline)) {
             val copy = LibraryBrowseModels.libraryStatusCopy(freshness)
             FerrexFeedback(copy.title, copy.detail, FeedbackKind.WarningToast,
                 action = FerrexStatusAction("Open recovery", onClick = onOpenAccountServer))
@@ -199,7 +200,7 @@ internal fun ConnectionFeedback(
     retry: () -> Unit,
     account: () -> Unit,
 ) {
-    if (status.visible) FerrexFeedback(status.title, status.message, FeedbackKind.WarningToast, actions = buildList {
+    if (status.showNotice) FerrexFeedback(status.title, status.message, FeedbackKind.WarningToast, actions = buildList {
         if (status.retryEnabled) add(FerrexStatusAction(status.retryLabel, onClick = retry))
         add(FerrexStatusAction("Open Account", onClick = account))
     })

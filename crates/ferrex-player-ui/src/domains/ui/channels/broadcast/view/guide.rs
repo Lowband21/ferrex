@@ -183,7 +183,7 @@ pub(super) fn guide<'a>(c: Context<'a>, s: &'a Live) -> Face<'a> {
     let mut list = column![].spacing(gap(c));
     let Some(g) = s.guide.as_ref() else {
         list = list.push(filters);
-        if s.loading.is_some() {
+        if s.show_loading() {
             list = list.push(c.muted("Loading guide…", size(c, 17.)));
         }
         return list.into();

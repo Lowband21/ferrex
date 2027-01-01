@@ -9,6 +9,21 @@ final class DetailPagePlannerTests: XCTestCase {
     private typealias F = DetailFixtures
 
     @MainActor
+    func testBackgroundSyncKeepsCachedDetailsQuietWithoutHidingWatchOrRefreshFailures() {
+        var input = DetailPlanInput(item: F.movieItem, record: .movie(F.movie), watch: F.movieInProgress, readiness: F.online)
+        for freshness in [DetailFreshness.syncing, .fresh, .syncing] {
+            input.freshness = freshness
+            XCTAssertTrue(DetailPagePlanner.plan(input).content.notices.isEmpty)
+        }
+        input.watch.writeNotice = "Watch change unconfirmed"
+        XCTAssertEqual(DetailPagePlanner.plan(input).content.notices.map(\.id), ["watch-write"])
+        input.freshness = .failed(message: "No response")
+        let notices = DetailPagePlanner.plan(input).content.notices
+        XCTAssertEqual(notices.map(\.id), ["watch-write", "freshness"])
+        XCTAssertTrue(notices.allSatisfy(\.retriesDetails))
+    }
+
+    @MainActor
     func testResumableMovieProjectsResumeStartOverAndTheItemNote() throws {
         let plan = DetailPagePlanner.plan(DetailPlanInput(item: F.movieItem, record: .movie(F.movie), watch: F.movieInProgress,
                                                           readiness: F.online, canSave: true))

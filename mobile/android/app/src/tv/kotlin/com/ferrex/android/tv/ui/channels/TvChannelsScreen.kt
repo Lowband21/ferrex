@@ -449,8 +449,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                 FerrexFeedback("Up next", it.displayMessage, FeedbackKind.WarningToast, action = FerrexStatusAction("Refresh") { p.actions.refreshForecast() })
             }
             val stale = board.forecastStale && p.board is ChannelBoardReadModel.Personal
-            if (stale && p.state.forecastFailure == null) FerrexFeedback("Later turns may have changed", kind = FeedbackKind.WarningToast)
-            if (board.notices.isNotEmpty()) FerrexFeedback("Channel", board.notices.map { it.message }.distinct().joinToString("\n\n"), FeedbackKind.WarningToast)
+            if (board.notices.isNotEmpty()) FerrexFeedback("Channel", board.notices.map { it.message }.distinct().joinToString("\n\n"), FeedbackKind.Issue)
             val forecastActions = buildList {
                 if (p.board is ChannelBoardReadModel.Personal && (stale || p.state.forecastFailure != null))
                     add(TvButtonAction("refresh", "Refresh", TvActionRole.Retry) { p.actions.refreshForecast() })

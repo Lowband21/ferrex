@@ -47,7 +47,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
     onVisibleProgramme: (Set<String>) -> Unit = {}) {
     val board = model.board
     if (board.notices.isNotEmpty()) FerrexFeedback("Channel", board.notices.map { it.message }.distinct().joinToString("\n\n"),
-        FeedbackKind.WarningToast, subject = board.channelId)
+        FeedbackKind.Issue, subject = board.channelId)
     val personal = model as? ChannelBoardReadModel.Personal
     val finite = (model as? ChannelBoardReadModel.Finite)?.session
     val revision = when (model) {

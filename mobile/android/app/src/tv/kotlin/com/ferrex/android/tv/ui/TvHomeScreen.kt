@@ -671,9 +671,8 @@ internal fun TvHomeScreen(
         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
     fun detailWatchCurrent(detail: DetailLoadResult?) = nav.caller == watchDetailVisit &&
         (childScreen as? TvHomeChild.Detail)?.route == detail?.route && playbackSession?.activeRoute == null && watchReadAuthorityCurrent()
-    LaunchedEffect(detailResult, watchRepository, watchDetailVisit) {
-        watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
-    }
+    val detailWatchLoading = com.ferrex.android.ui.detail.rememberDetailWatchLoading(
+        watchRepository, detailResult, watchDetailVisit) { detailWatchCurrent(detailResult) }
     LaunchedEffect(watchStateInvalidationBus, watchRepository, detailResult, watchDetailVisit) {
         watchStateInvalidationBus?.events?.collect {
             watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
@@ -1728,6 +1727,7 @@ internal fun TvHomeScreen(
             onConnections = connections?.takeIf { it.source != null }?.let { it::open },
             onSave = if (collectionSaveController != null && CollectionMediaId.saveTarget(screen.route) != null) { { saveDetail(screen) } } else null,
             follow = detailFollow,
+            watchLoading = detailWatchLoading,
             retainedCouch = currentDetailCouch,
             onLeaveToSidebar = { runCatching { sidebarBack.requestFocus() } },
             retainedScrollState = currentDetailScroll,

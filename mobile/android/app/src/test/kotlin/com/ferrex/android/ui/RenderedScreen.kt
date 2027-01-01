@@ -72,6 +72,12 @@ internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, tel
 
     override fun settle() = advanceFrames(FRAMES)
 
+    /** Re-enter the same activity and visit, as after a brief foreground interruption. */
+    fun resumeVisit() {
+        activity.pause().resume()
+        settle()
+    }
+
     /** Draw a particular point in an animation using the same layout and frame clock. */
     fun advanceFrames(count: Int) {
         val looper = Shadows.shadowOf(Looper.getMainLooper())

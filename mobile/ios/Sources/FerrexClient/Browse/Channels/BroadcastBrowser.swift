@@ -51,6 +51,26 @@ private enum RecordingGroup: String, CaseIterable {
     }
 }
 
+/// The guide timer keeps its backoff even when it has nothing to report.
+/// A failed poll cannot replace a foreground error or acknowledge a write.
+@MainActor
+struct BroadcastRefresh {
+    private(set) var failed = false
+    private(set) var issue: String?
+
+    mutating func finish(_ error: Error?, automatic: Bool) {
+        failed = error != nil
+        guard let error else { issue = nil; return }
+        if automatic {
+            switch error as? NativeRequestError {
+            case .http(401), .http(403), .http(404): break
+            default: return
+            }
+        }
+        issue = BroadcastBrowser.problem(error)
+    }
+}
+
 struct BroadcastBrowser: View {
     let service: BroadcastService
     let navigator: PhoneShellBrowseNavigator
@@ -70,6 +90,7 @@ struct BroadcastBrowser: View {
     @State private var confirm: Confirmation?
     @State private var notice: String?
     @State private var issue: String?
+    @State private var refresh = BroadcastRefresh()
     @State private var reading = false
     @State private var writing = false
     @State private var generation = UUID()
@@ -110,8 +131,6 @@ struct BroadcastBrowser: View {
                 PageScrollView(proxy) {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         Color.clear.frame(height: 1).id("broadcast-top")
-                        if let notice { Text(notice).foregroundStyle(GuideInk.accent) }
-                        if let issue { warning(issue) }
                         if !service.session.fullAccess {
                             Text("Sign in with a password to change favourites or recordings.")
                                 .font(.callout).foregroundStyle(GuideInk.quiet)
@@ -140,16 +159,17 @@ struct BroadcastBrowser: View {
         }
         .tint(GuideInk.accent)
         .background { FerrexGround() }
+        .ferrexFeedback(feedback)
         .task(id: filter) {
             await load()
             while !Task.isCancelled {
-                let interval = guide?.initializing == true && issue == nil ? 3 : (tab == .guide ? 45 : 10)
+                let interval = guide?.initializing == true && !refresh.failed ? 3 : (tab == .guide ? 45 : 10)
                 do { try await Task.sleep(for: .seconds(interval)) } catch { return }
-                if phase == .active && playing == nil && draft == nil && !writing { await load(silent: true) }
+                if phase == .active && playing == nil && draft == nil && !writing && !reading { await load(silent: true) }
             }
         }
         .onChange(of: phase) { _, next in
-            if next == .active && !writing { Task { await load() } }
+            if next == .active && !writing && !reading { Task { await load(silent: true) } }
         }
         .onChange(of: tab) { _, _ in
             if !reading && !writing { Task { await load() } }
@@ -192,11 +212,24 @@ struct BroadcastBrowser: View {
         }
     }
 
+    private var feedback: [FerrexFeedback] {
+        var reports: [FerrexFeedback] = []
+        if let issue {
+            reports.append(FerrexFeedback("Live TV", issue, onDismiss: { self.issue = nil }))
+        }
+        if let problem = refresh.issue {
+            reports.append(FerrexFeedback("Live TV", problem, kind: .warningToast,
+                                          action: FerrexStatusAction("Refresh") { Task { await load() } }))
+        }
+        if let notice { reports.append(FerrexFeedback(notice, kind: .toast)) }
+        return reports
+    }
+
     private func load(silent: Bool = false) async {
         guard !writing else { return }
         let id = UUID()
         generation = id
-        if !silent { reading = true }
+        if !silent { reading = true; refresh = BroadcastRefresh() }
         defer { if generation == id { reading = false } }
         do {
             let request = filter
@@ -207,10 +240,10 @@ struct BroadcastBrowser: View {
             let schedule = view.hasRecorder ? try await service.recordings() : nil
             guard generation == id else { return }
             recorder = schedule
-            issue = nil
+            refresh.finish(nil, automatic: silent)
         } catch {
             guard generation == id, !Task.isCancelled else { return }
-            issue = Self.problem(error)
+            refresh.finish(error, automatic: silent)
         }
     }
 
@@ -229,6 +262,7 @@ struct BroadcastBrowser: View {
         generation = UUID()
         reading = false
         writing = true
+        notice = nil
         defer { writing = false }
         let result = try await service.recordings(command)
         recorder = result

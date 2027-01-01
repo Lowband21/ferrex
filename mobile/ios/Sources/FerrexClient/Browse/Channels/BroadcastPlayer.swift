@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import SwiftUI
+import FerrexDesign
 import FerrexFoundation
 
 /// AVKit owns audio, captions, scrubbing and pause. This surface never
@@ -82,7 +83,6 @@ struct BroadcastPlayer: View {
                 Button("Try again") { visit = UUID() }.buttonStyle(.bordered)
                 Spacer()
             } else { Spacer(); ProgressView("Tuning…"); Spacer() }
-            if let hint { Text(hint).font(.caption).foregroundStyle(.orange).padding(.horizontal) }
             if let player {
                 BroadcastControls(behind: behind, growing: ticket?.fromStart == true, ended: ended,
                                   rewind: { BroadcastPlayback.rewind(player) },
@@ -92,6 +92,7 @@ struct BroadcastPlayer: View {
             }
         }
         .preferredColorScheme(.dark)
+        .ferrexFeedback(hint.map { [FerrexFeedback("Live TV", $0, kind: .warningToast)] } ?? [], toastEdge: .top)
         .background(Color.black.ignoresSafeArea())
         .tint(GuideInk.accent)
         .task(id: visit) { await open(visit) }
@@ -219,7 +220,6 @@ struct BroadcastPlayer: View {
                     } catch {
                         missed += 1
                         if missed >= 3 || service.features.session != service.session { throw error }
-                        hint = "Waiting for the server…"
                     }
                 }
                 if ticks > 30 && (pendingStart || item.status == .unknown) { throw NativeRequestError.closed }

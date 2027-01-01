@@ -143,7 +143,7 @@ internal fun TvHomeContent(
         androidx.compose.runtime.derivedStateOf { focusRestorer.restorationState.lastTarget(focusRestorer.screen)?.surface }
     }.value
     val statusVisible = renderedHome.rows.isEmpty()
-    if (connectionStatus.visible) {
+    if (connectionStatus.showNotice) {
         FerrexFeedback(connectionStatus.title, connectionStatus.message, FeedbackKind.WarningToast,
             action = if (connectionStatus.retryEnabled) FerrexStatusAction(connectionStatus.retryLabel, onClick = onRetryConnection) else null)
     }
@@ -161,7 +161,7 @@ internal fun TvHomeContent(
             is ContinueWatchingStatus.ErrorRetryable -> status.message
             else -> null
         }
-        if (issue != null) FerrexFeedback("Continue Watching", issue, FeedbackKind.WarningToast,
+        if (issue != null && !connectionStatus.visible) FerrexFeedback("Continue Watching", issue, FeedbackKind.WarningToast,
             action = FerrexStatusAction("Refresh", onClick = onRetryContinueWatching))
     }
     val channelSurfaces = renderedHome.rows.filter { row -> channelRows[row.key]?.let {

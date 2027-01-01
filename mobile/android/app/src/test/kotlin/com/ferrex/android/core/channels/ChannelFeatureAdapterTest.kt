@@ -90,6 +90,15 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
     fun key() = adapter.snapshot().authoring!!.form.key
     fun new(draft: ChannelAuthoringDraft) = adapter.beginNew(fence(), draft)
 }
+/** The rendered detail tests drive the production controller with a delayed transport. */
+internal fun detailChannelFeature(scope: CoroutineScope, transport: FakeChannelTransport, library: String): ChannelFeatureAdapter {
+    val rig = FeatureRig(scope) { transport }
+    val route = rig.active.route
+    rig.active = rig.active.copy(route = route.copy(permittedLibraries = route.permittedLibraries + library))
+    rig.controller.bind(rig.active, deferDirectory = true)
+    return rig.adapter
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
     @Test fun episodeChoicesUseTheCurrentPreviewAndOnlyTheNewPreviewCanBeSaved() = runTest {
@@ -836,6 +845,24 @@ class ChannelFeatureAdapterTest {
         assertEquals(ChannelFollowMembership.NotFollowing, rig.adapter.followControl(target).membership)
         assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty()); assertNull(rig.runtime.owned)
     }
+    @Test fun submittedFollowIdentifiesTheRejectionEvenAfterTheJournalClears() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.enableFollow(); rig.bind(); runCurrent()
+        rig.adapter.loadFollowing(rig.active); runCurrent()
+        val target = followTarget()
+        val read = requireNotNull(rig.adapter.followControl(target).readKey)
+        rig.transport.answer = { ChannelResult.Failure(ChannelFailure("channel_access_denied", 403, ChannelDelivery.Rejected, it.operationId)) }
+        val attempts = mutableListOf<ChannelFollowOperationKey>()
+        assertFalse(rig.adapter.follow(read.copy(generation = read.generation + 1), target) { attempts += it })
+        assertTrue(rig.adapter.follow(read, target) { attempts += it })
+        val key = attempts.single()
+        assertEquals(rig.adapter.followControl(target).recovery, key)
+        runCurrent()
+        assertNull(rig.adapter.followControl(target).recovery)
+        assertEquals(rig.transport.mutations.single().operationId, key.operationId)
+        assertEquals(key.operationId, rig.controller.admittedState().failure?.operationId)
+        assertTrue(rig.store.records.isEmpty())
+    }
+
     @Test fun historicalFollowAckSettlesOriginalRetryButCannotResurrectRemovedMembership() = runTest {
         val rig = FeatureRig(backgroundScope); rig.enableFollow(); rig.bind(); runCurrent(); val target = followTarget()
         rig.controller.open(CH_CHANNEL); runCurrent(); val committed = (rig.controller.admittedState().session as ChannelSessionDocument.Personal).session.current_turn

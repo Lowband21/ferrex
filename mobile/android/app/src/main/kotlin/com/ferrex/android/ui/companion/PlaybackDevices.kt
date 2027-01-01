@@ -232,6 +232,7 @@ internal fun PlaybackDevices(
     var details by remember(runtime, you) { mutableStateOf<DeviceKey?>(null) }
     var replacement by remember(runtime, you) { mutableStateOf<DeviceRoute?>(null) }
     var problem by remember(runtime, you) { mutableStateOf<String?>(null) }
+    var explained by remember(runtime, local) { mutableStateOf(false) }
     val pending = intent?.takeIf { it.transferring }
     val busy = pending != null || party.routing != null || party.joining || party.reconnecting
     val changed = "Playback changed. Choose the device again."
@@ -319,15 +320,15 @@ internal fun PlaybackDevices(
             }
             moving != null -> "Moving to ${device(moving.to)?.shownName ?: "device"}…"
             pending != null -> "Preparing playback…"
-            party.joining -> "Connecting…"
-            party.reconnecting -> "Reconnecting…"
-            you == null || roster == null -> "Connecting to your devices…"
+            party.joining && !party.reconnecting -> "Connecting…"
             problem != null -> problem
             tv && (intent?.status as? Status.Failed)?.reason?.let { it != FailedReason.Superseded } == true ->
                 "Playback couldn’t move. Check that both screens are available."
             notice != null -> notice
             party.problem != null -> party.problem?.label()
-            selected == null && local -> "Waiting for this player…"
+            // The roster reconnects itself. Keep the per-device status and don't
+            // announce each loss or repeat the usage tip when it comes back.
+            party.reconnecting || you == null || roster == null || selected == null && local || explained -> null
             selected?.state?.session?.channel != null && rows.any { it.actions.transfer != null } ->
                 "Move keeps your place in the channel."
             selected?.state?.session?.controlOnly == true -> "This title can play only on its current device."
@@ -340,11 +341,18 @@ internal fun PlaybackDevices(
         }
         if (message != null) {
             val kind = when {
-                busy && pending == null -> FeedbackKind.Progress
+                pending != null -> FeedbackKind.Toast
+                party.routing != null || party.joining && !party.reconnecting -> FeedbackKind.Progress
                 problem != null || notice != null || party.problem != null || intent?.status is Status.Failed -> FeedbackKind.WarningToast
                 else -> FeedbackKind.Toast
             }
+            val tip = kind == FeedbackKind.Toast && pending == null
+            if (tip) {
+                // A roster drop can remove a tip before its dismissal timer runs.
+                DisposableEffect(runtime, local) { onDispose { explained = true } }
+            }
             FerrexFeedback(message, kind = kind, subject = pending?.id,
+                onDismiss = if (tip) ({ explained = true }) else null,
                 action = pending?.let { FerrexStatusAction("Cancel", onClick = ::cancel) })
         }
         if (you != null) {

@@ -20,7 +20,7 @@ private const val ROOT = "/api/v1/live"
 private const val LIMIT = 24L * 1024 * 1024
 private val wire = Json { ignoreUnknownKeys = true }
 
-internal class BroadcastFailure(val reason: String) : IOException(reason)
+internal class BroadcastFailure(val reason: String, val status: Int? = null) : IOException(reason)
 
 internal fun Throwable.liveReason(): String =
     (this as? BroadcastFailure)?.reason
@@ -200,7 +200,7 @@ internal class BroadcastTransport(
                                 try {
                                     cont.resume(response.use { read(it) })
                                 } catch (e: Exception) {
-                                    cont.resumeWithException(BroadcastFailure(e.liveReason()))
+                                    cont.resumeWithException(BroadcastFailure(e.liveReason(), response.code))
                                 }
                             }
                         }

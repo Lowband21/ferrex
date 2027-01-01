@@ -13,6 +13,10 @@ use crate::{
 
 pub(super) fn collect(state: &State, all: &mut Vec<Alert>) {
     let channels = &state.domains.ui.state.channels;
+    if channels.broadcast.open {
+        channels.broadcast.alerts(all);
+        return;
+    }
     if channels::playback_recovery_available(state) {
         let playback = &channels.personal_playback;
         let id = if state.interface_mode.is_tenfoot() {

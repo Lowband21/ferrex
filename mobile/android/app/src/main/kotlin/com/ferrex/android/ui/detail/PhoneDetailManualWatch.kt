@@ -32,6 +32,23 @@ internal fun phoneManualWatchTarget(detail: DetailLoadResult?): MediaId? {
     return runCatching { MediaId(if (route.mediaType == BrowseMediaType.Movie) MediaId.Kind.Movie else MediaId.Kind.Episode, WireUuid(id)) }.getOrNull()
 }
 
+/** The page can render before its progress read starts. Keep absence quiet for this visit,
+ * including the first composition. A different visit always gets its own completion flag. */
+@Composable
+internal fun rememberDetailWatchLoading(repository: WatchRepository?, detail: DetailLoadResult?, visit: Any,
+    stillCurrent: () -> Boolean): Boolean {
+    val loading = remember(repository, detail, visit) {
+        mutableStateOf(repository != null && detail != null && detail !is DetailLoadResult.Missing)
+    }
+    LaunchedEffect(loading) {
+        if (loading.value) {
+            repository?.refreshDetailProgress(detail, stillCurrent)
+            loading.value = false
+        }
+    }
+    return loading.value
+}
+
 /** Read-only UI visit binding to the one repository port. It owns no watch state or operation. */
 @Composable
 internal fun rememberPhoneDetailGlobalWatch(port: GlobalWatchPresentationPort?, target: MediaId?, visit: Any,

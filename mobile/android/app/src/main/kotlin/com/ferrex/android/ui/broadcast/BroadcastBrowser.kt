@@ -75,10 +75,17 @@ internal class Browser(
     var confirmation by mutableStateOf<Pair<String, JsonObject>?>(null)
     var error by mutableStateOf<String?>(null)
     var notice by mutableStateOf<String?>(null)
+    // A guide poll cannot confirm a recording change. Keep its outcome
+    // separate from the action so neither a failure nor recovery replaces it.
+    var readError by mutableStateOf<String?>(null)
+        private set
+    var refreshFailed by mutableStateOf(false)
+        private set
     var playing by mutableStateOf<Playing?>(null)
     var busy by mutableStateOf(false)
     var loading by mutableStateOf(false)
-    var refreshing by mutableStateOf(false)
+    private var refreshing by mutableStateOf(false)
+    val showLoading get() = loading && !refreshing
     private var read: Job? = null
     var attached = true
     private var tuneGeneration = 0L
@@ -137,7 +144,7 @@ internal class Browser(
     fun refresh(q: GuideQuery = query, automatic: Boolean = false) {
         if (busy) return
         read?.cancel()
-        if (!automatic) error = null
+        if (!automatic) readError = null
         query = q
         refreshing = automatic
         loading = true
@@ -147,11 +154,18 @@ internal class Browser(
                 if (!isActive || !attached) return@launch
                 lineup = q
                 guide = response
-                schedule = if (response.hasRecorder) session.schedule() else null
+                val updated = if (response.hasRecorder) session.schedule() else null
+                if (!isActive || !attached) return@launch
+                schedule = updated
+                refreshFailed = false
+                readError = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.liveReason()
+                if (!isActive || !attached) return@launch
+                refreshFailed = true
+                if (!automatic || (e as? BroadcastFailure)?.status in setOf(401, 403, 404))
+                    readError = e.liveReason()
             } finally {
                 if (isActive) loading = false
             }
@@ -163,6 +177,7 @@ internal class Browser(
         read?.cancel()
         loading = false
         error = null
+        notice = null
         busy = true
         scope.launch {
             try {

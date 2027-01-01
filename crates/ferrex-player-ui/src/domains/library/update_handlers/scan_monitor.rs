@@ -110,12 +110,12 @@ pub fn complete(
             }
         }
         ScanMonitorOutcome::Failed(error) => {
+            // Each periodic verification asks again. Keep the diagnostic local
+            // so it cannot replace a failed action or outlive the next poll.
             log::warn!("Background scan monitoring failed: {error}");
-            state.domains.ui.state.error_message = Some(error.clone());
             state.scan_monitor.last_error = Some(error);
         }
     }
-    // Only a typed access denial is quiet. Whatever else goes wrong is shown.
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexDesign
 
 /// One stable draft ID is used across retries. A failed save never discards
 /// edits, and an accepted request is never automatically sent a second time.
@@ -68,7 +69,6 @@ struct BroadcastEditor: View {
                             .font(.footnote)
                     }
                 }
-                if let message { Text(message).foregroundStyle(.orange) }
             }
             .navigationTitle(draft.rule == nil ? "Schedule recording" : "Edit rule")
             .navigationBarTitleDisplayMode(.inline)
@@ -80,6 +80,7 @@ struct BroadcastEditor: View {
             .interactiveDismissDisabled(saving)
         }
         .tint(GuideInk.accent)
+        .ferrexFeedback(message.map { FerrexFeedback("Couldn’t save recording", $0, onDismiss: { message = nil }) })
     }
 
     private var timer: some View {

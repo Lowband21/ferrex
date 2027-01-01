@@ -341,13 +341,13 @@ fn navigation<'a>(c: Context<'a>, s: &'a Live, modal: bool) -> Face<'a> {
             c,
             "refresh",
             Icon::RefreshCw,
-            if s.loading.is_some() {
+            if s.show_loading() {
                 "Refreshing…"
             } else {
                 "Refresh"
             },
             Message::Refresh,
-            s.loading.is_some(),
+            s.show_loading(),
         ));
     }
     // A wrapping row lays out a fill-width spacer as a whole row.
@@ -375,25 +375,6 @@ fn body(c: Context<'_>) -> Face<'_> {
     let modal =
         s.confirmation.is_some() || s.search.is_some() || s.draft.is_some();
     let top = navigation(c, s, modal);
-    if s.writing.is_some() {
-        body = body.push(c.muted("Saving…", size(c, 17.)));
-    }
-    if let Some(error) = s.error.as_ref() {
-        body = body.push(c.label(error.as_str(), size(c, 17.)));
-        if let Some(command) = s.uncertain.clone() {
-            body = body.push(action(
-                c,
-                "retry-schedule",
-                "Retry same request",
-                Message::Send(command),
-                false,
-            ));
-        }
-    } else if let Some(notice) = &s.notice
-        && !modal
-    {
-        body = body.push(c.muted(notice.as_str(), size(c, 16.)));
-    }
     if let Some((text, command)) = &s.confirmation {
         body = body.push(c.label(text.as_str(), size(c, 23.))).push(action(
             c,

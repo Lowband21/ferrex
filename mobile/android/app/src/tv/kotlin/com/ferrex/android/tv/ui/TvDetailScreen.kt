@@ -189,6 +189,7 @@ internal fun TvMediaDetailScreen(
     manualWatch: com.ferrex.android.core.watch.GlobalWatchPresentation? = null,
     onManualWatch: ((() -> kotlinx.coroutines.Deferred<com.ferrex.android.core.watch.ManualWatchOutcome>) -> Unit)? = null,
     placeHost: com.ferrex.android.ui.detail.StoryPlaceHost? = null,
+    watchLoading: Boolean = false,
 ) {
     val networkEnabled = connectionStatus.networkActionsEnabled
     val ordinaryPage = remember(detailResult, watchState, libraryFreshness, imageResolutions, networkEnabled,
@@ -268,10 +269,13 @@ internal fun TvMediaDetailScreen(
             }
             val findPlace = com.ferrex.android.ui.detail.findMyPlace(placeHost, detailResult, page, pageSession, pageRevision, tv = true)
             playbackNotice?.let { FerrexFeedback("Playback", it) }
-            tvDetailNotices(page, bar, connectionStatus, follow?.recovery, ::activate, onRetryConnection, onRetryCacheSync)
+            tvDetailNotices(page, bar, connectionStatus, follow?.recovery, watchLoading, ::activate, onRetryConnection)
                 .forEach { notice -> key(notice.key) {
-                    val kind = if (notice.key == "follow" || notice.key == "watch-write") FeedbackKind.Alert
-                        else FeedbackKind.WarningToast
+                    val kind = when {
+                        notice.key == "follow" || notice.key == "watch-write" -> FeedbackKind.Alert
+                        notice.key.startsWith("watch:") -> FeedbackKind.Issue
+                        else -> FeedbackKind.WarningToast
+                    }
                     FerrexFeedback(notice.title, notice.message.orEmpty(), kind, subject = page?.stableKey,
                         testTag = "tv-detail-notice:" + notice.key,
                         action = notice.action?.let { FerrexStatusAction(it, enabled = notice.enabled, onClick = notice.onAction) })
@@ -597,13 +601,13 @@ private fun TvDetailBackdrop(page: DetailPageModel, artwork: TvDetailArtwork, sc
 
 /** What failed or is out of date. A healthy cache says nothing; cache and server tools live under Account. */
 private fun tvDetailNotices(page: DetailPageModel?, bar: DetailWatchBar, connection: AuthenticatedConnectionUi, follow: PhoneDetailRecovery?,
-    activate: (DetailPageAction) -> Unit, onRetryConnection: () -> Unit, onRetryCacheSync: () -> Unit): List<TvDetailNotice> = buildList {
-    if (connection.visible) add(TvDetailNotice("connection", connection.title, connection.message, connection.retryLabel, connection.retryEnabled, onRetryConnection))
-    else if (!connection.networkActionsEnabled) connection.networkActionMessage?.let {
+    watchLoading: Boolean, activate: (DetailPageAction) -> Unit, onRetryConnection: () -> Unit): List<TvDetailNotice> = buildList {
+    if (connection.showNotice) add(TvDetailNotice("connection", connection.title, connection.message, connection.retryLabel, connection.retryEnabled, onRetryConnection))
+    else if (!connection.visible && !connection.networkActionsEnabled) connection.networkActionMessage?.let {
         add(TvDetailNotice("paused", "Playback and watch updates paused", it, null, false) {}) }
-    if (page == null) add(TvDetailNotice("loading", "Loading the selected title", null, "Retry", true, onRetryCacheSync))
     bar.retries.forEach { retry -> (retry.target as? WatchBarTarget.Action)?.let { target ->
         val write = target.action.source == com.ferrex.presentation.core.DetailActionKind.RetryWatchWrite
+        if (!write && (watchLoading || connection.visible)) return@forEach
         add(TvDetailNotice(if (write) "watch-write" else "watch:${retry.name}", "Watch progress unavailable", retry.reason, retry.name, retry.enabled) { activate(target.action) }) } }
     follow?.let { add(TvDetailNotice("follow", it.label, null, it.actionLabel, it.enabled) { it.onAction?.invoke() }) }
     val retry = page?.recovery?.actions?.firstOrNull { it.kind == DetailPageActionKind.RetryCache }

@@ -372,6 +372,86 @@ class CatalogFlowTest {
         }
     }
 
+    @Test fun aTemporaryLibraryCheckKeepsTheEditorButARefusalStillRevokesIt() = runBlocking {
+        MockWebServer().use { server ->
+            val browser = client(server, false)
+            fun folders() = json("""{"result":"folders","parent":"","more":false,"entries":[{"name":"Trips","selectable":true}]}""")
+            server.enqueue(directory(true))
+            browser.start()
+            server.enqueue(folders())
+            browser.act(browser.state.value.visit, CatalogCommand.Go(CatalogRoute.Create))
+            val editor = browser.state.value
+            assertEquals(CatalogRoute.Create, editor.visit.route)
+            for (response in listOf(MockResponse().setResponseCode(503), MockResponse().setResponseCode(429), folders())) {
+                server.enqueue(response)
+                browser.act(editor.visit, CatalogCommand.Check)
+                assertSame(editor, browser.state.value)
+                assertFalse(stale)
+                assertNull(browser.state.value.notice)
+            }
+            server.enqueue(MockResponse().setResponseCode(403))
+            browser.act(editor.visit, CatalogCommand.Check)
+            assertTrue(stale)
+            assertTrue(browser.state.value.libraries.isEmpty())
+            assertNotNull(browser.state.value.notice)
+            assertEquals(6, server.requestCount)
+            server.takeRequest()
+            repeat(5) {
+                val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+                assertEquals("folders", body.getValue("action").jsonObject.getValue("action").jsonPrimitive.content)
+            }
+            browser.close()
+        }
+    }
+
+    @Test fun aDisconnectedLibraryProbeIsQuietOnlyWhileTheGrantIsActive() = runBlocking {
+        val browser = MockWebServer().use { server ->
+            val client = client(server, false)
+            server.enqueue(directory(true))
+            client.start()
+            client
+        }
+        val loaded = browser.state.value
+        assertTrue(loaded.libraries.isNotEmpty())
+        browser.act(loaded.visit, CatalogCommand.Check)
+        assertSame(loaded, browser.state.value)
+        assertFalse(stale)
+        active.set(false)
+        browser.act(loaded.visit, CatalogCommand.Check)
+        // Clear the old account's data without asking it to refresh credentials.
+        assertFalse(stale)
+        assertTrue(browser.state.value.libraries.isEmpty())
+        assertNull(browser.state.value.controls)
+        assertNotNull(browser.state.value.notice)
+        browser.close()
+    }
+
+    @Test fun libraryChecksRetrySilentlyOnlyUntilTheServerConfirmsAChange() = runBlocking {
+        MockWebServer().use { server ->
+            val browser = client(server, false)
+            server.enqueue(directory(true))
+            browser.start()
+            server.enqueue(json("""{"library":"$library","revision":1,"entries":[
+                {"target":$target,"kind":"personal.video","title":"Lake","revision":1,"available":true}]}"""))
+            browser.select(browser.state.value.personalLibraries.single())
+            val titles = browser.state.value
+            assertEquals(CatalogRoute.Titles(library), titles.visit.route)
+            repeat(2) {
+                server.enqueue(MockResponse().setResponseCode(503))
+                browser.act(titles.visit, CatalogCommand.Check)
+                assertSame(titles, browser.state.value)
+                assertNull(browser.state.value.notice)
+            }
+            server.enqueue(json("""{"library":"$library","through":2,"head":2,"reset":false,
+                "entries":[{"target":$target,"revision":2,"removed":false}]}"""))
+            server.enqueue(MockResponse().setResponseCode(503))
+            browser.act(titles.visit, CatalogCommand.Check)
+            assertNull(browser.state.value.page)
+            assertNotNull(browser.state.value.notice)
+            browser.close()
+        }
+    }
+
     @Test fun accessProbeDoesNotStealFocusOrOverwriteNavigation() {
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)

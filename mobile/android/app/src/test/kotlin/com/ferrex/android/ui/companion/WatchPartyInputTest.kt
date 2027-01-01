@@ -240,6 +240,18 @@ class WatchPartyInputTest {
             val add = "remote-add:" + here.clientDeviceId
             val move = "remote-device:" + here.clientDeviceId
             assertTrue(node("devices-close").config[SemanticsProperties.Focused])
+            val online = requireNotNull(roster.value)
+            assertTrue(has("feedback.toast"))
+            // Lose the roster before the one-time tip has been dismissed.
+            repeat(2) {
+                roster.value = null
+                frame()
+                assertFalse(has("feedback.toast"))
+                roster.value = online
+                frame()
+                assertFalse(has("feedback.toast"))
+                assertTrue(node("devices-close").config[SemanticsProperties.Focused])
+            }
             capture("tv-devices")
             for (i in 0..8) {
                 if (node(move).config.getOrNull(SemanticsProperties.Focused) == true) break

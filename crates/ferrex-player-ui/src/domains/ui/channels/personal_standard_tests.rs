@@ -534,6 +534,34 @@ fn standard_channel_following_opens_the_empty_designated_role_and_preserves_sett
     assert!(state.writes.is_empty());
 }
 #[test]
+fn standard_channel_following_only_reports_a_settled_read_failure() {
+    let mut state = standard_ready();
+    let initial =
+        update(&mut state, Message::NewPreset(ChannelPresetV1::Following));
+    let failed = |key| Message::ReadCompleted {
+        key,
+        result: Err(PersonalChannelError::protocol(PersonalDelivery::ReadOnly)),
+    };
+    assert!(update(&mut state, Message::RefreshFollowing).is_empty());
+    let retry = update(
+        &mut state,
+        failed(read_key(&initial, ReadTarget::Following)),
+    );
+    assert!(state.following.error.is_none());
+    update(&mut state, failed(read_key(&retry, ReadTarget::Following)));
+    assert!(state.following.error.is_some());
+    let refreshed = update(&mut state, Message::RefreshFollowing);
+    assert!(state.following.error.is_none());
+    membership(
+        &mut state,
+        read_key(&refreshed, ReadTarget::Following),
+        vec![],
+    );
+    assert!(state.following.loaded);
+    assert!(state.writes.is_empty());
+}
+
+#[test]
 fn standard_channel_following_uses_explicit_series_enrollment_and_original_uncertain_retry()
  {
     let mut state = standard_ready();

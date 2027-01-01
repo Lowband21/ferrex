@@ -485,13 +485,13 @@ internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, lay
  * fling, almost every row starts one. Their status draws over the results and takes no layout
  * space: as a row above the grid it pushed every card down a line and back while a finger held it.
  * The progress line shows only for a batch still loading after a moment, so quick batches do not
- * flash it; a failure stays, with Retry, until a later batch succeeds.
+ * flash it. A failed batch offers Retry in Issues without announcing every scroll.
  */
 @Composable
 private fun BoxScope.BrowseSummaryStatus(loading: Boolean, error: String?, onRetry: () -> Unit) {
     val showLoading by produceState(false, loading) { delay(if (loading) 400L else 250L); value = loading }
     if (error != null) {
-        FerrexFeedback("Artwork and summaries", error, FeedbackKind.WarningToast,
+        FerrexFeedback("Artwork and summaries", error, FeedbackKind.Issue,
             action = FerrexStatusAction("Retry", onClick = onRetry))
     } else if (showLoading) {
         LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp)

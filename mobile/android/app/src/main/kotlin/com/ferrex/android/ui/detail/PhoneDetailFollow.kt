@@ -12,6 +12,14 @@ import com.ferrex.android.core.detail.DetailLoadResult
 internal data class PhoneDetailFollow(val label: String, val enabled: Boolean, val onClick: () -> Unit,
     val recovery: PhoneDetailRecovery?)
 
+/** A rejected write has left the journal. Only its initiating visit can claim the failure. */
+internal fun ChannelFeatureState.followRejection(attempt: ChannelFollowOperationKey?): PhoneDetailRecovery? {
+    if (attempt == null || binding != attempt.binding || pending != null || sending) return null
+    val rejected = failure?.takeIf { it.operationId == attempt.operationId &&
+        (it.delivery == ChannelDelivery.Rejected || it.delivery == ChannelDelivery.NotDispatched) } ?: return null
+    return PhoneDetailRecovery("Couldn’t follow this series. ${rejected.displayMessage}")
+}
+
 /** Follow is an authorized loaded Series/canonical identity, never an episode parent or display title. */
 internal fun phoneLoadedSeriesFollowTarget(detail: DetailLoadResult?, binding: ChannelBinding?): ChannelFollowTarget? {
     val series = (detail as? DetailLoadResult.Series)?.detail?.series ?: return null
@@ -30,27 +38,36 @@ internal fun phoneDetailFollowBinding(rendered: ChannelFollowReadModel, current:
     retry: (ChannelFollowOperationKey) -> Unit, open: ((String) -> Unit)? = null): PhoneDetailFollow? {
     if (!rendered.available && rendered.recovery == null) return null
     fun sameSubject() = current() && currentModel()?.target == rendered.target
+    // Visiting a series, resuming the app and settling a write all refresh
+    // membership. A read never needs a dialog or a new Follow command.
+    if (rendered.recovery != null) {
+        if (sending) return PhoneDetailFollow("Following…", false, {}, null)
+        val recovery = PhoneDetailRecovery("Follow result unknown", "Retry Follow", rendered.canRetryRecovery) {
+            val live = currentModel()
+            if (current() && live?.target == rendered.target && live.recovery == rendered.recovery &&
+                live.canRetryRecovery) retry(rendered.recovery)
+        }
+        return PhoneDetailFollow("Follow", false, {}, recovery)
+    }
+    if (rendered.membership == ChannelFollowMembership.Unknown) {
+        if (rendered.failure == null || rendered.readKey == null) return PhoneDetailFollow("Follow", false, {}, null)
+        return PhoneDetailFollow("Check Following", !sending && current(), {
+            if (!sending && current() && currentModel() == rendered) refresh()
+        }, null)
+    }
     val existing = rendered.followingChannel
-    if (existing != null && open != null && rendered.available && rendered.readKey != null && rendered.recovery == null &&
+    if (existing != null && open != null && rendered.readKey != null &&
         rendered.membership == ChannelFollowMembership.Following) {
         return PhoneDetailFollow("Open Following", !sending && current(), {
             if (!sending && current() && currentModel() == rendered) open(existing)
         }, null)
     }
     val label = if (rendered.membership == ChannelFollowMembership.Following) "Following" else "Follow"
-    val recovery = when {
-        rendered.recovery != null -> PhoneDetailRecovery(if (sending) "Following…" else "Follow result unknown", "Retry Follow",
-            !sending && rendered.canRetryRecovery, { if (sameSubject() && currentModel()?.recovery == rendered.recovery &&
-                currentModel()?.canRetryRecovery == true) retry(rendered.recovery) })
-        rendered.membership == ChannelFollowMembership.Unknown -> PhoneDetailRecovery("Following status unavailable", "Refresh Following",
-            !sending, { if (sameSubject()) refresh() })
-        else -> null
-    }
     return PhoneDetailFollow(label, rendered.canFollow && !sending && current(), {
         val live = currentModel()
         if (sameSubject() && rendered.canFollow && rendered.readKey != null && live?.readKey == rendered.readKey && live.canFollow)
             follow(rendered.readKey, rendered.target)
-    }, recovery)
+    }, null)
 }
 
 /** Referential loaded-data generation is separate from reopening an equal route. */
@@ -68,6 +85,7 @@ internal fun rememberPhoneDetailFollow(feature: ChannelFeatureAdapter?, detail: 
     val state = remember(feature, revision) { feature?.controller?.admittedState() }
     val binding = state?.binding
     val target = remember(LoadedSeriesIdentity(detail), binding) { phoneLoadedSeriesFollowTarget(detail, binding) }
+    var attempt by remember(feature, binding, detailVisit, target, visible) { mutableStateOf<ChannelFollowOperationKey?>(null) }
     val token = remember(feature, binding, detailVisit, LoadedSeriesIdentity(detail)) { Any() }
     val liveToken by rememberUpdatedState(token)
     val liveDetail by rememberUpdatedState(detail)
@@ -89,12 +107,14 @@ internal fun rememberPhoneDetailFollow(feature: ChannelFeatureAdapter?, detail: 
         onDispose { lifecycle.removeObserver(observer) }
     }
     val rendered = remember(feature, revision, target) { target?.let { feature?.followControl(it) } } ?: return null
-    return phoneDetailFollowBinding(rendered, ::current, { target?.takeIf { current() }?.let { feature?.followControl(it) } },
+    val control = phoneDetailFollowBinding(rendered, ::current, { target?.takeIf { current() }?.let { feature?.followControl(it) } },
         state?.sending == true, refresh = { if (current()) feature?.loadFollowing(binding!!, refresh = true) },
-        follow = { key, subject -> if (current()) feature?.follow(key, subject) },
-        retry = { key -> if (current()) feature?.retryFollow(key) },
+        follow = { key, subject -> if (current()) feature?.follow(key, subject) { attempt = it } },
+        retry = { key -> if (current() && feature?.retryFollow(key) == true) attempt = key },
         open = { id ->
             val fence = feature?.currentFence()
             if (feature != null && fence != null && fence.binding == binding && current() && feature.open(fence, id)) showChannels()
-        })
+        }) ?: return null
+    val rejection = state?.followRejection(attempt) ?: return control
+    return control.copy(recovery = rejection)
 }

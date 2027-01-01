@@ -101,10 +101,13 @@ internal fun PhoneDetailScreen(
     onPlayOn: ((PlaybackRouteContract) -> Boolean)? = null,
     onCatchUp: ((PlaybackRouteContract) -> Unit)? = null,
     placeHost: StoryPlaceHost? = null,
+    watchLoading: Boolean = false,
 ) {
     val bulkActions = com.ferrex.android.ui.watch.LocalBulkWatchActions.current
-    val surfacedFreshness = remember(libraryFreshness) {
-        libraryFreshness?.takeUnless { it is LibraryFreshness.Fresh }
+    val surfacedFreshness = remember(libraryFreshness, connectionStatus.visible) {
+        libraryFreshness?.takeUnless {
+            it is LibraryFreshness.Fresh || connectionStatus.visible && it is LibraryFreshness.StaleOffline
+        }
     }
     val ordinaryPage = remember(
         detailResult,
@@ -155,9 +158,13 @@ internal fun PhoneDetailScreen(
             ManualWatchPhase.RecoveryRequired -> PhoneDetailRecovery("Watch change result unknown")
             ManualWatchPhase.StorageBlocked -> PhoneDetailRecovery(manualWatch?.operation?.message ?: "Watch recovery storage unavailable")
             ManualWatchPhase.Rejected -> PhoneDetailRecovery(manualWatch?.operation?.message ?: "Watch changed; reload")
-            else -> manualWatch?.error?.takeIf { it.isNotBlank() }?.let { PhoneDetailRecovery(it, "Retry watch state", connectionStatus.networkActionsEnabled, onRetryWatch) }
+            else -> null
         }
     }
+    val checkingWatch = watchLoading || connectionStatus.visible
+    val watchReadIssue = manualWatch?.error?.takeIf {
+        !checkingWatch && !manualWatch.loading && manualRecovery == null && it.isNotBlank()
+    }?.let { PhoneDetailRecovery(it, "Retry watch state", connectionStatus.networkActionsEnabled, onRetryWatch) }
     val followActions = remember(seriesFollow) { seriesFollow?.let {
         listOf(PhoneDetailSecondaryAction(com.ferrex.presentation.core.BarControl.Follow, it.label, it.enabled, it.onClick, "phone-detail-follow"))
     }.orEmpty() }
@@ -239,7 +246,7 @@ internal fun PhoneDetailScreen(
                 // One mobile composition retains expanded sections and scroll through window reflow.
                 val compactPhone = page.kind in setOf(DetailPageKind.Movie, DetailPageKind.Series, DetailPageKind.Season, DetailPageKind.Episode)
                 val recap = page.storyCatchUp(detailResult)
-                if (connectionStatus.visible) {
+                if (connectionStatus.showNotice) {
                     FerrexFeedback(connectionStatus.title, connectionStatus.message, FeedbackKind.WarningToast,
                         action = if (connectionStatus.retryEnabled) FerrexStatusAction(connectionStatus.retryLabel, onClick = onRetryConnection) else null,
                         testTag = FerrexQaTags.namespaced("phone", "detail", "notice", "connection"))
@@ -250,6 +257,7 @@ internal fun PhoneDetailScreen(
                         testTag = FerrexQaTags.namespaced("phone", "detail", "notice", "episodes-unavailable"))
                 }
                 if (!compactPhone) {
+                    watchReadIssue?.let { PhoneDetailRecoveryNotice(it, FeedbackKind.Issue) }
                     manualRecovery?.let { PhoneDetailRecoveryNotice(it) }
                     seriesFollow?.recovery?.let { PhoneDetailRecoveryNotice(it) }
                     actionNotice?.let { FerrexFeedback("Action unavailable", it) }
@@ -272,6 +280,8 @@ internal fun PhoneDetailScreen(
                     },
                     onBack = onBack, onSave = onSave, saveEnabled = connectionStatus.networkActionsEnabled,
                     recovery = listOfNotNull(manualRecovery, seriesFollow?.recovery),
+                    watchLoading = checkingWatch,
+                    watchReadIssue = watchReadIssue,
                     secondaryActions = secondaryActions,
                     actionNotice = actionNotice?.let { PhoneDetailRecovery(it,
                         actionLabel = onOpenNowPlaying?.let { "Now Playing" }, onAction = onOpenNowPlaying) },

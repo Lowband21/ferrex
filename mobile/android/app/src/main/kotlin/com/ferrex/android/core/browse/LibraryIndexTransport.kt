@@ -28,7 +28,7 @@ import kotlin.coroutines.resume
 internal sealed interface LibraryIndexResult<out T> {
     data class Success<T>(val value: T) : LibraryIndexResult<T>
     data class Unsupported(val message: String) : LibraryIndexResult<Nothing>
-    data class Failure(val message: String, val status: Int? = null) : LibraryIndexResult<Nothing>
+    data class Failure(val message: String, val status: Int? = null, val unreachable: Boolean = false) : LibraryIndexResult<Nothing>
     data class Preparing(val retryAfterSeconds: Long) : LibraryIndexResult<Nothing>
     data class Incomplete(val matched: Int, val resolved: Int, val missing: Int) : LibraryIndexResult<Nothing>
 }
@@ -127,7 +127,10 @@ internal class OkHttpLibraryIndexTransport(
                 continuation.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
-                        continuation.resume(Received.Early(LibraryIndexResult.Failure("Library index request unavailable")))
+                        val unreachable = e is java.net.SocketException || e is java.net.UnknownHostException ||
+                            e is java.io.InterruptedIOException || e is java.io.EOFException || e.cause is java.io.EOFException
+                        continuation.resume(Received.Early(LibraryIndexResult.Failure("Library index request unavailable",
+                            unreachable = catalog?.request?.readOnly == true && unreachable && credentials.stillCurrent())))
                     }
                     override fun onResponse(call: Call, response: Response) {
                         continuation.resume(response.use { receive(it, credentials, capability, catalog?.request?.maximumBytes?.toInt(), catalog?.versionHeader) })

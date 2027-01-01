@@ -68,7 +68,12 @@ internal class ChannelFeatureAdapter(
     }
     fun loadFollowing(binding: ChannelBinding, refresh: Boolean = false): Boolean = controller.loadFollowing(binding, refresh)
     fun followControl(target: ChannelFollowTarget): ChannelFollowReadModel = controller.followControl(target)
-    fun follow(expected: ChannelFollowingReadKey, target: ChannelFollowTarget): Boolean = controller.follow(expected, target)
+    fun follow(expected: ChannelFollowingReadKey, target: ChannelFollowTarget,
+        onSubmitted: (ChannelFollowOperationKey) -> Unit = {}): Boolean {
+        val key = controller.submitFollow(expected, target) ?: return false
+        onSubmitted(key)
+        return true
+    }
     /** Follow and Open have different effects. Never turn an old Open into
      * a write when membership changes or the picker has moved on. */
     fun chooseFollowing(fence: ChannelFeatureFence, picked: ChannelAuthoringSourceSelection,

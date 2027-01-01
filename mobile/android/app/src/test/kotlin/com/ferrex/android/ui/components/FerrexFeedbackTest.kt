@@ -103,6 +103,43 @@ class FerrexFeedbackTest {
         }
     }
 
+    @Test fun repeatedReadIssuesWaitForReviewAndLeaveTheFocusedEditorInPlace() {
+        var failed by mutableStateOf(false)
+        var requests = 0
+        RenderedScreen(720, 1280, television = false) {
+            FerrexTheme {
+                val focus = remember { FocusRequester() }
+                OutlinedTextField("draft", {}, Modifier.focusRequester(focus).testTag("editor"))
+                LaunchedEffect(Unit) { focus.requestFocus() }
+                if (failed) FerrexFeedback("Artwork and summaries", kind = FeedbackKind.Issue,
+                    action = FerrexStatusAction("Retry") { requests++; failed = false })
+            }
+        }.use { screen ->
+            fun editor() = screen.nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == "editor" }
+            val bounds = editor().boundsInRoot
+            repeat(3) {
+                failed = true
+                screen.settle()
+                assertNotNull(screen.says("feedback.review"))
+                assertNull(screen.says("feedback.toast"))
+                assertNull(screen.says("feedback.dismiss"))
+                assertTrue(editor().config[SemanticsProperties.Focused])
+                assertEquals(bounds, editor().boundsInRoot)
+                failed = false
+                screen.settle()
+                assertNull(screen.says("feedback.review"))
+            }
+            failed = true
+            screen.settle()
+            screen.tap("feedback.review")
+            assertTrue(screen.visible("Artwork and summaries"))
+            assertEquals(0, requests)
+            screen.tap("feedback.action.0")
+            assertEquals(1, requests)
+            assertNull(screen.says("feedback.review"))
+        }
+    }
+
     @Test fun reviewingAToastWaitsForAnExplicitChoiceAndDoesNotRepeatAnAction() {
         var requests = 0
         RenderedScreen(720, 1280, television = false) {

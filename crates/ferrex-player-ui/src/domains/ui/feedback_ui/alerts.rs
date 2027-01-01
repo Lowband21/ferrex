@@ -499,6 +499,12 @@ fn present<'a>(
             floating =
                 floating.push(toast(kit, News::Plain, "Loading library…"));
         }
+        if window == WindowKind::Main
+            && matches!(state.domains.ui.state.view, ViewState::Channels)
+            && state.domains.ui.state.channels.broadcast.saving()
+        {
+            floating = floating.push(toast(kit, News::Plain, "Saving…"));
+        }
         if playing_here
             && let Some(id) = news.playback
             && !news.toasts.iter().any(|t| t.id == id)

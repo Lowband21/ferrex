@@ -273,14 +273,16 @@ async fn restart_bootstrap_completion_cannot_cross_local_intent_or_revocation()
 fn restart_recovery_acknowledgement_clears_only_its_own_warning() {
     let mut displayed = None;
     let mut error = None;
-    ProcessRecoveryNotice::WaitingForState.apply(&mut displayed, &mut error);
-    assert!(
-        error
-            .as_deref()
-            .unwrap()
-            .contains("publish its playback status")
-    );
+    for notice in [
+        ProcessRecoveryNotice::WaitingForState,
+        ProcessRecoveryNotice::Retrying,
+    ] {
+        notice.apply(&mut displayed, &mut error);
+        assert!(error.is_none() && displayed.is_none());
+    }
     ProcessRecoveryNotice::ClosureBlocked.apply(&mut displayed, &mut error);
+    ProcessRecoveryNotice::WaitingForState.apply(&mut displayed, &mut error);
+    ProcessRecoveryNotice::Retrying.apply(&mut displayed, &mut error);
     assert!(
         error
             .as_deref()
@@ -297,6 +299,7 @@ fn restart_recovery_acknowledgement_clears_only_its_own_warning() {
     error = None;
     ProcessRecoveryNotice::ConnectionUnavailable
         .apply(&mut displayed, &mut error);
+    assert!(error.is_some());
     ProcessRecoveryNotice::Recovered.apply(&mut displayed, &mut error);
     assert!(error.is_none());
 }

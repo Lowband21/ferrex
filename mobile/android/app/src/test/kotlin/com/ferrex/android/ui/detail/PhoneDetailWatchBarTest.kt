@@ -4,12 +4,15 @@ import android.app.Application
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.detail.SampleDetails
+import com.ferrex.android.core.library.LibraryFreshness
+import com.ferrex.android.core.library.RetryClassification
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.watch.BulkWatchScope
 import com.ferrex.android.core.watch.WatchRepositoryState
@@ -43,6 +46,10 @@ class PhoneDetailWatchBarTest {
     private var offerStory = false
     private var places: StoryPlaceHost? = null
     private var watch = sample.watching()
+    private val watchLoading = mutableStateOf(false)
+    private var following: FollowingCheck? = null
+    private val freshness = mutableStateOf<LibraryFreshness?>(null)
+    private val connection = mutableStateOf(AuthenticatedConnectionUi(true, false, false, "", "", "Retry", false, true, null))
     private var retries = 0
     private val catchUp = mutableListOf<PlaybackRouteContract>()
     private val played = mutableListOf<PlaybackRouteContract>()
@@ -50,6 +57,85 @@ class PhoneDetailWatchBarTest {
 
     private fun visit(result: DetailLoadResult, steps: RenderedScreen.() -> Unit) =
         RenderedScreen(1080, 2340, television = false) { FerrexFeedbackHost { Page(result) } }.use(steps)
+
+    @Test(timeout = 120_000) fun refreshingCachedDetailsStaysQuietUntilARealFailure() = visit(sample.movie()) {
+        freshness.value = LibraryFreshness.Empty
+        settle()
+        assertFalse(visible("Details unavailable"))
+        assertNull(says("feedback.dismiss"))
+        repeat(2) {
+            freshness.value = LibraryFreshness.Syncing
+            settle()
+            assertFalse(visible("Syncing library cache"))
+            assertNull(says("feedback.dismiss"))
+            assertNull(says("feedback.review"))
+            freshness.value = LibraryFreshness.Fresh(26, 0L)
+            settle()
+        }
+        freshness.value = LibraryFreshness.ErrorRetryable("Unavailable", RetryClassification.Retryable)
+        settle()
+        assertTrue(visible("Couldn't update details"))
+        assertStarts("Retry", says("feedback.action.0"))
+    }
+
+    @Test(timeout = 120_000) fun aConnectionRetryDoesNotAlsoAnnounceTheStaleCacheOrMissingProgress() {
+        watch = WatchRepositoryState()
+        freshness.value = LibraryFreshness.StaleOffline("offline", 1, 0L)
+        connection.value = AuthenticatedConnectionUi(false, false, true, "Offline", "Waiting", "Retry", true, false, "Paused", retryScheduled = true)
+        visit(sample.series()) {
+            repeat(3) {
+                connection.value = connection.value.copy(checking = !connection.value.checking)
+                settle()
+                assertNull(says("feedback.dismiss"))
+                assertNull(says("feedback.review"))
+                assertFalse(visible("Offline details"))
+            }
+            connection.value = connection.value.copy(checking = false, retryScheduled = false)
+            settle()
+            assertTrue(visible("Offline"))
+            assertFalse(visible("Offline details"))
+        }
+    }
+
+    @Test(timeout = 120_000) fun automaticFollowingReadsLeavePlaybackAloneAndCanBeCheckedFromMore() {
+        val check = FollowingCheck()
+        following = check
+        visit(sample.series()) {
+            fun playbackBounds() = nodes().single {
+                it.config.getOrNull(SemanticsProperties.TestTag) == "phone-detail-playback"
+            }.boundsInRoot
+            val before = playbackBounds()
+            assertEquals(1, check.checks)
+            resumeVisit()
+            check.fail()
+            settle()
+            assertEquals(2, check.checks)
+            assertNull(says("feedback.dismiss"))
+            assertNull(says("feedback.review"))
+            check.fail()
+            settle()
+            assertNull(says("feedback.dismiss"))
+            assertNull(says("feedback.review"))
+            assertStarts("Resume S2 E3", says("phone-detail-playback"))
+            assertEquals(before, playbackBounds())
+            picture("phone-series-following-unavailable")
+            choose("phone-detail-more", "Check Following")
+            assertEquals(3, check.checks)
+            assertEquals(0, check.writes)
+            assertNull(says("feedback.dismiss"))
+            check.succeed()
+            settle()
+            assertEquals(before, playbackBounds())
+            choose("phone-detail-more", "Follow")
+            assertEquals(1, check.writes)
+            assertTrue(visible("Couldn’t follow this series. This channel is no longer available."))
+            tap("feedback.dismiss")
+            resumeVisit()
+            assertEquals(4, check.checks)
+            assertNull(says("feedback.dismiss"))
+            assertTrue(played.isEmpty())
+        }
+    }
 
     @Test(timeout = 120_000) fun theBarePosterOpensConnectionsWithoutPlayingOrSaving() {
         var visits = 0
@@ -141,8 +227,16 @@ class PhoneDetailWatchBarTest {
             assertTrue(played.isEmpty())
         }
         watch = WatchRepositoryState()
+        watchLoading.value = true
         visit(sample.series()) {
             assertNull(says("phone-season-more"))
+            assertNull(says("feedback.review"))
+            assertNull(says("feedback.dismiss"))
+            watchLoading.value = false
+            settle()
+            assertNull(says("feedback.dismiss"))
+            assertNull(says("feedback.action.0"))
+            tap("feedback.review")
             assertStarts("Retry", says("feedback.action.0"))
             tap("feedback.action.0")
             assertEquals(2, retries)
@@ -292,10 +386,11 @@ class PhoneDetailWatchBarTest {
         // The app's own surface colours its text; here the page stands alone.
         CompositionLocalProvider(LocalContentColor provides ModernBrowseTheme.Text, LocalBulkWatchActions provides BulkWatchActions(null, true) { scope, watched -> marked += scope to watched }) {
             PhoneDetailScreen(
-                detailResult = result, watchState = watch,
+                detailResult = result, watchState = watch, libraryFreshness = freshness.value,
+                watchLoading = watchLoading.value, seriesFollow = following?.control(result),
                 imageResolutions = sample.art, imageLoaderAvailable = true,
                 imageLoader = sample.loader, scope = sample.scope, preparedPlaybackContract = null,
-                connectionStatus = AuthenticatedConnectionUi(true, false, false, "", "", "Retry", false, true, null), actionNotice = null,
+                connectionStatus = connection.value, actionNotice = null,
                 onBack = {}, onRetryConnection = {}, onRetryCacheSync = {}, onClearSelectedCache = {}, onClearAllCache = {}, onChangeServer = {},
                 onResetConnection = {}, onRetryWatch = { retries++ }, onRetryEpisodes = {}, onClearProgress = {}, onMarkMovieWatched = { _, _ -> },
                 onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> }, onPlaybackContract = { played += it },

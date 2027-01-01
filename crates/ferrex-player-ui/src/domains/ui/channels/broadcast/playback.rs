@@ -461,7 +461,6 @@ pub(super) fn update(state: &mut State, action: Action) -> DomainUpdateResult {
                     s.failures = 0;
                 }
                 Err(e) => {
-                    s.status.problem = Some(e.clone());
                     s.failures += 1;
                     if s.failures >= 3 || !s.api.current() {
                         live_mut(state).error = Some(e);

@@ -163,6 +163,73 @@ class ChannelControllerReviewCorrectionsTest {
         assertEquals(ChannelDelivery.Rejected, controller.state.value.failure!!.delivery); assertEquals(ChannelFeatureStatus.Failed, controller.state.value.status)
         assertFalse(controller.retryPending()); assertTrue(effects.playback.isEmpty())
     }
+    @Test fun aForecastTickWaitsForAnExplicitRefreshAndItsResult() = runTest {
+        val base = FakeChannelTransport()
+        val release = CompletableDeferred<Unit>()
+        var reads = 0
+        var refusal: ChannelFailure? = null
+        val transport = object : ChannelTransport by base {
+            override suspend fun forecast(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation,
+                limit: Int): ChannelResult<ChannelForecast> {
+                reads++
+                release.await()
+                refusal?.let { return ChannelResult.Failure(it) }
+                return base.forecast(binding, channelId, negotiation, limit)
+            }
+        }
+        val controller = ChannelController(transport, ReviewChannelStore(), backgroundScope, { true }, RecordingChannelEffects())
+        controller.bind(channelBinding()); runCurrent()
+        controller.open(CH_CHANNEL); runCurrent()
+        val interval = base.capability.personal_channels!!.refresh_after_ms.coerceIn(1_000, 60_000)
+        base.forecastFailure = true
+        controller.setForecastVisible(true)
+        controller.refreshForecast(); runCurrent()
+        advanceTimeBy(3 * interval); runCurrent()
+        assertEquals(1, reads)
+        release.complete(Unit); runCurrent()
+        assertNotNull(controller.state.value.forecastFailure)
+        base.forecastFailure = false
+        advanceTimeBy(interval); runCurrent()
+        assertEquals(2, reads)
+        assertNull(controller.state.value.forecastFailure)
+        refusal = ChannelFailure("channel_access_denied", 403, ChannelDelivery.ReadOnly)
+        advanceTimeBy(interval); runCurrent()
+        assertEquals(refusal, controller.state.value.forecastFailure)
+        controller.setForecastVisible(false)
+    }
+
+    @Test fun forecastPollingSilentlyExpiresThePreviewAndLeavesExplicitFailuresUntilRecovery() = runTest {
+        val transport = FakeChannelTransport()
+        val controller = ChannelController(transport, ReviewChannelStore(), backgroundScope, { true }, RecordingChannelEffects())
+        controller.bind(channelBinding()); runCurrent()
+        controller.open(CH_CHANNEL); runCurrent()
+        fun board() = requireNotNull(controller.admittedState().board { _, _, _ -> null })
+        val current = board().current
+        val interval = transport.capability.personal_channels!!.refresh_after_ms.coerceIn(1_000, 60_000)
+        fun poll() { advanceTimeBy(interval); runCurrent() }
+        assertFalse(board().forecastStale)
+        transport.forecastFailure = true
+        controller.setForecastVisible(true); runCurrent()
+        repeat(3) {
+            poll()
+            assertTrue(board().forecastStale)
+            assertTrue(board().future.isEmpty())
+            assertEquals(current, board().current)
+            assertTrue(board().canPlay)
+            assertNull(controller.state.value.forecastFailure)
+            assertNull(controller.state.value.failure)
+        }
+        controller.refreshForecast(); runCurrent()
+        val explicit = requireNotNull(controller.state.value.forecastFailure)
+        poll()
+        assertEquals(explicit, controller.state.value.forecastFailure)
+        transport.forecastFailure = false
+        poll()
+        assertNull(controller.state.value.forecastFailure)
+        assertFalse(board().forecastStale)
+        controller.setForecastVisible(false)
+    }
+
     @Test fun forecastFailureAndRecoveryKeepCurrentTurnControlsAndNeverEraseMutationErrors() = runTest {
         val transport = FakeChannelTransport(); val binding = channelBinding(); val controller = ChannelController(transport, ReviewChannelStore(), backgroundScope, { true }, RecordingChannelEffects())
         controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
