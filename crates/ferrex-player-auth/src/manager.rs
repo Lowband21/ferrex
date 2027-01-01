@@ -155,6 +155,10 @@ impl DeviceIdentity {
         } else {
             "ferrex-player"
         };
+        #[cfg(target_os = "linux")]
+        if let Some(root) = crate::webos::profile() {
+            return Ok(root.join(app_name).join("device.json"));
+        }
         let proj_dirs =
             ProjectDirs::from("", "ferrex", app_name).ok_or_else(|| {
                 AuthError::Storage(StorageError::InitFailed(
@@ -442,7 +446,7 @@ impl AuthManager {
         Ok(Some(stored))
     }
 
-    /// Stable local identifier used to encrypt/decrypt the remembered-auth cache.
+    /// Stable device identifier. Only desktop caches use this as key material.
     ///
     /// This intentionally uses the persisted `DeviceIdentity` fingerprint rather
     /// than recalculating the hardware fingerprint on every startup. The hardware
@@ -470,9 +474,7 @@ impl AuthManager {
             None => {
                 let identity = DeviceIdentity {
                     id: Uuid::now_v7(),
-                    fingerprint: generate_hardware_fingerprint()
-                        .await
-                        .map_err(|e| AuthError::Internal(e.to_string()))?,
+                    fingerprint: device_fingerprint().await?,
                     created_at: Utc::now(),
                     name: get_device_name(),
                 };
@@ -2588,7 +2590,23 @@ fn get_device_name() -> String {
 }
 
 /// Get the current platform
+async fn device_fingerprint() -> AuthResult<String> {
+    #[cfg(target_os = "linux")]
+    if crate::webos::profile().is_some() {
+        return crate::webos::public_id()
+            .map_err(|e| AuthError::Internal(e.to_string()));
+    }
+    generate_hardware_fingerprint()
+        .await
+        .map_err(|e| AuthError::Internal(e.to_string()))
+}
+
 fn get_current_platform() -> Platform {
+    #[cfg(target_os = "linux")]
+    if crate::webos::profile().is_some() {
+        return Platform::WebOS;
+    }
+
     #[cfg(target_os = "macos")]
     return Platform::MacOS;
 

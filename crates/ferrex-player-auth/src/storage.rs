@@ -135,11 +135,19 @@ pub struct StoredDeviceSession {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum CacheKey {
+    Fingerprint,
+    #[cfg(target_os = "linux")]
+    PrivateFile,
+}
+
 /// Local encrypted storage for authentication data
 #[derive(Debug)]
 pub struct AuthStorage {
     /// Path to the encrypted auth file
     cache_path: PathBuf,
+    key: CacheKey,
 }
 
 impl AuthStorage {
@@ -153,6 +161,11 @@ impl AuthStorage {
             "ferrex-player"
         };
 
+        #[cfg(target_os = "linux")]
+        if let Some(root) = crate::webos::profile() {
+            return Ok(Self::television(&root.join(app_name)));
+        }
+
         let proj_dirs =
             ProjectDirs::from("", "ferrex", app_name).ok_or_else(|| {
                 anyhow::anyhow!("Unable to determine config directory")
@@ -160,7 +173,7 @@ impl AuthStorage {
 
         let cache_path = proj_dirs.data_dir().join(AUTH_CACHE_FILE);
 
-        let storage = Self { cache_path };
+        let storage = Self::with_cache_path(cache_path);
         // Best-effort cleanup for a legacy, non-server-scoped user cache file that older builds
         // may have written. Keeping it risks presenting users from a previous server instance
         // after a reset. Current code only uses server-scoped caches, so remove the legacy file.
@@ -345,15 +358,27 @@ impl AuthStorage {
     }
 
     pub fn with_cache_path(cache_path: PathBuf) -> Self {
-        Self { cache_path }
+        Self {
+            cache_path,
+            key: CacheKey::Fingerprint,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn television(directory: &Path) -> Self {
+        Self {
+            cache_path: directory.join(AUTH_CACHE_FILE),
+            key: CacheKey::PrivateFile,
+        }
     }
 
     /// Scope credentials, auto-login policy and signing keys to one endpoint.
     /// The existing user/device mapping namespace is reused; old files survive.
     pub fn for_endpoint(&self, endpoint: &str) -> Self {
-        Self::with_cache_path(
-            self.server_dir_for(endpoint).join(AUTH_CACHE_FILE),
-        )
+        Self {
+            cache_path: self.server_dir_for(endpoint).join(AUTH_CACHE_FILE),
+            key: self.key,
+        }
     }
 
     pub fn selected_endpoint_path(&self) -> PathBuf {
@@ -772,12 +797,20 @@ impl AuthStorage {
         let plaintext = serde_json::to_vec(&LoginEnvelope { auth, media })
             .context("Failed to serialize auth data")?;
 
-        // Generate random salt for key derivation
-        let salt = SaltString::generate(&mut OsRng);
-        let salt_bytes = salt.as_str().as_bytes();
-
-        // Derive key from device fingerprint using Argon2
-        let key = Self::derive_key(device_fingerprint, salt_bytes)?;
+        let (key, version, salt) = match self.key {
+            CacheKey::Fingerprint => {
+                let salt = SaltString::generate(&mut OsRng);
+                let key = Self::derive_key(
+                    device_fingerprint,
+                    salt.as_str().as_bytes(),
+                )?;
+                (key, 2, Some(salt.to_string()))
+            }
+            #[cfg(target_os = "linux")]
+            CacheKey::PrivateFile => {
+                (crate::webos::login_key(&self.cache_path, true)?, 3, None)
+            }
+        };
 
         // Create cipher
         let cipher = Aes256Gcm::new(&key);
@@ -790,13 +823,12 @@ impl AuthStorage {
             .encrypt(&nonce_bytes, plaintext.as_ref())
             .map_err(|e| anyhow::anyhow!("Encryption failed: {}", e))?;
 
-        // Create encrypted data structure with v2 format
         let encrypted_data = EncryptedAuthData {
             nonce: BASE64.encode(nonce_bytes),
             ciphertext: BASE64.encode(ciphertext),
             encrypted_at: Utc::now(),
-            version: 2,
-            salt: Some(salt.to_string()),
+            version,
+            salt,
             downloads,
         };
 
@@ -877,8 +909,8 @@ impl AuthStorage {
             .decode(&encrypted_data.ciphertext)
             .context("Failed to decode ciphertext")?;
 
-        // Handle supported versions (v2 only). Any other version is treated as
-        // unsupported and will be ignored (cache cleared or skipped).
+        // The installation chooses the key source. An envelope cannot opt
+        // a desktop into opening a key file or a television into Argon2.
         let key = match encrypted_data.version {
             1 => {
                 // Legacy v1 format detected. We no longer support decrypting the
@@ -891,8 +923,11 @@ impl AuthStorage {
                 let _ = self.clear_auth().await;
                 return Ok(None);
             }
-            2 => {
-                // Current Argon2 format
+            #[cfg(target_os = "linux")]
+            3 if self.key == CacheKey::PrivateFile => {
+                crate::webos::login_key(&self.cache_path, false)?
+            }
+            2 if self.key == CacheKey::Fingerprint => {
                 match encrypted_data.salt.as_ref() {
                     Some(salt_str) => {
                         let salt =
@@ -928,6 +963,10 @@ impl AuthStorage {
 
         // Decrypt
         let plaintext = cipher.decrypt(nonce, ciphertext.as_ref()).map_err(|e| {
+            #[cfg(target_os = "linux")]
+            if self.key == CacheKey::PrivateFile {
+                return anyhow::anyhow!("Cannot open webOS login with this app key");
+            }
             anyhow::anyhow!(
                 "Decryption failed: {}. This usually means the device fingerprint has changed.",
                 e
@@ -1161,12 +1200,57 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn television_remembers_each_server_without_hardware_identity() {
+        let tmp = TempDir::new().unwrap();
+        let storage = || AuthStorage::television(tmp.path());
+        let auth = create_test_auth();
+        let original = crate::webos::public_id().unwrap();
+        let changed = crate::webos::public_id().unwrap();
+        assert_ne!(original, changed);
+        let server = auth.server_url.as_str();
+        let first = storage().for_endpoint(server);
+        first.save_auth(&auth, &original).await.unwrap();
+        let contents = std::fs::read_to_string(first.cache_path()).unwrap();
+        let data: EncryptedAuthData = serde_json::from_str(&contents).unwrap();
+        assert_eq!(data.version, 3);
+        assert!(data.salt.is_none());
+        assert!(!contents.contains(&original));
+        assert!(!contents.contains(&auth.token.refresh_token));
+        drop(first);
+
+        let next_run = storage().for_endpoint(server);
+        let saved = next_run.load_auth(&changed).await.unwrap().unwrap();
+        assert_eq!(saved.user.id, auth.user.id);
+        assert_eq!(saved.token.refresh_token, auth.token.refresh_token);
+        let other = storage().for_endpoint("https://another.test");
+        assert!(other.load_auth(&changed).await.unwrap().is_none());
+        other.save_auth(&auth, &original).await.unwrap();
+        std::fs::copy(next_run.cache_path(), other.cache_path()).unwrap();
+        assert!(other.load_auth(&original).await.is_err());
+
+        // A desktop instance never reads a TV key even if pointed at its file.
+        let desktop =
+            AuthStorage::with_cache_path(next_run.cache_path().clone());
+        assert!(desktop.load_auth(&original).await.unwrap().is_none());
+        let key = next_run.cache_path().with_file_name("login.key");
+        std::fs::remove_file(&key).unwrap();
+        assert!(next_run.load_auth(&changed).await.is_err());
+        assert!(next_run.save_auth(&auth, &changed).await.is_err());
+        assert!(!key.exists());
+        assert_eq!(
+            std::fs::read_to_string(next_run.cache_path()).unwrap(),
+            contents
+        );
+    }
+
     #[tokio::test]
     async fn test_save_and_load_auth() {
         let temp_dir = TempDir::new().unwrap();
         let cache_path = temp_dir.path().join(AUTH_CACHE_FILE);
 
-        let storage = AuthStorage { cache_path };
+        let storage = AuthStorage::with_cache_path(cache_path);
         let device_fingerprint = "test-device-123";
         let auth = create_test_auth();
 
@@ -1187,7 +1271,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let cache_path = temp_dir.path().join(AUTH_CACHE_FILE);
 
-        let storage = AuthStorage { cache_path };
+        let storage = AuthStorage::with_cache_path(cache_path);
         let auth = create_test_auth();
 
         // Save with one fingerprint
@@ -1203,9 +1287,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let cache_path = temp_dir.path().join(AUTH_CACHE_FILE);
 
-        let storage = AuthStorage {
-            cache_path: cache_path.clone(),
-        };
+        let storage = AuthStorage::with_cache_path(cache_path.clone());
         let auth = create_test_auth();
 
         // Save auth
@@ -1238,9 +1320,7 @@ mod tests {
         .await
         .unwrap();
 
-        let storage = AuthStorage {
-            cache_path: cache_path.clone(),
-        };
+        let storage = AuthStorage::with_cache_path(cache_path.clone());
         // Attempt to load with any fingerprint should not panic; should return None
         let loaded = storage.load_auth("any-fingerprint").await.unwrap();
         assert!(
@@ -1260,7 +1340,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let cache_path = temp_dir.path().join(AUTH_CACHE_FILE);
 
-        let storage = AuthStorage { cache_path };
+        let storage = AuthStorage::with_cache_path(cache_path);
 
         // Seed a server-scoped user cache
         let base_url = "http://localhost:3000";

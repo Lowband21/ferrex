@@ -36,6 +36,9 @@ pub mod testkit;
 pub mod types;
 /// UI-agnostic authentication update handler namespace.
 pub mod update_handlers;
+/// Credential storage for native webOS installations.
+#[cfg(target_os = "linux")]
+pub mod webos;
 
 use ferrex_core::player_prelude::UserPermissions;
 use ferrex_player_api::auth::{DeviceTrustPolicyResponse, PinPolicyResponse};

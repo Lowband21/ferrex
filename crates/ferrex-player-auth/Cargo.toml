@@ -65,5 +65,9 @@ tokio = { workspace = true, features = ["fs", "sync"] }
 uuid.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.4", features = ["fs", "process"] }
+tempfile.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
