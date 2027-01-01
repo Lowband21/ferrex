@@ -1,228 +1,401 @@
-//! What a source offers, and what to do with a single title.
+//! Everything that a source has, and what becomes of each title.
 
-use super::{lost, which};
+use super::{DETAILS, lost, top};
 use crate::{
     bench::Bench,
     controls::{
-        Field, action, bar, choice, empty, entry, facts, footer, ink, loading,
-        segments,
+        Field, action, attention, choice, empty, facts, ink, loading, picture,
+        segments, sign, tick,
     },
-    pages::{
-        Parts,
-        review::{ANOTHER, another},
-    },
-    seam::{Seam, details as details_seam},
-    table::{Column, Table, column},
+    pages::Parts,
 };
 use dioxus::prelude::*;
 use ferrex_console::{
+    Mood,
     clock::count,
-    desk::{Message, Subject, Tab},
-    origins::{Offer, Only},
-    review::NOTHING,
-    sources::{catalogue::Action, identity::WHICH, rules::heading},
+    desk::{Message, Subject},
+    origins::{Offer, Only, Origin},
+    sources::{
+        catalogue::{Action, COUNTS},
+        detail::Detail,
+        rules::{CHOOSE, heading},
+    },
 };
+use uuid::Uuid;
 
-const DETAILS: Seam = details_seam("sources.title");
-const COLUMNS: [Column; 4] = [
-    column("Title", "minmax(160px, 3fr)").or("minmax(0, 3fr)"),
-    column("Language", "80px").leaves(),
-    column("Picture", "90px").leaves(),
-    column("How it stands", "minmax(170px, 2fr)").or("minmax(0, 2fr)"),
-];
-
-pub fn view(bench: Bench) -> Parts {
+pub fn view(bench: Bench, one: &Origin) -> Parts {
     let desk = bench.desk.read();
-    let catalogue = &desk.console.sources.catalogue;
-    let more = catalogue.has_more().then(|| {
-        let more = action("Show more").busy(catalogue.is_waiting());
-        footer(bench, [more.on_press(Message::Catalogue(Action::More))])
-    });
-    let main = rsx! { {filters(bench)} {titles(bench)} {more} };
-    let chosen = match &desk.subject {
-        Some(Subject::Offer(id)) => catalogue.offer(*id),
+    let main = rsx! {
+        {top(bench, one)}
+        {filters(bench)}
+        {states(bench)}
+        {offers(bench, one)}
+        {chosen(bench)}
+    };
+    let details = match &desk.subject {
+        Some(Subject::Offer(_)) => desk.console.sources.looked(),
         _ => None,
     };
-    let details = chosen.map(|one| explained(bench, one));
+    let details = details.map(|title| explained(bench, one, &title));
     Parts::new(main).details(DETAILS, details)
 }
 
+fn act(bench: Bench, action: Action) {
+    bench.act(Message::Catalogue(action));
+}
+
+/// Films or series, words of the title, and a section.
 fn filters(bench: Bench) -> Element {
     let desk = bench.desk.read();
     let sources = &desk.console.sources;
-    let catalogue = &sources.catalogue;
-    let series = catalogue.has_series();
-    let act = move |action| bench.act(Message::Catalogue(action));
-    let kinds = [false, true].map(|one| (one, heading(one).to_owned()));
-    let kinds = segments(kinds, &series, false, move |series| {
-        act(Action::Series(series));
+    let all = &sources.catalogue;
+    let series = all.has_series();
+    let kinds = sources.has_both().then(|| {
+        let kinds =
+            [false, true].map(|series| (series, heading(series).to_owned()));
+        segments(kinds, &series, false, move |series| {
+            act(bench, Action::Series(series));
+        })
     });
-    let sections = sources.sections(series).map(|one| {
-        let titles = count(one.titles.unsigned_abs());
-        (one.key.clone(), format!("{} ({titles})", one.name))
-    });
-    let all = |name: &str| std::iter::once((String::new(), name.to_owned()));
-    let section = catalogue.section().unwrap_or_default();
-    let sections = all("All sections").chain(sections);
-    let sections = choice("Section", sections, section, false, move |key| {
-        act(Action::Section(Some(key).filter(|key| !key.is_empty())));
-    });
-    let states = Only::ALL.map(|one| (one.name().into(), one.title().into()));
-    let states = all("All titles").chain(states);
-    let only = catalogue.only().map_or("", Only::name);
-    let states = choice("State", states, only, false, move |name| {
-        act(Action::Only(Only::named(&name)));
-    });
+    let find = if series {
+        "Find a series"
+    } else {
+        "Find a film"
+    };
     let find = Field {
-        id: "find-offer".into(),
-        name: "Words in a title".into(),
-        text: catalogue.words().into(),
-        placeholder: "Words in a title".into(),
+        id: "catalogue-find".into(),
+        name: find.into(),
+        text: all.words().to_owned(),
+        placeholder: find.into(),
         sign: Some("search"),
         ..Field::default()
     };
-    let find = find.view(move |text| act(Action::Find(text)), None, None);
-    rsx! {
-        div { class: "filters",
-            {which(bench, Tab::Catalogue)}
-            {kinds}
-            {sections}
-            {states}
-            {find}
-        }
-    }
+    let find =
+        find.view(move |words| act(bench, Action::Find(words)), None, None);
+    let sections = sources.sections(series);
+    let sections = sections.map(|one| (one.key.clone(), one.name.clone()));
+    let sections = std::iter::once((String::new(), "All sections".to_owned()))
+        .chain(sections);
+    let open = all.section().unwrap_or_default();
+    let sections = choice("Section", sections, open, false, move |key| {
+        let key = Some(key).filter(|key| !key.is_empty());
+        act(bench, Action::Section(key));
+    });
+    rsx! { div { class: "filters one", {kinds} {find} {sections} } }
 }
 
-fn titles(bench: Bench) -> Element {
+/// The titles in a certain state, with how many those are, and the order.
+fn states(bench: Bench) -> Element {
+    let desk = bench.desk.read();
+    let all = &desk.console.sources.catalogue;
+    let numbers = all.numbers();
+    let only = [None].into_iter().chain(Only::ALL.map(Some));
+    let only = only.map(|only| {
+        let name = only.map_or("All", Only::title);
+        let some = numbers.map(|numbers| match only {
+            None => numbers.all,
+            Some(Only::Taken) => numbers.taken,
+            Some(Only::Doubtful) => numbers.unclear,
+            Some(Only::Decided) => numbers.decided,
+        });
+        let on = all.why().is_none() && all.only() == only;
+        let warns = only == Some(Only::Doubtful) && some != Some(0);
+        rsx! {
+            button {
+                key: "{name}",
+                r#type: "button",
+                class: if on { "on" },
+                "aria-pressed": "{on}",
+                onclick: move |_| act(bench, Action::Only(only)),
+                "{name} "
+                if let Some(some) = some {
+                    b {
+                        class: if warns { "warn" },
+                        "{count(some.unsigned_abs())}"
+                    }
+                }
+            }
+        }
+    });
+    let why = all.why().map(|why| {
+        let name = why.title(all.has_series());
+        rsx! {
+            button {
+                class: "on why-out",
+                r#type: "button",
+                title: "Show all again",
+                "aria-pressed": "true",
+                onclick: move |_| act(bench, Action::Why(None)),
+                "{name}"
+                {sign("x")}
+            }
+        }
+    });
+    // An older server knows one order alone.
+    let order = numbers.is_some().then(|| {
+        let by_age = all.is_by_age();
+        let name = if by_age { "Newest first" } else { "By title" };
+        rsx! {
+            button {
+                class: "last",
+                r#type: "button",
+                title: "{name}",
+                "aria-label": "Order: {name}",
+                onclick: move |_| act(bench, Action::Newest(!by_age)),
+                {sign("arrow-down-up")}
+                span { "{name}" }
+            }
+        }
+    });
+    rsx! { div { class: "states", {only} {why} {order} } }
+}
+
+fn offers(bench: Bench, one: &Origin) -> Element {
     let desk = bench.desk.read();
     let sources = &desk.console.sources;
-    let catalogue = &sources.catalogue;
-    let count = catalogue.offers().len();
-    if count == 0 {
-        if catalogue.is_waiting() {
-            return loading("Looking through the catalogue");
+    let all = &sources.catalogue;
+    if all.offers().is_empty() {
+        if let Some(why) = all.trouble() {
+            let title = "The titles cannot be shown";
+            let again = Message::Catalogue(Action::Only(all.only()));
+            return lost(bench, title, why, again);
         }
-        if let Some(why) = catalogue.trouble() {
-            let title = "The catalogue cannot be shown";
-            return lost(bench, title, why, Message::Tab(Tab::Catalogue));
+        if all.is_waiting() {
+            return loading("Asking the server");
         }
         let (title, words) = sources.nothing(desk.console.clock());
-        return empty("cloud", &title, &words);
+        return empty("film", &title, &words);
     }
-    let mut all = catalogue.offers().iter();
-    let chosen = all.position(|one| desk.is_subject(&Subject::Offer(one.id)));
+    let rows = all.offers().iter().map(|title| offer(bench, one, title));
+    let more = all.has_more().then(|| {
+        let more = action("Show more").busy(all.is_waiting());
+        more.on_press(Message::Catalogue(Action::More)).view(bench)
+    });
+    let trouble = all.trouble().map(|why| {
+        attention("The server did not answer", &format!("{why}."), None)
+    });
     rsx! {
-        Table {
-            columns: COLUMNS.to_vec(),
-            count,
-            height: 36.0,
-            measured: true,
-            chosen,
-            cells: move |row| cells(bench, row),
-            onchoose: move |row: usize| {
-                let id = {
-                    let desk = bench.desk.peek();
-                    let all = desk.console.sources.catalogue.offers();
-                    all.get(row).map(|one| one.id)
-                };
-                if let Some(id) = id {
-                    bench.act(Message::Look(Subject::Offer(id)));
-                }
-            },
+        div { class: "scroll offers",
+            div { class: "all", {rows} }
+            {trouble}
+            if let Some(more) = more { div { class: "further", {more} } }
         }
     }
 }
 
-fn cells(bench: Bench, row: usize) -> Element {
+/// A title: what it is, how it comes, and what becomes of it.
+fn offer(bench: Bench, source: &Origin, one: &Offer) -> Element {
     let desk = bench.desk.read();
     let sources = &desk.console.sources;
-    let Some(one) = sources.catalogue.offers().get(row) else {
+    let id = one.id;
+    let (words, mood, why) = sources.stands(one);
+    let is_unclear = one.is_unclear();
+    let open = match is_unclear {
+        true => Message::Unclear(Some(source.id), Some(id)),
+        false => Message::Look(Subject::Offer(id)),
+    };
+    let selected = desk.is_subject(&Subject::Offer(id));
+    let picked = sources.catalogue.is_picked(id);
+    let choose = format!("Choose {}", one.named());
+    let choose = tick(&choose, picked, move |on| {
+        act(bench, Action::Tick(id, on));
+    });
+    // Nobody can be sure about that one.
+    let year = one.year.filter(|_| !is_unclear);
+    let film = if one.series { "tv" } else { "film" };
+    rsx! {
+        div {
+            key: "{id}",
+            class: "offer",
+            class: if selected { "selected" },
+            {choose}
+            button {
+                r#type: "button",
+                "aria-pressed": "{selected}",
+                onclick: move |_| bench.act(open.clone()),
+                span { class: "thumb tall",
+                    if one.cover.is_some() {
+                        {picture(one.cover.as_deref())}
+                    } else {
+                        {sign(film)}
+                    }
+                }
+                span { class: "words",
+                    span { class: "pair",
+                        b {
+                            "{one.title}"
+                            if let Some(year) = year { " " i { "{year}" } }
+                        }
+                        em { class: ink(mood), "{words}" }
+                    }
+                    span { class: "pair",
+                        span { "{one.tags()}" }
+                        if !why.is_empty() {
+                            em { class: "dim", "{why}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What to do with all that are ticked.
+fn chosen(bench: Bench) -> Element {
+    let desk = bench.desk.read();
+    let all = &desk.console.sources.catalogue;
+    let Some(picked) = all.picked() else {
         return rsx! {};
     };
-    let (status, mood) = sources.status(one);
+    let lacks = desk.console.sources.lacks_library();
+    let busy = all.is_deciding(None);
+    let many = |take| Message::Catalogue(Action::Many(take));
+    let clear = action("Clear").off(busy);
+    let clear = clear
+        .on_press(Message::Catalogue(Action::Clear))
+        .view(bench);
+    let leave = action("Leave out").busy(busy);
+    let leave = leave.on_press(many(Some(false))).view(bench);
+    let take = action(&*picked.take).lead().busy(busy);
+    let (_, library) = desk.console.sources.libraries();
+    let take = take.off(lacks && library.is_none());
+    let take = take.on_press(many(Some(true))).view(bench);
     rsx! {
-        span { "{one.named()}" }
-        span { class: "soft leaves", "{one.speaks()}" }
-        span { class: "soft leaves", "{one.picture()}" }
-        span { class: ink(mood), "{status}" }
+        div { class: "changes decision",
+            div {
+                div {
+                    b { "{picked.title}" }
+                    if let Some(every) = &picked.all {
+                        button {
+                            class: "linked",
+                            r#type: "button",
+                            onclick: move |_| act(bench, Action::All),
+                            "{every}"
+                        }
+                    }
+                }
+                p { "{COUNTS}" }
+            }
+            if lacks { div { class: "into", {into(bench)} } }
+            {clear}
+            {leave}
+            {take}
+        }
     }
 }
 
-fn explained(bench: Bench, one: &Offer) -> Element {
+/// Which library titles go to, where no rule says that.
+fn into(bench: Bench) -> Element {
     let desk = bench.desk.read();
-    let sources = &desk.console.sources;
-    let (status, mood) = sources.status(one);
-    let (hinders, helps) = sources.hinders(one).unzip();
-    let helps = helps.flatten();
-    let helps =
-        helps.map(|rule| action("Open the rules").on_press(rule).view(bench));
-    let turn = sources.catalogue.turn(one).map(|(word, turn)| {
-        action(word).on_press(Message::Catalogue(turn)).view(bench)
-    });
-    let is_asked = sources.catalogue.identity.is_open(one.id);
-    let busy = sources.catalogue.is_deciding(one.id);
-    let decisions = one.decisions().into_iter().map(|(word, take)| {
-        let decide = Action::Decide(one.id, take);
-        let button = action(word).busy(busy);
-        let button = button.on_press(Message::Catalogue(decide));
-        // Nothing comes of that yet while nobody knows which title it is.
-        if take == Some(true) && !one.is_doubtful {
-            button.lead()
-        } else {
-            button
+    let (all, chosen) = desk.console.sources.libraries();
+    let all = all.into_iter().map(|(id, name)| (id.to_string(), name));
+    let none = chosen.is_none();
+    let first = none.then(|| (String::new(), CHOOSE.to_owned()));
+    let chosen = chosen.map(|id| id.to_string()).unwrap_or_default();
+    let all = first.into_iter().chain(all);
+    choice("Into", all, &chosen, false, move |id| {
+        if let Ok(id) = Uuid::parse_str(&id) {
+            act(bench, Action::Into(id));
+        }
+    })
+}
+
+/// One title: where it stands and why, what somebody can decide about that,
+/// and what plays it.
+fn explained(bench: Bench, source: &Origin, one: &Detail) -> Element {
+    let lacks = bench.desk.read().console.sources.lacks_library();
+    let id = one.id;
+    let compare = Message::Unclear(Some(source.id), Some(id));
+    let ways = one.ways.iter().map(|way| {
+        let take = way.take;
+        rsx! {
+            button {
+                key: "{way.name}",
+                r#type: "button",
+                role: "radio",
+                "aria-checked": "{way.on}",
+                disabled: one.is_deciding,
+                onclick: move |_| act(bench, Action::Decide(id, take)),
+                i { class: "dot" }
+                span { "{way.name}" }
+                if !way.note.is_empty() {
+                    span { class: "dim", "{way.note}" }
+                }
+            }
         }
     });
+    let editions = one.editions.iter().map(|edition| {
+        let all = edition.sources.iter().enumerate();
+        let all = all.map(|(at, (own, name, note))| {
+            rsx! {
+                div { key: "{at}",
+                    {sign(if *own { "hard-drive" } else { source.kind.sign() })}
+                    span { "{name}" }
+                    if let Some(note) = note { em { "{note}" } }
+                }
+            }
+        });
+        rsx! {
+            div { key: "{edition.name}", class: "edition",
+                b { "{edition.name}" }
+                {all}
+            }
+        }
+    });
+    // That is a heading, so nothing special about it is no reason to hide it.
+    let look = match one.mood {
+        Mood::Quiet => "",
+        mood => ink(mood),
+    };
+    let (wide, poster) = match &one.picture {
+        Some((address, true)) => (Some(address), None),
+        Some((address, false)) => (None, Some(address)),
+        None => (None, None),
+    };
     rsx! {
-        {bar(&one.named(), "", vec![])}
         div { class: "scroll",
-            div { class: "doing",
-                p { class: ink(mood), "{status}" }
-                if let Some(words) = hinders { p { class: "dim", "{words}" } }
-                if let Some(helps) = helps { div { {helps} } }
-                if let Some(turn) = turn { div { {turn} } }
+            div {
+                class: if wide.is_some() { "still" } else { "named" },
+                if let Some(address) = wide { {picture(Some(address))} }
+                if let Some(address) = poster {
+                    span { class: "thumb tall", {picture(Some(address))} }
+                }
+                div {
+                    h2 { "{one.title}" }
+                    p { "{one.line}" }
+                }
             }
-            if is_asked { {which_title(bench, one)} }
-            {facts(one.facts(&sources.sections_of(one)))}
-        }
-        {footer(bench, decisions)}
-    }
-}
-
-/// The titles that an entry could be, with a search for others.
-fn which_title(bench: Bench, one: &Offer) -> Element {
-    let desk = bench.desk.read();
-    let catalogue = &desk.console.sources.catalogue;
-    let identity = &catalogue.identity;
-    let search = another(
-        bench,
-        ANOTHER,
-        identity.words(),
-        identity.is_searching(),
-        |words| Message::Catalogue(Action::Words(words)),
-        Message::Catalogue(Action::Search),
-    );
-    let titles = identity.found().unwrap_or_default().iter().map(|title| {
-        let number = title.tmdb;
-        let is_now = one.tmdb_id == i64::try_from(number).ok();
-        let title = entry(title.name())
-            .picture(title.poster.clone())
-            .detail(title.made(), "dim")
-            .selected(is_now)
-            .on_press(Message::Catalogue(Action::Is(one.id, number)));
-        rsx! { div { key: "{number}", {title.view(bench)} } }
-    });
-    let is_empty = identity.found().is_some_and(<[_]>::is_empty);
-    rsx! {
-        section { class: "which",
-            h3 { "{WHICH}" }
-            {search}
-            if let Some(why) = identity.trouble() {
-                p { class: "warn", "{why}." }
-            } else if is_empty {
-                p { b { "{NOTHING.0}" } }
-                p { class: "dim", "{NOTHING.1}" }
+            section { class: "why",
+                h3 { class: look, "{one.stands}" }
+                if !one.why.is_empty() { p { "{one.why}" } }
+                if !one.ways.is_empty() {
+                    if lacks { {into(bench)} }
+                    div {
+                        class: "ways-in",
+                        class: if one.is_deciding { "busy" },
+                        role: "radiogroup",
+                        {ways}
+                    }
+                }
             }
-            {titles}
+            if !one.editions.is_empty() {
+                section { class: "why",
+                    h3 { "Its editions, and what plays them" }
+                    {editions}
+                }
+            }
+            section { class: "why",
+                h3 { "{one.asks[0]}" }
+                p { "{one.asks[1]}" }
+                div { class: "ways",
+                    {action("Compare it").on_press(compare).view(bench)}
+                }
+            }
+            section { class: "why",
+                h3 { "At {source.name}" }
+                if let Some(story) = &one.story { p { "{story}" } }
+                {facts(one.facts.clone())}
+            }
         }
     }
 }

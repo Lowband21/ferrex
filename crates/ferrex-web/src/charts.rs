@@ -67,6 +67,23 @@ pub fn meter(share: f32) -> Element {
     rsx! { span { class: "meter", i { width: "{share:.1}%" } } }
 }
 
+/// Several shares of something beside each other, each from 0 to 1 and with
+/// its look. Even a small one is to be seen.
+pub fn shares(all: &[(f64, &'static str)]) -> Element {
+    let some = all.iter().filter(|(share, _)| *share > 0.0);
+    rsx! {
+        span { class: "meter",
+            for (share, look) in some {
+                i {
+                    key: "{look}",
+                    class: "{look}",
+                    width: "{(100.0 * share).clamp(0.6, 100.0):.2}%",
+                }
+            }
+        }
+    }
+}
+
 /// Parts of a whole beside each other, and what they are.
 pub fn parts(parts: &[(&'static str, u32)]) -> Element {
     let all: u32 = parts.iter().map(|(_, count)| count).sum();
@@ -257,6 +274,29 @@ pub fn days(bars: &[Bar]) -> Element {
             ul { class: "legend",
                 li { i { class: "strong" } span { "Picture as it is" } }
                 li { i { class: "full" } span { "Picture converted" } }
+            }
+        }
+    }
+}
+
+/// One bar for each day up to today. `days` are the first one and the one in
+/// the middle.
+pub fn often(bars: Vec<(String, f64)>, days: &[String; 2]) -> Element {
+    let values = bars.into_iter().map(|(words, share)| {
+        let drawn = rsx! {
+            if share > 0.0 { i { class: "full", height: "{100.0 * share:.1}%" } }
+        };
+        (words, drawn)
+    });
+    let values: Vec<_> = values.collect();
+    let [first, middle] = days;
+    rsx! {
+        figure { class: "days",
+            Values { values }
+            div { class: "axis",
+                span { "{first}" }
+                span { "{middle}" }
+                span { "Today" }
             }
         }
     }

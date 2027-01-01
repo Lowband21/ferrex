@@ -66,14 +66,28 @@ pub struct Asked {
     pub help: &'static str,
 }
 
+/// The name that somebody gives a source.
+const NAME: Asked = Asked {
+    blank: Blank::Name,
+    name: "Name",
+    example: "",
+    help: "What you call it here",
+};
+/// How much of it this server may use.
+const STREAMS: Asked = Asked {
+    blank: Blank::Streams,
+    name: "Streams at once",
+    example: "As many as it allows",
+    help: "Set fewer if you also watch in another app",
+};
+
 /// What a provider needs.
 const LOGIN: [Asked; 5] = [
     Asked {
         blank: Blank::Address,
         name: "Address",
         example: "http://tv.example.org:8080",
-        help: "Or the whole link that your provider gave you, with the user \
-               name and the password in it",
+        help: "Or the whole link that your provider gave you",
     },
     Asked {
         blank: Blank::User,
@@ -87,19 +101,28 @@ const LOGIN: [Asked; 5] = [
         example: "",
         help: "Nobody can see it again once it is saved",
     },
+    NAME,
+    STREAMS,
+];
+
+/// What a provider needs that no longer takes the old ones.
+const AGAIN: [Asked; 2] = [
     Asked {
-        blank: Blank::Name,
-        name: "Name",
-        example: "",
-        help: "What you call it here",
+        blank: Blank::User,
+        name: "User name",
+        example: "As before",
+        help: "Leave it empty if it is the same",
     },
     Asked {
-        blank: Blank::Streams,
-        name: "Most streams at once",
-        example: "As many as it allows",
-        help: "Fewer leave some for whoever watches with another app",
+        blank: Blank::Password,
+        name: "Password",
+        example: "The new one",
+        help: "Nobody can see it again once it is saved",
     },
 ];
+
+/// What the bar below another login says.
+pub const RETRY: &str = "Try it with the new password";
 
 /// What a friend's server needs.
 const FRIEND: [Asked; 3] = [
@@ -107,46 +130,73 @@ const FRIEND: [Asked; 3] = [
         blank: Blank::Invitation,
         name: "Invitation",
         example: "ferrex://share/v1/...",
-        help: "The whole link that the owner of the other server sent you. \
-               It works once",
+        help: "The whole link that they sent you. It works once",
     },
     Asked {
         blank: Blank::OwnName,
         name: "Name of this server",
         example: "",
-        help: "The other owner sees it when this server asks to get in",
+        help: "They see it when this server asks to get in",
     },
     Asked {
         blank: Blank::Name,
-        name: "Name of the other server",
+        name: "Name of their server",
         example: "The one that it has",
         help: "What you call it here",
     },
 ];
 
 /// What somebody can change about a friend's server that is there.
-const SERVER: [Asked; 2] = [
-    Asked {
-        blank: Blank::Name,
-        name: "Name",
-        example: "",
-        help: "What you call it here",
-    },
-    Asked {
-        blank: Blank::Streams,
-        name: "Most streams at once",
-        example: "As many as it allows",
-        help: "This server plays no more than that from there",
-    },
-];
+const SERVER: [Asked; 2] = [NAME, STREAMS];
 
-/// Which providers work, for whoever has not connected one yet.
-const FITS: &str = "It works with providers that give you an address, a user \
-                    name and a password. Some of them call that Xtream Codes.";
-/// How a friend's server gets connected.
-const JOINS: &str = "A friend can let this server play titles from theirs. \
-                     They send you an invitation, and have to agree once you \
-                     have used it.";
+/// The kinds of source to choose from: whether it is a friend's server, and
+/// what to call that.
+pub const KINDS: [(bool, &str); 2] =
+    [(false, "Provider"), (true, "Friend\u{2019}s server")];
+
+/// What to know about a provider, as headings with texts below each.
+const PROVIDER: [(&str, &[&str]); 2] = [
+    (
+        "Which providers work",
+        &[
+            "Those that give you an address, a user name and a password. This \
+           is often called Xtream Codes.",
+        ],
+    ),
+    (
+        "What Ferrex does with it",
+        &[
+            "It asks for the list of titles once a day, and for a film only \
+             while somebody watches it.",
+            "Your password stays on this server. No app and no friend ever \
+             gets it.",
+        ],
+    ),
+];
+/// The same about a friend's server.
+const INVITED: [(&str, &[&str]); 2] = [
+    (
+        "How it goes",
+        &[
+            "They share titles on their server, and send you the link.",
+            "Once you have used it, both of you see six digits. If they are \
+             the same, they let you in.",
+        ],
+    ),
+    (
+        "What they learn",
+        &[
+            "What is watched from their server, and how often. Not who it is: \
+           they see made-up names.",
+        ],
+    ),
+];
+/// The same while somebody changes one.
+const STAYS: [(&str, &[&str]); 1] = [(
+    "What stays as it is",
+    &["Its rules, what you chose yourself, and what people have watched."],
+)];
+
 /// Somebody forgot something.
 const MISSING: &str = "Something is missing";
 /// The server says why.
@@ -158,6 +208,9 @@ pub struct Draft {
     /// The source, unless it is a new one.
     pub id: Option<Uuid>,
     kind: Kind,
+    /// Whether it only asks for another login, because the one that is there
+    /// no longer works.
+    again: bool,
     texts: BTreeMap<Blank, String>,
     /// Whether somebody chose the name. Until then it follows the address.
     named: bool,
@@ -199,6 +252,7 @@ impl Default for Draft {
         Self {
             id: None,
             kind: Kind::Xtream,
+            again: false,
             texts: BTreeMap::new(),
             named: false,
             works: None,
@@ -215,19 +269,48 @@ impl Draft {
     /// A friend's server, whose owner has sent an invitation. Nobody has
     /// typed what this server is called.
     pub(crate) fn friend(own_name: &str) -> Self {
-        let texts = BTreeMap::from([(Blank::OwnName, own_name.to_owned())]);
-        Self {
-            kind: Kind::Peer,
-            began: texts.clone(),
-            texts,
-            named: true,
-            ..Self::default()
-        }
+        let mut draft = Self::default();
+        draft.turn(true, own_name);
+        draft
+    }
+
+    /// Another login for one that refuses the old one.
+    pub(crate) fn again(one: &Origin) -> Option<Self> {
+        let draft = Self::of(one).filter(|_| one.refuses_login())?;
+        Some(Self {
+            again: true,
+            ..draft
+        })
     }
 
     /// Whether it uses an invitation.
     pub fn joins(&self) -> bool {
         self.kind == Kind::Peer && self.id.is_none()
+    }
+
+    /// Whether somebody can still say what kind of source it is.
+    pub fn is_new(&self) -> bool {
+        self.id.is_none()
+    }
+
+    /// Turns a new one into a friend's server, or back into a provider. What
+    /// somebody typed for the other one waits.
+    pub(crate) fn turn(&mut self, joins: bool, own_name: &str) {
+        if !self.is_new() || self.sending || joins == self.joins() {
+            return;
+        }
+        self.kind = if joins { Kind::Peer } else { Kind::Xtream };
+        for texts in [&mut self.texts, &mut self.began] {
+            let name = texts.entry(Blank::OwnName);
+            name.or_insert_with(|| own_name.to_owned());
+        }
+        if !self.named {
+            // That is the address of a provider.
+            let name = host(self.text(Blank::Address)).to_owned();
+            let name = if joins { String::new() } else { name };
+            self.texts.insert(Blank::Name, name);
+        }
+        (self.trying, self.works, self.wrong) = (false, None, None);
     }
 
     /// One that is there, if this console knows what can be changed about it.
@@ -250,24 +333,50 @@ impl Draft {
         })
     }
 
-    /// The words above it.
-    pub fn title(&self) -> String {
-        match (&self.id, self.began.get(&Blank::Name)) {
-            (Some(_), Some(name)) => format!("Change {name}"),
-            _ if self.joins() => "Use an invitation".into(),
-            _ => "Connect a provider".into(),
+    /// The words above it, and the line below them.
+    pub fn title(&self) -> (String, &'static str) {
+        match self.began.get(&Blank::Name).filter(|_| self.id.is_some()) {
+            Some(name) => (
+                format!("Change {name}"),
+                match self.kind {
+                    Kind::Peer => "Friend\u{2019}s server",
+                    _ => "Provider",
+                },
+            ),
+            None => (
+                "Add a source".into(),
+                "Its titles can come into your libraries. Which ones, you \
+                 choose afterwards.",
+            ),
         }
     }
 
-    /// What to know before somebody fills it in for the first time.
-    pub fn intro(&self) -> Option<&'static str> {
-        let words = if self.joins() { JOINS } else { FITS };
-        self.id.is_none().then_some(words)
+    /// What is good to know, as headings with texts below each.
+    pub fn about(&self) -> &'static [(&'static str, &'static [&'static str])] {
+        match (self.id, self.joins()) {
+            (Some(_), _) => &STAYS,
+            (None, true) => &INVITED,
+            (None, false) => &PROVIDER,
+        }
+    }
+
+    /// What the bar below it says while nothing is wrong.
+    pub fn note(&self) -> &'static str {
+        match self.id {
+            None if self.joins() => "They have to let you in after that.",
+            None => "Nothing comes in yet.",
+            Some(_) if self.again => {
+                "Your films, and what people have watched, stay as they are."
+            }
+            Some(_) if self.unsaved().is_some() => "Not saved yet.",
+            Some(_) => "Nothing is changed yet.",
+        }
     }
 
     /// What to fill in.
     pub fn asks(&self) -> &'static [Asked] {
         match self.kind {
+            _ if self.again => &AGAIN,
             Kind::Peer if self.joins() => &FRIEND,
             Kind::Peer => &SERVER,
             _ => &LOGIN,
@@ -283,7 +392,9 @@ impl Draft {
     pub fn example(&self, asked: &Asked) -> &'static str {
         match asked.blank {
             // Nobody can see those that the server has.
-            Blank::User | Blank::Password if self.id.is_some() => {
+            Blank::User | Blank::Password
+                if self.id.is_some() && !self.again =>
+            {
                 "Stays as it is"
             }
             _ => asked.example,
@@ -293,6 +404,7 @@ impl Draft {
     /// The words on the button that saves it.
     pub fn saves(&self) -> &'static str {
         match self.id {
+            Some(_) if self.again => "Try and save",
             Some(_) => "Save",
             None if self.joins() => "Use it",
             None => "Connect",
@@ -305,7 +417,13 @@ impl Draft {
         let is_there = |blank| self.word(blank).is_some();
         let has_login = is_there(Blank::User) && is_there(Blank::Password);
         // An invitation works once, so nobody can try it first.
-        self.kind == Kind::Xtream && (self.id.is_none() || has_login)
+        let is_known = self.id.is_none() || has_login;
+        self.kind == Kind::Xtream && is_known && !self.again
+    }
+
+    /// Whether there is anything to save. A new one says itself what it lacks.
+    pub fn can_save(&self) -> bool {
+        self.is_new() || self.again || self.unsaved().is_some()
     }
 
     /// What nobody has saved yet, if anything was typed.
@@ -321,10 +439,23 @@ impl Draft {
                 .collect::<Vec<_>>()
         };
         let changed = typed(&self.texts) != typed(&self.began);
-        changed.then(|| match self.began.get(&Blank::Name) {
+        let name = self.began.get(&Blank::Name);
+        changed.then(|| match name.filter(|_| self.id.is_some()) {
+            Some(name) if self.again => format!("The new password of {name}"),
             Some(name) => format!("What you changed about {name}"),
             None => "The new source".into(),
         })
+    }
+
+    /// One more or fewer, in a field that takes a number. An empty one is
+    /// without a limit.
+    pub fn step(&self, blank: Blank, by: i32) -> Edit {
+        let now = self.text(blank).trim().parse::<i64>().unwrap_or_default();
+        let text = match now.saturating_add(by.into()) {
+            ..=0 => String::new(),
+            some => some.to_string(),
+        };
+        Edit(blank, text)
     }
 
     /// Takes in what somebody typed. While it is being saved it takes
@@ -342,7 +473,7 @@ impl Draft {
         if blank == Blank::Name {
             self.named = !text.is_empty();
         }
-        if blank == Blank::Address && !self.named {
+        if blank == Blank::Address && !self.named && !self.joins() {
             self.texts.insert(Blank::Name, host(&text).to_owned());
         }
         self.texts.insert(blank, text);
@@ -363,6 +494,9 @@ impl Draft {
 
     /// Sends it to the server under this number, or says what is missing.
     pub(crate) fn save(&mut self, number: u64) -> Option<Request> {
+        if !self.can_save() {
+            return None;
+        }
         let (method, path) = match self.id {
             None if self.joins() => (Method::Post, ACCEPT.to_owned()),
             None => (Method::Post, ORIGINS.to_owned()),
@@ -465,6 +599,9 @@ impl Draft {
         if self.id.is_none() && words.iter().any(Option::is_none) {
             return Err("Enter the user name and the password");
         }
+        if self.again && words.iter().all(Option::is_none) {
+            return Err("Enter the new password");
+        }
         // A server that knows a login takes that one, and not what a new
         // link says. So it gets the words apart from the link.
         let [user, password] = words.map(Option::unwrap_or_default);
@@ -485,7 +622,10 @@ impl Draft {
             user,
             password,
             stream_limit,
-            titles: None,
+            titles: self.works.as_ref().and_then(|works| {
+                let all = [works.films, works.series];
+                all.into_iter().flatten().reduce(|one, more| one + more)
+            }),
         })
     }
 }
@@ -619,7 +759,7 @@ mod tests {
 
         let friend = Origin {
             kind: Kind::Peer,
-            ..one
+            ..one.clone()
         };
         // A friend's server has no login, and nobody needs its address.
         let mut draft = Draft::of(&friend).unwrap();
@@ -633,6 +773,54 @@ mod tests {
         assert_eq!((wanted.kind, &*wanted.address), (Kind::Peer, ""));
         assert_eq!(wanted.name, "Aunt Olive");
         assert_eq!(Draft::default().unsaved(), None);
+
+        // One that refuses its login asks for that alone.
+        assert!(Draft::again(&one).is_none(), "it works");
+        let refuses = Origin {
+            trouble: Some(crate::origins::Trouble {
+                code: "source-sign-in".into(),
+                why: String::new(),
+                since: "2026-12-24T15:40:00Z".into(),
+            }),
+            ..one.clone()
+        };
+        let mut draft = Draft::again(&refuses).unwrap();
+        let asks = draft.asks().iter().map(|one| one.blank);
+        assert_eq!(asks.collect::<Vec<_>>(), [Blank::User, Blank::Password]);
+        assert_eq!((draft.unsaved(), draft.save(1)), (None, None));
+        assert_eq!(draft.wrong.clone().unwrap().1, "Enter the new password");
+        typed(&mut draft, &[(Blank::Password, "another")]);
+        assert!(draft.unsaved().is_some() && !draft.can_try());
+        let save = draft.save(1).unwrap();
+        assert!(save.path.ends_with(&one.id.to_string()));
+        let wanted = sent(&save);
+        assert_eq!((&*wanted.user, &*wanted.password), ("", "another"));
+        assert_eq!((wanted.name, wanted.address), (one.name, one.address));
+    }
+
+    #[test]
+    fn a_new_source_can_become_a_friend_and_back() {
+        let mut draft = Draft::default();
+        typed(&mut draft, &[(Blank::Address, LINK)]);
+        draft.turn(true, "attic");
+        assert!(draft.joins());
+        assert_eq!(draft.text(Blank::OwnName), "attic");
+        assert_eq!(draft.text(Blank::Name), "", "it has a name of its own");
+        assert!(draft.unsaved().is_some(), "the address waits");
+        draft.turn(false, "attic");
+        assert_eq!(draft.text(Blank::Address), LINK);
+        assert_eq!(draft.text(Blank::Name), "tv.example.org");
+        typed(&mut draft, &[(Blank::Name, "Films")]);
+        draft.turn(true, "attic");
+        assert_eq!(draft.text(Blank::Name), "Films", "somebody chose it");
+
+        // What somebody has counted tells how long the first look takes.
+        draft.turn(false, "attic");
+        draft.try_it(1).unwrap();
+        draft.tried(Ok(sample::account()));
+        let works = sample::account();
+        let all = works.films.unwrap() + works.series.unwrap();
+        assert_eq!(sent(&draft.save(2).unwrap()).titles, Some(all));
     }
 
     #[test]

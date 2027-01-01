@@ -1,6 +1,19 @@
 //! A household to try a console with: a server on which people watch, work
 //! fails and backups are made.
 
+mod catalogue;
+mod friends;
+mod titles;
+
+pub use catalogue::{
+    about, account, compared, foreseen, languages, numbers, offers, origins,
+    overview, preview, rules, sections, titles_like, unclear,
+};
+pub use friends::{
+    asking, choices, collections, invited, seen, sees, shared_titles, shares,
+    used, used_by,
+};
+
 use crate::{
     access::Access,
     activity,
@@ -21,18 +34,14 @@ use crate::{
     },
     log::{self, Level, Line, Page as LogPage},
     machine::{self, Lane, Measurements, Unit},
-    origins::{
-        self, Offer, Origin, Preview, Refresh, Rule, Section, Titles, Trouble,
-    },
+    origins::{self, AskedPart, Only, Rule},
     people::{self, Account, Device, Library, People, Role},
     review::{
         self, Candidate, Case, Compared, Effect, Evidence, Fits, Group, Item,
         Review, Verdict,
     },
     rights::{self, Exception},
-    shares::{
-        self, Asking, Collection, Content, Invited, Limits, Play, Share, Use,
-    },
+    shares::{self, Plan},
     sharing, sources,
     viewing::{self, Counted, Day, History, Hour, Statistics, Viewing},
 };
@@ -1172,421 +1181,6 @@ pub fn new_key() -> NewKey {
     }
 }
 
-/// Four sources: one that works, one whose catalogue somebody goes through
-/// for the first time, one that has changed its password and that only two
-/// people may watch from, and the server of a friend who has not agreed yet.
-pub fn origins() -> Vec<Origin> {
-    let last = Refresh {
-        began_at: "2026-12-25T15:40:00Z".into(),
-        ended_at: Some("2026-12-25T15:42:10Z".into()),
-        why: None,
-        is_complete: true,
-        listed: 13_460,
-        added: 120,
-        withdrawn: 14,
-        held_back: 0,
-        unreadable: 3,
-        came_in: Some(4),
-        expected: None,
-    };
-    let provider = Origin {
-        id: Uuid::from_u128(300),
-        kind: origins::Kind::Xtream,
-        name: "North TV".into(),
-        address: "http://tv.example.org:8080/".into(),
-        enabled: true,
-        live: false,
-        allowed_streams: Some(2),
-        stream_limit: None,
-        streams_in_use: 1,
-        viewers: None,
-        access_ends: Some("2027-03-14T00:00:00Z".into()),
-        answered_at: Some("2026-12-25T18:46:00Z".into()),
-        trouble: None,
-        titles: Titles {
-            films: 12_340,
-            series: 1_120,
-            films_taken: 612,
-            episodes_taken: 3_411,
-            series_taken: 48,
-            films_unclear: 20,
-            series_unclear: 3,
-        },
-        refresh: Some(last.clone()),
-        code: None,
-        rules: 2,
-        next_look: Some("2026-12-26T03:40:00Z".into()),
-        now: vec![origins::Watching {
-            user: Uuid::from_u128(2),
-            name: "Marta".into(),
-            title: "The Bridge".into(),
-            episode: Some("S01E03".into()),
-            height: Some(1_080),
-        }],
-    };
-    let new = Origin {
-        id: Uuid::from_u128(301),
-        name: "Film shelf".into(),
-        address: "https://films.example.org/".into(),
-        allowed_streams: None,
-        streams_in_use: 0,
-        access_ends: None,
-        titles: Titles {
-            films: 4_120,
-            ..Titles::default()
-        },
-        refresh: Some(Refresh {
-            began_at: "2026-12-25T18:57:20Z".into(),
-            ended_at: None,
-            is_complete: false,
-            listed: 4_120,
-            added: 4_120,
-            withdrawn: 0,
-            unreadable: 0,
-            came_in: None,
-            expected: Some(9_300),
-            ..last.clone()
-        }),
-        rules: 0,
-        next_look: None,
-        now: Vec::new(),
-        ..provider.clone()
-    };
-    let refused = "It does not accept the user name and password. Enter them \
-                   again.";
-    let old = Origin {
-        id: Uuid::from_u128(302),
-        name: "Old account".into(),
-        address: "http://old.example.org/".into(),
-        streams_in_use: 0,
-        viewers: Some(vec![Uuid::from_u128(1), Uuid::from_u128(2)]),
-        titles: Titles {
-            films: 3_020,
-            films_taken: 41,
-            ..Titles::default()
-        },
-        trouble: Some(Trouble {
-            code: "source-sign-in".into(),
-            why: refused.into(),
-            since: "2026-12-24T15:40:05Z".into(),
-        }),
-        refresh: Some(Refresh {
-            why: Some(refused.into()),
-            is_complete: false,
-            listed: 0,
-            added: 0,
-            withdrawn: 0,
-            unreadable: 0,
-            came_in: None,
-            ..last
-        }),
-        rules: 1,
-        now: Vec::new(),
-        ..provider.clone()
-    };
-    let friend = Origin {
-        id: Uuid::from_u128(303),
-        kind: origins::Kind::Peer,
-        name: "Cinema Berg".into(),
-        address: "ferrex://connect/v1/eyJzZXJ2ZXIiOiJiZXJnIn0".into(),
-        allowed_streams: None,
-        streams_in_use: 0,
-        access_ends: None,
-        answered_at: None,
-        titles: Titles::default(),
-        trouble: Some(Trouble {
-            code: "source-waiting".into(),
-            why: "Its owner has not agreed yet. Compare the digits with them."
-                .into(),
-            since: "2026-12-25T18:50:00Z".into(),
-        }),
-        refresh: None,
-        code: Some("314 159".into()),
-        rules: 0,
-        next_look: None,
-        now: Vec::new(),
-        ..provider.clone()
-    };
-    vec![provider, new, old, friend]
-}
-
-/// What three friends may use here: one watches, one asks to get in and one
-/// has enough.
-pub fn shares() -> Vec<Share> {
-    let share = Share {
-        id: Uuid::from_u128(500),
-        name: "Ben and his family".into(),
-        own_name: "Attic".into(),
-        stage: shares::Stage::Active,
-        caller_name: Some("Cinema Berg".into()),
-        code: None,
-        invitation_ends: None,
-        asked_at: Some("2026-11-28T17:00:00Z".into()),
-        agreed_at: Some("2026-11-28T17:20:00Z".into()),
-        ended_at: None,
-        ended_by_them: false,
-        limits: Limits {
-            streams: 2,
-            viewers: Some(5),
-            max_height: Some(1_080),
-            ends_at: Some("2027-01-31T23:00:00Z".into()),
-        },
-        streams_in_use: 1,
-    };
-    let asks = Share {
-        id: Uuid::from_u128(501),
-        name: "Clara".into(),
-        stage: shares::Stage::Asked,
-        caller_name: Some("Clara's flat".into()),
-        code: Some("271 828".into()),
-        asked_at: Some("2026-12-25T18:40:00Z".into()),
-        agreed_at: None,
-        limits: Limits {
-            viewers: None,
-            max_height: None,
-            ends_at: None,
-            ..share.limits.clone()
-        },
-        streams_in_use: 0,
-        ..share.clone()
-    };
-    let ended = Share {
-        id: Uuid::from_u128(502),
-        name: "Old neighbours".into(),
-        stage: shares::Stage::Ended,
-        caller_name: Some("Number 12".into()),
-        ended_at: Some("2026-12-23T18:00:00Z".into()),
-        ended_by_them: true,
-        ..asks.clone()
-    };
-    let ended = Share {
-        code: None,
-        ..ended
-    };
-    vec![share, asks, ended]
-}
-
-/// What is in the first one, and what was watched.
-pub fn used() -> Use {
-    let films = Uuid::from_u128(20);
-    let title = |id: u128, title: &str, series, library| shares::Title {
-        id: Uuid::from_u128(id),
-        series,
-        title: title.into(),
-        year: Some(2017),
-        library,
-        poster: None,
-    };
-    let titles = vec![
-        title(510, "Paddington 2", false, films),
-        title(511, "Dark", true, Uuid::from_u128(22)),
-    ];
-    let play = |alias: &str, title: &str, began: &str, bytes| Play {
-        alias: alias.into(),
-        title: title.into(),
-        began_at: format!("2026-12-{began}:00Z"),
-        last_at: format!("2026-12-{began}:59Z"),
-        bytes,
-    };
-    Use {
-        content: Content {
-            libraries: vec![films],
-            collections: vec![collections()[0].id],
-            films: vec![(titles[0].id, false)],
-            series: vec![(titles[1].id, true)],
-        },
-        titles,
-        plays: vec![
-            play("Blue Fox", "Heat (1995)", "25T18:10", 4_509_715_661),
-            play("Quiet Owl", "Dark, S01E02", "24T19:30", 1_610_612_736),
-            play("Blue Fox", "Thief (1981)", "20T20:05", 7_516_192_768),
-        ],
-        ..Use::default()
-    }
-}
-
-/// The collections that can be shared.
-pub fn collections() -> Vec<Collection> {
-    let all = [(520, "Long evenings", 14), (521, "For the children", 32)];
-    let all = all.map(|(id, title, titles)| Collection {
-        id: Uuid::from_u128(id),
-        title: title.into(),
-        titles,
-        libraries: Vec::new(),
-    });
-    all.into()
-}
-
-/// Titles of this server that somebody finds to share.
-pub fn shared_titles() -> Vec<shares::Title> {
-    let title =
-        |id: u128, title: &str, series, year, library: u128| shares::Title {
-            id: Uuid::from_u128(id),
-            series,
-            title: title.into(),
-            year: Some(year),
-            library: Uuid::from_u128(library),
-            poster: None,
-        };
-    vec![
-        title(512, "Heat", false, 1995, 20),
-        title(513, "Heated", true, 2020, 22),
-    ]
-}
-
-/// A new share with the only copy of its invitation.
-pub fn invited() -> Invited {
-    let share = Share {
-        id: Uuid::from_u128(503),
-        name: "Dana".into(),
-        stage: shares::Stage::Invited,
-        caller_name: None,
-        code: None,
-        invitation_ends: Some("2027-01-01T18:58:00Z".into()),
-        ..shares().remove(1)
-    };
-    let link = "ferrex://share/v1/eyJzZXJ2ZXIiOnsic2VydmVyX2lkIjoiNmYxYjZkNmMt\
-                MzU0Yi00YzhkLTlkNzEtNWM0Yjc4ZTBhMWQyIn0sIm5hbWUiOiJBdHRpYyIsIn\
-                NlY3JldCI6InE3bTJ4azV2dGQ0aG4zd3phNmJjcGYyanJlNXlzZzd1In0";
-    Invited {
-        share,
-        link: link.into(),
-    }
-}
-
-/// What comes of an invitation that somebody uses.
-pub fn asking() -> Asking {
-    Asking {
-        origin: Uuid::from_u128(303),
-        code: "314 159".into(),
-    }
-}
-
-/// What the login of the first one may do.
-pub fn account() -> origins::Account {
-    let one = origins().remove(0);
-    origins::Account {
-        allowed_streams: one.allowed_streams,
-        access_ends: one.access_ends,
-        films: Some(one.titles.films),
-        series: Some(one.titles.series),
-    }
-}
-
-/// The parts of its catalogue.
-pub fn sections() -> Vec<Section> {
-    let section = |key: &str, series, name: &str, titles| Section {
-        key: key.into(),
-        series,
-        name: name.into(),
-        titles,
-        taken: Some(titles / 6),
-        unclear: titles / 900,
-    };
-    vec![
-        section("1", false, "Crime", 1_812),
-        section("2", false, "Drama", 4_066),
-        section("3", false, "Children", 940),
-        section("4", false, "4K", 730),
-        section("5", false, "Classics", 1_205),
-        section("1", true, "Drama", 610),
-        section("2", true, "Documentaries", 188),
-    ]
-}
-
-/// Some films in it: one that a rule has taken, one that somebody left out,
-/// one that somebody picked, one that nobody can name and one that no rule
-/// wants.
-pub fn offers() -> Vec<Offer> {
-    let offer =
-        |id: u128, name: &str, title: &str, year, section: &str| Offer {
-            id: Uuid::from_u128(id),
-            name: name.into(),
-            title: title.into(),
-            year: Some(year),
-            language: Some("en".into()),
-            height: Some(1_080),
-            hdr: false,
-            adult: false,
-            sections: vec![section.into()],
-            tmdb_id: None,
-            is_doubtful: false,
-            take: None,
-            is_taken: false,
-            origin: Some(Uuid::from_u128(300)),
-            series: false,
-            cover: None,
-            standing: None,
-            rule: None,
-            doubt: None,
-        };
-    vec![
-        Offer {
-            height: Some(2_160),
-            hdr: true,
-            sections: vec!["1".into(), "4".into()],
-            tmdb_id: Some(949),
-            is_taken: true,
-            ..offer(400, "EN - Heat (1995) [4K HDR]", "Heat", 1995, "1")
-        },
-        Offer {
-            language: Some("de".into()),
-            take: Some(false),
-            ..offer(401, "DE - Metropolis (1927)", "Metropolis", 1927, "5")
-        },
-        Offer {
-            take: Some(true),
-            ..offer(402, "EN - Paddington (2014)", "Paddington", 2014, "3")
-        },
-        Offer {
-            language: None,
-            height: None,
-            is_doubtful: true,
-            ..offer(403, "The Fall (2008)", "The Fall", 2008, "2")
-        },
-        offer(404, "EN - Thief (1981)", "Thief", 1981, "1"),
-    ]
-}
-
-/// Titles that the one could be which nobody can name.
-pub fn titles() -> Vec<Candidate> {
-    cases().remove(0).candidates
-}
-
-/// What is taken from it: films of two sections, and only the series that
-/// somebody picks.
-pub fn rules() -> Vec<Rule> {
-    let films = Rule {
-        series: false,
-        library: Uuid::from_u128(20),
-        sections: Some(vec!["1".into(), "4".into()]),
-        languages: Some(vec!["en".into()]),
-        min_height: Some(1_080),
-        adult: false,
-        unsure: false,
-    };
-    let series = Rule {
-        series: true,
-        library: Uuid::from_u128(22),
-        sections: Some(Vec::new()),
-        languages: None,
-        min_height: None,
-        ..films.clone()
-    };
-    vec![films, series]
-}
-
-/// What such rules would take.
-pub fn preview() -> Preview {
-    Preview {
-        taken: 1_204,
-        here: 311,
-        doubtful: 12,
-        untold: 87,
-        ..Preview::default()
-    }
-}
-
 /// Devices that have played something.
 pub fn devices() -> Vec<PlaybackDevice> {
     let names = [
@@ -1855,6 +1449,9 @@ pub fn reply(request: &Request) -> Option<Answer> {
             _ => {}
         }
     }
+    if let Some(answer) = depends(request) {
+        return Some(Ok((200, answer)));
+    }
     static ANSWERS: LazyLock<Vec<(String, String)>> = LazyLock::new(answers);
     let address = request.path.split('?').next()?;
     let mut all = ANSWERS.iter();
@@ -1908,10 +1505,7 @@ pub fn reply(request: &Request) -> Option<Answer> {
             known.clone()
         }
         (Method::Post, _)
-            if matches!(
-                request.ask,
-                Ask::Source(_, sources::About::Preview | sources::About::Form)
-            ) =>
+            if matches!(request.ask, Ask::Source(_, sources::About::Form)) =>
         {
             known.clone()
         }
@@ -1923,6 +1517,59 @@ pub fn reply(request: &Request) -> Option<Answer> {
         _ => return None,
     };
     Some(Ok((200, answer)))
+}
+
+/// The same about sources and shares, as far as it is another one for every
+/// question.
+fn depends(request: &Request) -> Option<String> {
+    use sources::About::{Foreseen, Numbers, Offers, Preview};
+    let path = request.path.as_str();
+    let (address, question) = path.split_once('?').unwrap_or((path, ""));
+    let asked = |name: &str| {
+        let mut all = question.split('&');
+        all.find_map(|one| one.strip_prefix(name)?.strip_prefix('='))
+    };
+    let series = asked("series") == Some("true");
+    let body = request.body.as_deref().unwrap_or_default();
+    let source = origins().into_iter().map(|one| one.id);
+    let mut source = source.filter(|id| address.contains(&id.to_string()));
+    Some(match &request.ask {
+        Ask::Share(_, sharing::About::Seen) => {
+            let plan: Plan = serde_json::from_str(body).ok()?;
+            answer(&sees(&plan, series))
+        }
+        Ask::Source(_, Numbers) => {
+            answer(&numbers(source.next()?, series, asked("section")))
+        }
+        Ask::Source(_, Offers) => {
+            let words = asked("words").unwrap_or_default().to_lowercase();
+            let all = offers(source.next()?).into_iter().filter(|one| {
+                let fits = match asked("only") {
+                    Some(name) if name == Only::Taken.name() => one.is_taken,
+                    Some(name) if name == Only::Doubtful.name() => {
+                        one.is_unclear()
+                    }
+                    Some(_) => one.take.is_some(),
+                    None => true,
+                };
+                let title = one.title.to_lowercase();
+                fits && !series && title.contains(&words)
+            });
+            answer(&all.collect::<Vec<_>>())
+        }
+        Ask::Source(_, Preview) => {
+            let rules: Vec<Rule> = serde_json::from_str(body).ok()?;
+            answer(&preview(source.next()?, &rules))
+        }
+        Ask::Source(_, Foreseen) => {
+            let part = asked("part")?;
+            let part = serde_json::json!({ "part": part, "series": series });
+            let part: AskedPart = serde_json::from_value(part).ok()?;
+            let titles = foreseen(source.next()?, part.part);
+            answer(&if series { Vec::new() } else { titles })
+        }
+        _ => return None,
+    })
 }
 
 // A uniform gray 192×108 JPEG for the sample server. The single-entry
@@ -1985,6 +1632,47 @@ pub fn news() -> Vec<Message> {
     std::iter::once(now).chain(heard).collect()
 }
 
+/// A rule as somebody changes it.
+fn other(rule: Rule) -> Rule {
+    Rule {
+        min_height: Some(1_080),
+        ..rule
+    }
+}
+
+/// Answers that are others for every question, by the address and what is
+/// asked there.
+fn to_questions(source: Uuid) -> Vec<(String, String)> {
+    use origins::{NUMBERS, PREVIEW, PREVIEW_TITLES, Part};
+    let at = |address: &str| address.replace("{id}", &source.to_string());
+    let (numbers_at, known) = (at(NUMBERS), rules(source));
+    let whole = numbers(source, true, None);
+    let whole = (format!("{numbers_at}?series=true"), answer(&whole));
+    let parts = sections(source).into_iter().map(|one| {
+        let (series, key) = (one.series, one.key.as_str());
+        let numbers = numbers(source, series, Some(key));
+        let asked = format!("{numbers_at}?series={series}&section={key}");
+        (asked, answer(&numbers))
+    });
+    let (comes, leaves) = (Part::Comes, Part::Leaves);
+    let stands = [comes, leaves, Part::Stays, Part::Unclear].map(|part| {
+        let name = serde_json::to_value(part).expect("a name");
+        let name = name.as_str().unwrap_or_default().to_owned();
+        let asked = format!("{}?part={name}", at(PREVIEW_TITLES));
+        (asked, answer(&foreseen(source, part)))
+    });
+    // Those that count already.
+    let now = (
+        format!("{}?now", at(PREVIEW)),
+        answer(&preview(source, &known)),
+    );
+    [whole, now]
+        .into_iter()
+        .chain(parts)
+        .chain(stands)
+        .collect()
+}
+
 /// What a server with this household answers, by the address that is asked.
 pub fn answers() -> Vec<(String, String)> {
     let anna = Person {
@@ -2010,9 +1698,12 @@ pub fn answers() -> Vec<(String, String)> {
         (connections::PROGRAMS, answer(&connected())),
         (origins::ORIGINS, answer(&origins())),
         (origins::TRY, answer(&account())),
+        (origins::UNCLEAR, answer(&unclear())),
         (shares::SHARES, answer(&shares())),
         (shares::TITLES, answer(&shared_titles())),
         (shares::COLLECTIONS, answer(&collections())),
+        (shares::CHOICES, answer(&choices())),
+        (shares::PREVIEW, answer(&seen(false))),
         (shares::ACCEPT, answer(&asking())),
         (day::DAY, answer(&day())),
         (backup::BACKUPS, answer(&backups())),
@@ -2023,6 +1714,8 @@ pub fn answers() -> Vec<(String, String)> {
         (review::REVIEW, answer(&review())),
     ];
     let pages = pages.map(|(address, answer)| (address.to_owned(), answer));
+    let series = format!("{}?series=true", shares::PREVIEW);
+    let pages = pages.into_iter().chain([(series, answer(&seen(true)))]);
     let cases = cases().into_iter().flat_map(|case| {
         let at = |address: &str| address.replace("{id}", &case.item.id);
         [
@@ -2060,27 +1753,46 @@ pub fn answers() -> Vec<(String, String)> {
         ),
     ];
     let sources = origins().into_iter().flat_map(|one| {
-        let at = |address: &str| address.replace("{id}", &one.id.to_string());
-        let which = at(origins::TITLES);
-        let which = offers().into_iter().map(move |offer| {
-            let address = which.replace("{offer}", &offer.id.to_string());
-            (address, answer(&titles()))
+        let (id, known) = (one.id, rules(one.id));
+        let at = move |address: &str| address.replace("{id}", &id.to_string());
+        let titles = offers(id).into_iter().chain(unclear());
+        let titles = titles.flat_map(move |offer| {
+            let of = offer.id.to_string();
+            let at = |address: &str| at(address).replace("{offer}", &of);
+            [
+                (at(origins::OFFER), answer(&about(&offer))),
+                (at(origins::TITLES), answer(&titles_like())),
+                (at(origins::COMPARE), answer(&compared(&offer))),
+            ]
         });
+        // Somebody writes the first one of a source that has none yet.
+        let first = rules(origins()[0].id).into_iter().take(1);
+        let then: Vec<_> = match known.is_empty() {
+            true => first.collect(),
+            false => known.iter().cloned().map(other).collect(),
+        };
         let all = [
-            (at(origins::SECTIONS), answer(&sections())),
-            (at(origins::OFFERS), answer(&offers())),
-            (at(origins::RULES), answer(&rules())),
-            (at(origins::PREVIEW), answer(&preview())),
+            (at(origins::OVERVIEW), answer(&overview(id))),
+            (at(origins::SECTIONS), answer(&sections(id))),
+            (at(origins::LANGUAGES), answer(&languages(id))),
+            (at(origins::OFFERS), answer(&offers(id))),
+            (at(origins::NUMBERS), answer(&numbers(id, false, None))),
+            (at(origins::RULES), answer(&known)),
+            (at(origins::PREVIEW), answer(&preview(id, &then))),
+            (
+                at(origins::PREVIEW_TITLES),
+                answer(&foreseen(id, origins::Part::Comes)),
+            ),
         ];
-        all.into_iter().chain(which)
+        all.into_iter().chain(titles).chain(to_questions(id))
     });
     let shares = shares().into_iter().flat_map(|one| {
         let at = |address: &str| address.replace("{id}", &one.id.to_string());
         [
             (at(shares::SHARE), answer(&shares())),
-            (at(shares::USE), answer(&used())),
+            (at(shares::USE), answer(&used_by(&one))),
         ]
     });
-    let pages = pages.into_iter().chain(cases).chain(markers);
+    let pages = pages.chain(cases).chain(markers);
     pages.chain(sources).chain(shares).collect()
 }

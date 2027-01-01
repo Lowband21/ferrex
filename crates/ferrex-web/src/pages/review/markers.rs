@@ -276,7 +276,7 @@ fn file_editor(bench: Bench, form: &Editor) -> Element {
             let src = image.image_data();
             if !edge.editable() {
                 return rsx! {
-                    div { class:"marker-frame", key:"{i}", style:"cursor:default",
+                    div { class:"marker-frame", key:"{i}",
                         img { src:"{src}", width:"192", height:"108", alt:"Frame at {stamp}" }
                         span { "{stamp}" }
                     }

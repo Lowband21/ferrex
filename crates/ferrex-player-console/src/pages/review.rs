@@ -1,25 +1,27 @@
-//! Files whose match is missing or doubtful, beside the titles they could be.
+//! Files whose match is missing or doubtful, and titles of sources that
+//! nobody can be sure about, beside the titles they could be.
 
 mod albums;
 mod markers;
 
-use super::{Parts, offered};
+use super::{LOW, Parts, offered};
 use crate::window::{Message, Window};
 use ferrex_console::{
-    desk::Message as Do,
+    desk::{Message as Do, Stack},
     page::Page,
     review::{
-        Candidate, Case, File, Fits, Group, Item, Line, NOTHING, Review,
-        Verdict,
+        Candidate, Case, Fits, Group, Item, Line, NOTHING, Review, Verdict,
     },
 };
 use ferrex_player_kit::{
     Elide, Icon, Ink, Kit, Room, Seam, Type, above, action, actions, artwork,
     backdrop, bar, choice,
     color::mix,
-    decision, empty, entry, failed, field, footer, icon, label, loading,
+    decision, empty, entry, failed, field, footer, icon,
+    label::{Label, Sign, label},
+    loading,
     paint::{Edges, Mark, Paint, Side},
-    panel, picture, press, prose,
+    panel, picture, press, prose, prose_height,
     row::Entry,
     ruled, scroll, space, split, statement, surface, tone,
     workbench::{companion_seam, list_seam},
@@ -29,20 +31,35 @@ use iced::{
     advanced::text::IntoFragment,
     widget::{Column, Row, Space, column, responsive, row},
 };
+use std::rc::Rc;
 use uuid::Uuid;
 
 const LIST: Seam = list_seam("review.list");
 const DETAILS: Seam = companion_seam("review.details");
 /// Five groups below their heading.
 const GROUPS: Seam = Seam::units("review.groups", 228.0).min(80.0).rest(190.0);
+/// The same with that of sources.
+const WITH_SOURCES: Seam =
+    Seam::units("review.groups", 264.0).min(80.0).rest(190.0);
 /// The names of what is compared.
 const NAMES: f32 = 122.0;
 /// The least width in which a title can be read beside others.
 const TITLE: f32 = 150.0;
 /// How wide they get where there is more room than that.
 const WIDEST: f32 = 320.0;
-/// The posters with the names below them.
-const HEAD: f32 = 280.0;
+/// The air around a poster and what is said below it.
+const AIR: f32 = 40.0;
+/// How large the posters are, and how large they are in a table that is lower
+/// than this.
+const COVER: Size = Size::new(118.0, 176.0);
+const SMALL: Size = Size::new(74.0, 111.0);
+const SHORT: f32 = 460.0;
+/// The room above and below what a line of the table says, and a sign before
+/// it.
+const ROUND: f32 = 11.0;
+const SIGN: f32 = 17.0;
+/// The room beside everything in a column.
+const BESIDE: f32 = 16.0;
 
 pub(super) fn view<'a>(
     desk: &'a Window,
@@ -75,9 +92,11 @@ pub(super) fn view<'a>(
         let lost = failed(kit, "The list cannot be shown", words).action(again);
         return Parts::new(panel(lost)).map(Message::Desk);
     };
-    let groups = groups(desk, kit, known).map(Message::Desk);
+    let all = desk.stacks();
+    let seam = if all.len() > 5 { WITH_SOURCES } else { GROUPS };
+    let groups = groups(desk, kit, all).map(Message::Desk);
     let files = files(desk, kit, known).map(Message::Desk);
-    let list = split(kit, GROUPS, &desk.panes, groups, files)
+    let list = split(kit, seam, &desk.panes, groups, files)
         .down()
         .on_change(Message::Moved);
     let main = middle(desk, kit, room.sheet).map(Message::Desk);
@@ -91,37 +110,26 @@ pub(super) fn view<'a>(
     parts.inspector(DETAILS, details)
 }
 
-fn groups<'a>(
-    desk: &'a Window,
-    kit: &Kit,
-    known: &'a Review,
-) -> Element<'a, Do> {
-    let open = desk.console.review.group();
-    let groups = known
-        .groups
-        .iter()
-        .filter(|one| one.group != Group::Unknown);
-    let groups = groups.enumerate().map(|(at, one)| {
-        let on = one.group == open;
-        let name = label(kit, one.group.title())
-            .ink(if on { Ink::Text } else { Ink::Soft })
+fn groups<'a>(desk: &'a Window, kit: &Kit, all: Vec<Stack>) -> Element<'a, Do> {
+    let groups = all.into_iter().enumerate().map(|(at, one)| {
+        let name = label(kit, one.name)
+            .ink(if one.on { Ink::Text } else { Ink::Soft })
             .fill();
-        let name = if on { name.strong() } else { name };
-        let waits = one.count > 0 && one.group != Group::Decided;
-        let ink = if on && waits {
-            Ink::Attention
-        } else {
-            Ink::Dim
-        };
+        let name = if one.on { name.strong() } else { name };
+        let ink = if one.warns { Ink::Attention } else { Ink::Dim };
         let count = label(kit, one.count).size(Type::Small).ink(ink);
+        let id = match &one.open {
+            Do::ReviewGroup(group) => group.name(),
+            _ => "sources",
+        };
         let row = ruled(kit, row![name, count].align_y(Alignment::Center))
             .height(36.0)
-            .selected(on)
-            .id(format!("group:{}", one.group.name()))
-            .on_press(Do::ReviewGroup(one.group));
+            .selected(one.on)
+            .id(format!("group:{id}"))
+            .on_press(one.open);
         if at == 0 { row.first() } else { row }.into()
     });
-    let head = bar(kit, "Review").note(known.summary());
+    let head = bar(kit, "Review").note(desk.waits_in_review());
     let all = column![head, scroll(kit, Column::with_children(groups))];
     panel(all).into()
 }
@@ -142,7 +150,7 @@ fn files<'a>(
                 .width(Length::Fill)
                 .on_press(Do::PickRelated)
         });
-    let releases = known.releases.iter().map(|r| {
+    let releases = review.releases().iter().map(|r| {
         let row: Element<'a, Do> = action(kit, r.label())
             .width(Length::Fill)
             .id(format!("review:releases:{}", r.library))
@@ -176,8 +184,28 @@ fn files<'a>(
     .into()
 }
 
+/// Shows the titles of one source alone, if several have some.
+fn sources<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
+    let all = desk.waiting_sources();
+    if all.is_empty() {
+        return None;
+    }
+    let of = desk.console.review.source();
+    let choice = choice(kit, all, Some(&of), |id| Do::Unclear(id, None))
+        .id("review:source")
+        .width(Length::Fill);
+    let choice = surface(Paint::none(), choice)
+        .padding(kit.pad(space::SMALL, space::GAP))
+        .width(Length::Fill)
+        .edge(Side::Bottom, tone::seam());
+    Some(choice.into())
+}
+
 /// Shows one library alone, if there are several.
 fn libraries<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
+    if desk.console.review.is_of_sources() {
+        return sources(desk, kit);
+    }
     let Some(directory) = desk.console.libraries.as_ref() else {
         return desk.console.review.local.visible().then(|| {
             action(kit, "All libraries")
@@ -231,14 +259,17 @@ fn file<'a>(desk: &'a Window, kit: &Kit, item: &'a Item) -> Element<'a, Do> {
     let kit = &kit.lit(on);
     let size = Size::new(kit.px(32.0), kit.px(48.0));
     let poster = desk.picture(item.poster.as_deref());
-    let why = if on { Ink::Attention } else { Ink::Dim };
+    let warns = desk.console.review.warns(item);
+    let why = if warns { Ink::Attention } else { Ink::Dim };
     let words = column![
         label(kit, item.name.as_str()).strong().fill(),
         label(kit, item.why.as_str())
             .size(Type::Small)
             .ink(why)
+            .lines(2)
             .fill(),
     ]
+    .padding(kit.pad(space::SMALL, 0.0))
     .width(Length::Fill);
     let also = desk.may(&Do::Also(item.id.clone()));
     let line = Row::new()
@@ -288,7 +319,7 @@ fn middle<'a>(desk: &'a Window, kit: &Kit, narrow: bool) -> Element<'a, Do> {
                 let title = "This cannot be shown";
                 panel(failed(kit, title, format!("{why}."))).into()
             }
-            None if picked == 1 || review.is_waiting() => {
+            None if picked == 1 || review.is_asking() => {
                 panel(loading(kit, "Asking the server", "")).into()
             }
             None => {
@@ -297,15 +328,11 @@ fn middle<'a>(desk: &'a Window, kit: &Kit, narrow: bool) -> Element<'a, Do> {
             }
         },
     };
-    above(page, buttons(desk, kit, narrow))
+    above(page, buttons(desk, kit))
 }
 
 /// The bar at the bottom, whose last button does what helps the most.
-fn buttons<'a>(
-    desk: &'a Window,
-    kit: &Kit,
-    narrow: bool,
-) -> Option<Element<'a, Do>> {
+fn buttons<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
     let review = &desk.console.review;
     let others = review.others().into_iter().map(|(word, verdict)| {
         let other = action(kit, word).id(format!("review:{word}"));
@@ -316,30 +343,50 @@ fn buttons<'a>(
         desk.offer(lead, Do::Decide(verdict))
     });
     let all = offered(others.chain(lead))?;
-    let words = match review.group() {
-        // The buttons need the room.
-        _ if narrow => "",
-        Group::Decided => "What you take back comes up again.",
-        _ => "Scans keep your choice.",
-    };
-    let all = decision(kit, words, all).busy(review.is_deciding());
-    Some(all.into())
+    let all = decision(kit, review.note(), all);
+    Some(all.busy(review.is_deciding()).whole().into())
 }
 
-/// The file and the titles it could be, side by side. Where it is narrow, the
-/// details follow below.
+/// What there is, and the titles it could be, side by side.
 fn compared<'a>(
     desk: &'a Window,
     kit: &Kit,
     case: &'a Case,
     narrow: bool,
 ) -> Element<'a, Do> {
+    let kit = *kit;
+    let table = Rc::new(move |room| table(desk, &kit, case, room, narrow));
+    let all = responsive(move |size| {
+        let head = statement(&kit, case.item.why.as_str()).below();
+        let head = match &case.hint {
+            Some(hint) => head.note(hint.as_str(), Ink::Soft),
+            None => head,
+        };
+        let below = |table: Element<'a, Do>| {
+            surface(Paint::fill(tone::panel()), table)
+                .width(Length::Fill)
+                .edge(Side::Top, tone::seam_strong())
+        };
+        if size.height < kit.px(LOW) {
+            return scroll(&kit, column![head, below(table(size))]).into();
+        }
+        let table = Rc::clone(&table);
+        let table = responsive(move |room| scroll(&kit, table(room)).into());
+        column![head, below(table.into()).height(Length::Fill)].into()
+    });
+    surface(Paint::fill(tone::canvas()), all).fill().into()
+}
+
+/// The table of these, and what follows it: more titles, and where it is
+/// narrow, the details.
+fn table<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    case: &'a Case,
+    size: Size,
+    narrow: bool,
+) -> Element<'a, Do> {
     let review = &desk.console.review;
-    let head = statement(kit, case.item.why.as_str());
-    let head = match &case.hint {
-        Some(hint) => head.note(hint.as_str(), Ink::Soft),
-        None => head,
-    };
     // What is damaged or without its artwork has the right title already.
     let asks = case.item.local_episode_of.is_none()
         && !case
@@ -349,98 +396,199 @@ fn compared<'a>(
         && !matches!(case.item.group, Group::Unreadable | Group::Details)
         && desk.may(&Do::FindTitle);
     let (taken, one) = (kit.px(NAMES + TITLE), kit.px(TITLE));
-    let copy = *kit;
-    let table = responsive(move |size| {
-        let kit = &copy;
-        let room = ((size.width - taken) / one).floor().max(1.0) as usize;
-        let (beside, others) = review.beside(room);
-        let lines = case.lines(beside.iter().copied());
-        let columns = beside.iter().copied().enumerate();
-        let columns = columns.map(|(at, title)| {
-            candidate(
-                desk,
-                kit,
-                title,
-                lines.iter().map(move |line| {
-                    let (words, fits) = &line.titles[at];
-                    (words.clone(), *fits)
-                }),
-            )
-        });
-        let columns = Row::new()
-            .push(names(kit, &lines))
-            .push(own(kit, &case.file, &lines))
-            .extend(columns);
-        let titles = (1 + beside.len()) as f32;
-        let widest = kit.px(NAMES + WIDEST * titles);
-        let columns =
-            surface(Paint::none(), columns).width(widest.min(size.width));
-        let columns = if widest < size.width {
-            columns.edge(Side::Right, tone::seam())
-        } else {
-            columns
-        };
-        let more = others.into_iter().map(|title| {
-            let choose = Do::ChooseTitle(title.tmdb);
-            other(desk, kit, title).on_press(choose).into()
-        });
-        let content = Column::new()
-            .push(columns)
-            .push(asks.then(|| search(desk, kit)))
-            .push(nothing(desk, kit).filter(|_| asks))
-            .extend(more)
-            .push(narrow.then(|| explained(desk, kit, case)))
-            .push(narrow.then(|| asides(desk, kit, case)));
-        scroll(kit, content).into()
+    let room = ((size.width - taken) / one).floor().max(1.0) as usize;
+    let (beside, others) = review.beside(room);
+    let titles = (1 + beside.len()) as f32;
+    let widest = kit.px(NAMES + WIDEST * titles);
+    let wide = widest.min(size.width);
+    let text = (wide - kit.px(NAMES)) / titles - 2.0 * kit.px(BESIDE);
+    let cover = cover(kit, text, size.height < kit.px(SHORT));
+    let (place, file) = (&case.file.place, case.file.name.as_str());
+    let place = case.file.holds.as_deref().unwrap_or(place);
+    let own_words = below(kit, review.side(), file, place);
+    let words = beside.iter().map(|title| {
+        let by = title.by.as_deref().unwrap_or("");
+        let kit = kit.lit(is_chosen(desk, title));
+        below(&kit, title.title.as_str(), title.when(), by)
     });
-    let table = surface(Paint::fill(tone::panel()), table)
-        .fill()
-        .edge(Side::Top, tone::seam_strong());
-    surface(Paint::fill(tone::canvas()), column![head, table])
-        .fill()
+    let words: Vec<_> = words.collect();
+    let all = words.iter().chain([&own_words]);
+    let all = all.map(|words| {
+        let words = words.iter().map(|one| one.high(text));
+        words.sum::<f32>()
+    });
+    let high = kit.px(AIR) + cover.height + all.fold(0.0, f32::max);
+    let head = move |words| Head { cover, words, high };
+    let lines = review.lines(beside.iter().copied()).into_iter();
+    let lines: Vec<_> =
+        lines.map(|line| (height(kit, &line, text), line)).collect();
+    let columns = beside.iter().copied().zip(words).enumerate();
+    let columns = columns.map(|(at, (title, words))| {
+        candidate(
+            desk,
+            kit,
+            title,
+            head(words),
+            lines.iter().map(move |(high, line)| {
+                let (words, fits) = &line.titles[at];
+                (*high, words.clone(), *fits, line.is_long)
+            }),
+        )
+    });
+    let columns = Row::new()
+        .push(names(kit, high, &lines))
+        .push(own(desk, kit, case, head(own_words), &lines))
+        .extend(columns);
+    let columns = surface(Paint::none(), columns).width(wide);
+    let columns = if widest < size.width {
+        columns.edge(Side::Right, tone::seam())
+    } else {
+        columns
+    };
+    let more = others.into_iter().map(|title| {
+        let choose = Do::ChooseTitle(title.tmdb);
+        other(desk, kit, title).on_press(choose).into()
+    });
+    Column::new()
+        .push(columns)
+        .push(asks.then(|| search(desk, kit)))
+        .push(nothing(desk, kit).filter(|_| asks))
+        .extend(more)
+        .push(narrow.then(|| explained(desk, kit, case)))
+        .push(narrow.then(|| asides(desk, kit, case)))
         .into()
 }
 
+/// What stands above the lines of a column: a poster of this size, what is
+/// said below it, and how high all of that is in each of them.
+struct Head<'a> {
+    cover: Size,
+    words: [Label<'a>; 3],
+    high: f32,
+}
+
+/// What is said below a poster: a name, and two things about it. All of it
+/// goes on below, for two titles may only differ at their end.
+fn below<'a>(
+    kit: &Kit,
+    name: impl IntoFragment<'a>,
+    first: impl IntoFragment<'a>,
+    second: &'a str,
+) -> [Label<'a>; 3] {
+    let name = label(kit, name).size(Type::Heading).strong();
+    let first = label(kit, first).size(Type::Small).ink(Ink::Soft);
+    let second = label(kit, second).size(Type::Small).ink(Ink::Dim);
+    [name.ink(Ink::Text), first.elide(Elide::Middle), second]
+        .map(|one| one.lines(3).fill())
+}
+
+/// Whether this is the title that somebody is about to take.
+fn is_chosen(desk: &Window, title: &Candidate) -> bool {
+    let chosen = desk.console.review.chosen();
+    chosen.is_some_and(|one| one.tmdb == title.tmdb)
+}
+
+/// How large a poster is in a column with this room. Where the table is low,
+/// it leaves more of that to what is compared.
+fn cover(kit: &Kit, room: f32, is_low: bool) -> Size {
+    let most = if is_low { SMALL } else { COVER };
+    let share = (room / kit.px(most.width)).clamp(0.1, 1.0);
+    let side = |units: f32| (kit.px(units) * share).round();
+    Size::new(side(most.width), side(most.height))
+}
+
+/// How high a line of the table gets, so that it is as high in each column.
+/// It has room for the longest that one of them says.
+fn height(kit: &Kit, line: &Line, width: f32) -> f32 {
+    let file = (&line.file.0, None);
+    let all = line.titles.iter().map(|(words, fits)| (words, *fits));
+    let high = all.chain([file]).map(|(words, fits)| {
+        if line.is_long {
+            return prose_height(kit, words, Type::Small, width);
+        }
+        let signed = kit.px(SIGN) + kit.px(space::SMALL);
+        let beside = sign(kit, fits).map_or(0.0, |_| signed);
+        told(kit, words.as_str()).high(width - beside)
+    });
+    let name = told(kit, line.name.as_str());
+    let name = name.high(kit.px(NAMES - 2.0 * space::EDGE));
+    high.fold(name, f32::max).ceil() + 2.0 * kit.px(ROUND)
+}
+
+/// Words in a line of the table.
+fn told<'a>(kit: &Kit, words: impl IntoFragment<'a>) -> Label<'a> {
+    label(kit, words).size(Type::Small).lines(3).fill()
+}
+
+/// How well something fits, as a sign before the words.
+fn sign(kit: &Kit, fits: Option<Fits>) -> Option<Sign> {
+    let (sign, ink) = match fits? {
+        Fits::Same => (Icon::Check, Ink::Live),
+        Fits::Close => (Icon::Check, Ink::Dim),
+        Fits::Different => (Icon::X, Ink::Attention),
+        Fits::Unknown => return None,
+    };
+    Some(icon(kit, sign).ink(ink))
+}
+
 /// What is compared, beside the lines of the table.
-fn names<'a>(kit: &Kit, lines: &[Line]) -> Element<'a, Do> {
-    let names = lines.iter().map(|line| {
-        let name = label(kit, line.name).size(Type::Small).ink(Ink::Dim);
-        surface(Paint::none(), name.fill())
+fn names<'a>(kit: &Kit, top: f32, lines: &[(f32, Line)]) -> Element<'a, Do> {
+    let names = lines.iter().map(|(high, line)| {
+        let name = told(kit, line.name.clone()).ink(Ink::Dim);
+        surface(Paint::none(), name)
             .width(Length::Fill)
-            .height(kit.px(42.0))
-            .padding(kit.pad(0.0, space::EDGE))
-            .align_y(Alignment::Center)
+            .height(*high)
+            .padding(kit.pad(ROUND, space::EDGE))
+            .align_y(down(line.is_long))
             .edge(Side::Top, tone::seam())
             .into()
     });
     Column::new()
-        .push(Space::new().height(kit.px(HEAD)))
+        .push(Space::new().height(top))
         .extend(names)
         .width(kit.px(NAMES))
         .into()
 }
 
-/// What the file says about itself.
-fn own<'a>(kit: &Kit, file: &'a File, lines: &[Line]) -> Element<'a, Do> {
-    // It stands beside the posters of the candidates.
-    let size = Size::new(kit.px(118.0), kit.px(176.0));
-    let sign = icon(kit, Icon::SquarePlay).ink(Ink::Dim);
-    let picture = surface(Paint::well().round(picture::corner(size)), sign)
-        .width(size.width)
-        .height(size.height)
-        .center();
-    let yours = if file.holds.is_some() {
-        "Your folder"
+/// Where words lie in their line: texts begin at its top.
+fn down(is_long: bool) -> Alignment {
+    if is_long {
+        Alignment::Start
     } else {
-        "Your file"
+        Alignment::Center
+    }
+}
+
+/// What the file says about itself, or the source about its title.
+fn own<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    case: &'a Case,
+    head: Head<'a>,
+    lines: &[(f32, Line)],
+) -> Element<'a, Do> {
+    let cover = head.cover;
+    // It stands beside the posters of the candidates.
+    let picture = if desk.console.review.is_of_sources() {
+        let poster = desk.picture(case.item.poster.as_deref());
+        artwork(kit, poster, "No artwork", cover)
+    } else {
+        let sign = icon(kit, Icon::SquarePlay).ink(Ink::Dim);
+        surface(Paint::well().round(picture::corner(cover)), sign)
+            .width(cover.width)
+            .height(cover.height)
+            .center()
+            .into()
     };
-    let place = file.holds.as_deref().unwrap_or(&file.place);
-    let name = file.name.as_str();
-    let head = top(kit, false, picture, yours, name, place);
-    let said = lines.iter().map(|line| {
+    let head = top(kit, false, picture, head);
+    let said = lines.iter().map(|(high, line)| {
         let (words, known) = line.file.clone();
-        let ink = if known { Ink::Text } else { Ink::Dim };
-        said(kit, false, None, words, ink)
+        let ink = match (known, line.is_long) {
+            (false, _) => Ink::Dim,
+            (true, true) => Ink::Soft,
+            (true, false) => Ink::Text,
+        };
+        said(kit, false, None, words, ink, (*high, line.is_long))
     });
     Column::new()
         .push(head)
@@ -454,27 +602,24 @@ fn candidate<'a>(
     desk: &'a Window,
     kit: &Kit,
     title: &'a Candidate,
-    lines: impl Iterator<Item = (String, Fits)>,
+    head: Head<'a>,
+    lines: impl Iterator<Item = (f32, String, Option<Fits>, bool)>,
 ) -> Element<'a, Do> {
-    let chosen = desk.console.review.chosen();
-    let chosen = chosen.is_some_and(|one| one.tmdb == title.tmdb);
+    let chosen = is_chosen(desk, title);
     let kit = &kit.lit(chosen);
-    let size = Size::new(kit.px(118.0), kit.px(176.0));
     let picture = desk.picture(title.poster.as_deref());
-    let picture: Element<'a, Do> = artwork(kit, picture, "No artwork", size);
-    let by = title.by.as_deref().unwrap_or("");
-    let when = title.when();
-    let head = top(kit, chosen, picture, title.title.as_str(), when, by);
-    let lines = lines.map(|(words, fits)| {
-        let (sign, ink) = match fits {
-            Fits::Same => (Some((Icon::Check, Ink::Live)), Ink::Text),
-            Fits::Close => (Some((Icon::Check, Ink::Dim)), Ink::Text),
-            Fits::Different => {
-                (Some((Icon::X, Ink::Attention)), Ink::Attention)
-            }
-            Fits::Unknown => (None, Ink::Dim),
+    let picture = artwork(kit, picture, "No artwork", head.cover);
+    let head = top(kit, chosen, picture, head);
+    let lines = lines.map(|(high, words, fits, is_long)| {
+        let ink = match fits {
+            Some(Fits::Same | Fits::Close) => Ink::Text,
+            Some(Fits::Different) => Ink::Attention,
+            Some(Fits::Unknown) => Ink::Dim,
+            // There is nothing to compare, only to read.
+            None if is_long => Ink::Soft,
+            None => Ink::Text,
         };
-        said(kit, chosen, sign, words, ink)
+        said(kit, chosen, sign(kit, fits), words, ink, (high, is_long))
     });
     let all = Column::new().push(head).extend(lines).width(Length::Fill);
     press(kit, all, |status| Paint {
@@ -498,29 +643,14 @@ fn column_paint(kit: &Kit, chosen: bool, edges: Edges) -> Paint {
     }
 }
 
-/// A picture with three lines below it.
+/// A picture, and what is said below it.
 fn top<'a>(
     kit: &Kit,
     chosen: bool,
-    picture: impl Into<Element<'a, Do>>,
-    name: &'a str,
-    first: impl IntoFragment<'a>,
-    second: &'a str,
+    picture: Element<'a, Do>,
+    Head { words, high, .. }: Head<'a>,
 ) -> Element<'a, Do> {
-    let picture: Element<'a, Do> = picture.into();
-    let words = column![
-        label(kit, name)
-            .size(Type::Heading)
-            .strong()
-            .ink(Ink::Text)
-            .fill(),
-        label(kit, first)
-            .size(Type::Small)
-            .ink(Ink::Soft)
-            .elide(Elide::Middle)
-            .fill(),
-        label(kit, second).size(Type::Small).ink(Ink::Dim).fill(),
-    ];
+    let words = Column::new().extend(words.map(Element::from));
     let mark = Mark::new(Side::Top, kit.px(3.0), kit.mark());
     let paint = column_paint(kit, chosen, Edges::NONE);
     surface(
@@ -528,30 +658,37 @@ fn top<'a>(
         column![picture, words].spacing(kit.px(space::GAP)),
     )
     .width(Length::Fill)
-    .height(kit.px(HEAD))
-    .padding(kit.px(16.0))
+    .height(high)
+    .padding(kit.px(BESIDE))
     .into()
 }
 
-/// What one of them says in one respect.
+/// What one of them says in one respect, in a line of this height. A text
+/// runs over several lines.
 fn said<'a>(
     kit: &Kit,
     chosen: bool,
-    sign: Option<(Icon, Ink)>,
+    sign: Option<Sign>,
     words: String,
     ink: Ink,
+    (high, is_long): (f32, bool),
 ) -> Element<'a, Do> {
-    let line = Row::new()
-        .push(sign.map(|(sign, ink)| icon(kit, sign).ink(ink)))
-        .push(label(kit, words).size(Type::Small).ink(ink).fill())
-        .spacing(kit.px(space::SMALL))
-        .align_y(Alignment::Center);
+    let line: Element<'a, Do> = if is_long {
+        prose(kit, words, Type::Small, ink).into()
+    } else {
+        Row::new()
+            .push(sign)
+            .push(told(kit, words).ink(ink))
+            .spacing(kit.px(space::SMALL))
+            .align_y(Alignment::Center)
+            .into()
+    };
     let edges = Edges::on(Side::Top, tone::seam());
     surface(column_paint(kit, chosen, edges), line)
         .width(Length::Fill)
-        .height(kit.px(42.0))
-        .padding(kit.pad(0.0, 16.0))
-        .align_y(Alignment::Center)
+        .height(high)
+        .padding(kit.pad(ROUND, BESIDE))
+        .align_y(down(is_long))
         .into()
 }
 
@@ -584,10 +721,10 @@ fn search<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Do> {
 }
 
 /// What the search for another title takes.
-pub(super) const ANOTHER: &str = "Title, year or a TMDB link";
+const ANOTHER: &str = "Title, year or a TMDB link";
 
 /// A search for a title. `typed` and `find` say what happens with the words.
-pub(super) fn another<'a>(
+fn another<'a>(
     kit: &Kit,
     takes: &'a str,
     words: &'a str,
@@ -596,6 +733,7 @@ pub(super) fn another<'a>(
     find: Do,
 ) -> Element<'a, Do> {
     let field = field::text(kit, words)
+        .icon(Icon::Search)
         .placeholder(takes)
         .id("another:title")
         .on_input(typed)
@@ -620,7 +758,7 @@ fn nothing<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
 }
 
 /// A title in a list, with its poster.
-pub(super) fn other<'a>(
+fn other<'a>(
     desk: &'a Window,
     kit: &Kit,
     title: &'a Candidate,
@@ -633,10 +771,15 @@ pub(super) fn other<'a>(
         .id(format!("title:{}", title.tmdb))
 }
 
-/// Several files that somebody decides about together.
+/// Several of them, which somebody decides about together.
 fn together<'a>(desk: &'a Window, kit: &Kit, picked: usize) -> Element<'a, Do> {
     let review = &desk.console.review;
-    let head = statement(kit, format!("{picked} files"))
+    let what = if review.is_of_sources() {
+        "titles"
+    } else {
+        "files"
+    };
+    let head = statement(kit, format!("{picked} {what}"))
         .note("What you decide goes for all of them", Ink::Soft);
     let rows = review.picked().map(|item| {
         let size = Size::new(kit.px(32.0), kit.px(48.0));
@@ -650,17 +793,20 @@ fn together<'a>(desk: &'a Window, kit: &Kit, picked: usize) -> Element<'a, Do> {
             None => "Nothing fits well".into(),
         };
         let words = column![
-            label(kit, item.name.as_str()).strong().fill(),
+            label(kit, item.name.as_str()).strong().lines(3).fill(),
             label(kit, item.why.as_str())
                 .size(Type::Small)
                 .ink(Ink::Dim)
+                .lines(2)
                 .fill(),
         ]
+        .padding(kit.pad(space::SMALL, 0.0))
         .width(Length::Fill);
+        let best = label(kit, best).size(Type::Small).ink(Ink::Soft);
         let line = Row::new()
             .push(artwork(kit, poster, "", size))
             .push(words)
-            .push(label(kit, best).size(Type::Small).ink(Ink::Soft).fill())
+            .push(best.lines(3).fill())
             .push(
                 action(kit, "Leave out")
                     .quiet()
@@ -693,7 +839,7 @@ fn details<'a>(desk: &'a Window, kit: &Kit) -> Option<Element<'a, Do>> {
                     .strong()
                     .ink(Ink::Text)
                     .fill(),
-                label(kit, title.about())
+                label(kit, desk.console.review.about(title))
                     .size(Type::Small)
                     .ink(Ink::Soft)
                     .fill(),
@@ -720,30 +866,14 @@ fn explained<'a>(
     case: &'a Case,
 ) -> Element<'a, Do> {
     let review = &desk.console.review;
-    let stopped = part(kit, "Why it is here", case.story.clone(), None);
-    let effect = review.effect();
-    let changes = effect.map(|effect| {
-        part(kit, "What this choice changes", effect.say(), None)
+    let parts = review.says().into_iter();
+    let parts = parts.map(|one| part(kit, one.name, one.words, one.code));
+    let place = (!review.is_of_sources()).then(|| {
+        let path = Some(case.file.path.clone());
+        part(kit, "Where it is", String::new(), path)
     });
-    let next = effect.and_then(|effect| effect.advice());
-    let next = next.map(|(words, folder)| {
-        let name = "So it matches by itself next time";
-        part(kit, name, words, Some(folder))
-    });
-    let trailer = case.as_trailer();
-    let trailer =
-        trailer.map(|(name, words)| part(kit, name, words.into(), None));
-    let place = part(
-        kit,
-        "Where it is",
-        String::new(),
-        Some(case.file.path.as_str()),
-    );
     Column::new()
-        .push(stopped)
-        .push(trailer)
-        .push(changes)
-        .push(next)
+        .extend(parts)
         .push(progress_review(desk, kit))
         .push(place)
         .into()
@@ -751,22 +881,29 @@ fn explained<'a>(
 
 /// What does not decide anything.
 fn asides<'a>(desk: &'a Window, kit: &Kit, case: &'a Case) -> Element<'a, Do> {
-    let again = case.can.contains(&Verdict::LookAgain).then(|| {
-        let again = action(kit, "Look again");
-        again.busy(desk.console.review.is_deciding())
+    let review = &desk.console.review;
+    let source = desk.opens_source();
+    let source = source.map(|(name, open)| {
+        action(kit, name).id("review:opens").on_press(open)
     });
-    let look = Do::Decide(Verdict::LookAgain);
-    let again = again.and_then(|again| desk.offer(again, look));
-    let copy =
-        action(kit, "Copy the path").on_press(Do::Copy(case.file.path.clone()));
     let check = case.shoko.and_then(|_| {
         desk.offer(
-            action(kit, "Check Shoko").busy(desk.console.review.is_comparing()),
+            action(kit, "Check Shoko").busy(review.is_comparing()),
             Do::CompareShoko,
         )
     });
-    let all = footer(kit, check.into_iter().chain(again).chain([copy]));
-    surface(Paint::none(), all)
+    let again = case.can.contains(&Verdict::LookAgain).then(|| {
+        let again = action(kit, "Look again");
+        again.busy(review.is_deciding())
+    });
+    let look = Do::Decide(Verdict::LookAgain);
+    let again = again.and_then(|again| desk.offer(again, look));
+    let copy = (!review.is_of_sources()).then(|| {
+        let path = case.file.path.clone();
+        action(kit, "Copy the path").on_press(Do::Copy(path))
+    });
+    let all = [source, check, again, copy].into_iter().flatten();
+    surface(Paint::none(), footer(kit, all))
         .width(Length::Fill)
         .edge(Side::Top, tone::seam_strong())
         .into()
@@ -777,7 +914,7 @@ fn part<'a>(
     kit: &Kit,
     name: &'static str,
     words: String,
-    code: Option<&'a str>,
+    code: Option<String>,
 ) -> Element<'a, Do> {
     let words =
         (!words.is_empty()).then(|| prose(kit, words, Type::Small, Ink::Soft));
@@ -786,7 +923,7 @@ fn part<'a>(
             .quiet()
             .only_icon(Icon::Copy)
             .id(format!("copy:{name}"))
-            .on_press(Do::Copy(code.to_owned()));
+            .on_press(Do::Copy(code.clone()));
         let line = Row::new()
             .push(
                 prose(kit, code, Type::Fine, Ink::Soft)

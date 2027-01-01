@@ -478,6 +478,15 @@ fn show(control: &Element) {
     control.scroll_into_view_with_scroll_into_view_options(&way);
 }
 
+/// Brings all of a button into view that somebody pressed on the part of it
+/// that was there.
+pub fn show_pressed(event: &dioxus::events::MouseEvent) {
+    use dioxus::web::WebEventExt;
+    if let Some(button) = element(&event.as_web_event(), "button") {
+        show(&button);
+    }
+}
+
 /// Leads the keyboard on from a control to the next one that can be seen.
 fn pass(control: &Element, back: bool) {
     let step = if back { before } else { after };
@@ -513,9 +522,13 @@ fn give(controls: impl Iterator<Item = HtmlElement>) {
     }
 }
 
+/// The control that a page leads on to, once a form has made way for it.
+pub const NEXT: &str = "next";
+
 /// Gives the keyboard back when the details, a question or the bar for
-/// changes went away with it: to the last control before that is still there.
-/// Whoever uses the pointer does not need it.
+/// changes went away with it: to the last control before that is still there,
+/// or to the [`NEXT`] one after a form. Whoever uses the pointer does not need
+/// it.
 pub fn give_back() {
     if holder().is_some() || USED.get() == Used::Pointer {
         return;
@@ -524,13 +537,18 @@ pub fn give_back() {
     let before = HOLDERS.with_borrow_mut(|holders| {
         // Where only a part of them went away, or the whole page, the browser
         // goes on from that place by itself.
-        let went = holders.last().is_some_and(|last| {
-            !last.is_connected()
-                && lies_in(last, all)
-                && !lies_in(last, ".work")
-        });
+        let went = |what| {
+            holders.last().is_some_and(|last| {
+                !last.is_connected()
+                    && lies_in(last, what)
+                    && !lies_in(last, ".work")
+            })
+        };
+        let (went, decided) = (went(all), went(".changes"));
         holders.retain(|one| one.is_connected());
-        if went { holders.clone() } else { Vec::new() }
+        let mut before = if went { holders.clone() } else { Vec::new() };
+        before.extend(decided.then(|| find(NEXT)).flatten());
+        before
     });
     // Restore an input's caret and selection without selecting its value.
     for control in before.into_iter().rev() {
@@ -658,6 +676,53 @@ pub fn lead_to(
     if let Some(part) = part {
         hold(&part);
     }
+}
+
+/// Where a key leads from one thing among others that stand in lines beside
+/// each other: to the next one, to a line above or below, or to an end. Those
+/// that are cut off have no place there.
+pub fn lead_around(
+    event: &dioxus::events::KeyboardEvent,
+    among: &str,
+    from: usize,
+) -> Option<usize> {
+    use dioxus::{prelude::*, web::WebEventExt};
+    let key = event.key();
+    let keys = [
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::Home,
+        Key::End,
+    ];
+    if !keys.contains(&key) || !event.modifiers().is_empty() {
+        return None;
+    }
+    let among = element(&event.as_web_event(), among)?;
+    let end = among.get_bounding_client_rect().bottom();
+    let first = among.first_element_child();
+    let all = std::iter::successors(first, |one| one.next_element_sibling());
+    let all = all.map(|one| (one.get_bounding_client_rect().top(), one));
+    let all: Vec<_> = all.take_while(|(top, _)| *top < end - 1.0).collect();
+    let (top, _) = all.first()?;
+    let line = all
+        .iter()
+        .take_while(|(other, _)| (other - top).abs() < 1.0);
+    let (line, last) = (line.count(), all.len() - 1);
+    let to = match key {
+        Key::ArrowLeft => from.saturating_sub(1),
+        Key::ArrowRight => from + 1,
+        Key::ArrowUp if from >= line => from - line,
+        Key::ArrowDown if from + line <= last => from + line,
+        Key::Home => 0,
+        Key::End => last,
+        _ => from,
+    };
+    let to = to.min(last);
+    event.prevent_default();
+    hold(all[to].1.dyn_ref()?);
+    Some(to)
 }
 
 /// Scrolls a table and leads the keyboard to one of its rows.

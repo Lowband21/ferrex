@@ -20,7 +20,7 @@ use crate::{
     origins,
     page::Page,
     people::{self, People},
-    review::{About, Heard, ReviewDesk},
+    review::{About, Decided, Heard, ReviewDesk, unclear::refused},
     settings::SettingsDesk,
     shares,
     sharing::{self, SharingDesk},
@@ -322,9 +322,9 @@ impl Console {
                 let is_busy = all.any(|one| one.is_looked_through());
                 if is_busy { 2_000 } else { 5_000 }
             }
-            Feed::Sources if self.searching => 60_000,
-            Feed::Sources => return None,
-            Feed::Shares if page == Page::Sources => 10_000,
+            // The menu says how many of their titles need somebody.
+            Feed::Sources => 60_000,
+            Feed::Shares if page == Page::Sources => 5_000,
             Feed::Shares => return None,
             Feed::Day if page == Page::Overview => 60_000,
             Feed::Day => return None,
@@ -374,7 +374,8 @@ impl Console {
             requests.push(get(feed.ask(), path));
         }
         if self.page == Page::Sources {
-            requests.extend(self.sources.news(now));
+            requests.extend(self.sources.news(self.clock));
+            requests.extend(self.sharing.news(self.clock));
         }
         requests
     }
@@ -386,7 +387,17 @@ impl Console {
             Ask::Activity => put(&mut self.activity, answer),
             Ask::Backups => put(&mut self.backups, answer),
             Ask::People => put(&mut self.people, answer),
-            Ask::Libraries => put(&mut self.libraries, answer),
+            Ask::Libraries => {
+                let trouble = put(&mut self.libraries, answer);
+                let mut requests = Vec::new();
+                if let Some(all) = &self.libraries {
+                    self.review.hear_libraries(all);
+                    self.sharing.hear_libraries(all);
+                    requests = self.sources.hear_libraries(all);
+                }
+                self.heard(Feed::Libraries, trouble);
+                return requests;
+            }
             Ask::Connections => put(&mut self.connections, answer),
             Ask::Day => put(&mut self.day, answer),
             // Whoever draws the form hears of it, not the console.
@@ -411,18 +422,22 @@ impl Console {
             },
             Ask::Shares => match read(answer) {
                 Ok(all) => {
-                    self.sharing.hear_all(all);
-                    None
+                    self.heard(Feed::Shares, None);
+                    return self.sharing.hear_all(all);
                 }
                 Err(trouble) => {
                     self.sharing.failed(&trouble);
                     Some(trouble)
                 }
             },
-            Ask::Share(_, sharing::About::Use(id)) => {
+            Ask::Share(number, sharing::About::Use(id)) => {
                 if let Ok(used) = read(answer) {
-                    self.sharing.hear_use(*id, used);
+                    self.sharing.hear_use(*number, *id, used);
                 }
+                return Vec::new();
+            }
+            Ask::Share(_, sharing::About::Choices) => {
+                self.sharing.hear_choices(read(answer));
                 return Vec::new();
             }
             Ask::Share(_, sharing::About::Collections) => {
@@ -433,9 +448,6 @@ impl Console {
             }
             // Whoever draws the form hears of these.
             Ask::Share(..) => return Vec::new(),
-            Ask::Source(number, sources::About::Titles) => {
-                return self.sources.hear_titles(*number, answer);
-            }
             Ask::Source(_, sources::About::Viewers(id)) => {
                 let heard = self.sources.hear_viewers(*id, answer);
                 return heard.unwrap_or_else(|trouble| {
@@ -444,12 +456,11 @@ impl Console {
                 });
             }
             Ask::Source(number, about) => {
-                let now = self.clock.now_ms();
-                let told = self.sources.hear(*number, *about, answer, now);
-                if let Some(told) = told {
+                let heard = self.sources.hear(*number, *about, answer);
+                if let Some(told) = heard.told {
                     self.say(told.text, told.wrong);
                 }
-                return Vec::new();
+                return heard.asks;
             }
             Ask::Review(number, about) => {
                 let heard = match about {
@@ -484,16 +495,38 @@ impl Console {
                         self.review.local.hear(*number, read(answer));
                         return Vec::new();
                     }
-                    About::List { .. } => read(answer).map(Heard::List),
+                    About::List { .. } | About::Counts => {
+                        read(answer).map(Heard::List)
+                    }
                     About::Case => read(answer).map(Heard::Case),
+                    About::Unclear { .. } => read(answer).map(Heard::Offers),
+                    About::Compare => read(answer).map(Heard::Compared),
+                    About::Chosen(ids) => {
+                        // The menu says how many are left.
+                        self.ask_again(Feed::Sources);
+                        Ok(Heard::Decided(match done(answer) {
+                            Ok(()) => Decided {
+                                done: ids.clone(),
+                                refused: Vec::new(),
+                            },
+                            Err(trouble) => {
+                                refused(ids.clone(), &trouble.message)
+                            }
+                        }))
+                    }
                     About::Search(_) => read(answer).map(Heard::Titles),
                     About::Effect(_) => read(answer).map(Heard::Effect),
                     About::Decision => read(answer).map(Heard::Decided),
                 };
                 let about = about.clone();
-                let (requests, told) = self.review.hear(*number, about, heard);
+                let (mut requests, told) =
+                    self.review.hear(*number, about, heard);
                 if let Some(told) = told {
                     self.say(told.text, told.wrong);
+                }
+                // Somebody who has only those to look at sees them at once.
+                if self.review.has_nothing() && self.sources.unclear() > 0 {
+                    requests.extend(self.review.look_at(None, None));
                 }
                 return requests;
             }

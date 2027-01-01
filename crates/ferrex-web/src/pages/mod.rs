@@ -21,6 +21,7 @@ use crate::{
     bench::Bench,
     controls::{empty, loading},
     seam::{Line, Seam},
+    web,
 };
 use dioxus::prelude::*;
 use ferrex_console::{
@@ -36,6 +37,10 @@ pub struct Parts {
     list: Option<(Seam, Element)>,
     /// The details of what is chosen, on its right.
     details: Option<(Seam, Element)>,
+    /// What the details become without room beside the work.
+    look: &'static str,
+    /// Whether the list has the page to itself where only one of them fits.
+    is_at_list: bool,
 }
 
 impl Parts {
@@ -44,6 +49,8 @@ impl Parts {
             main,
             list: None,
             details: None,
+            look: "",
+            is_at_list: false,
         }
     }
 
@@ -59,6 +66,28 @@ impl Parts {
             details: details.map(|details| (seam, details)),
             ..self
         }
+    }
+
+    /// The same where nobody has asked for them. Without room beside the work
+    /// they stay away, instead of covering it.
+    fn unasked(self, is_unasked: bool) -> Self {
+        Self {
+            look: if is_unasked { "unasked" } else { "" },
+            ..self
+        }
+    }
+
+    /// Details that belong to the work and to nothing in it. Without room
+    /// beside it, they stand once more at its end, in what is `inline`.
+    fn along(self, seam: Seam, details: Element) -> Self {
+        Self {
+            look: "along",
+            ..self.details(seam, Some(details))
+        }
+    }
+
+    fn at_list(self, is_at_list: bool) -> Self {
+        Self { is_at_list, ..self }
     }
 
     /// Nothing is known yet.
@@ -95,6 +124,7 @@ pub fn view(bench: Bench) -> Element {
         }
     });
     let unasked = desk.explains_unasked();
+    let look = parts.look;
     let details = parts.details.map(|(seam, details)| {
         let width = panes.length(seam);
         let folded = panes.is_folded(seam);
@@ -104,6 +134,7 @@ pub fn view(bench: Bench) -> Element {
                 class: "pane details",
                 class: if folded { "folded" },
                 class: if unasked { "unasked" },
+                class: "{look}",
                 width: "{width}",
                 "aria-label": "Details",
                 button {
@@ -119,7 +150,10 @@ pub fn view(bench: Bench) -> Element {
     });
     rsx! {
         // Another page starts at its top.
-        div { key: "{name}", class: "work {name}",
+        div {
+            key: "{name}",
+            class: "work {name}",
+            class: if parts.is_at_list { "at-list" },
             {list}
             main { class: "pane", {parts.main} }
             {details}
@@ -130,12 +164,29 @@ pub fn view(bench: Bench) -> Element {
 /// Pages with several parts have them named along the top.
 fn with_tabs(page: Page, bench: Bench) -> Parts {
     let parts = of(page, bench);
-    let desk = bench.desk.read();
-    let tabs: Vec<_> = desk.console.access.tabs(page).collect();
-    if tabs.len() < 2 {
+    // There, they belong to what is open and stand below its name.
+    if page == Page::Sources {
         return parts;
     }
-    let tabs = tabs.into_iter().map(|tab| {
+    let desk = bench.desk.read();
+    let all = desk.console.access.tabs(page).map(|tab| (tab, None));
+    let Some(tabs) = tabs(bench, all.collect()) else {
+        return parts;
+    };
+    let main = rsx! {
+        {tabs}
+        {parts.main}
+    };
+    Parts { main, ..parts }
+}
+
+/// The parts of a page, with how much is in them. A single one needs no name.
+fn tabs(bench: Bench, all: Vec<(Tab, Option<u32>)>) -> Option<Element> {
+    if all.len() < 2 {
+        return None;
+    }
+    let desk = bench.desk.read();
+    let all = all.into_iter().map(|(tab, count)| {
         let (on, warns) = (tab == desk.tab, desk.warns(tab));
         rsx! {
             button {
@@ -145,17 +196,17 @@ fn with_tabs(page: Page, bench: Bench) -> Parts {
                 class: if on { "on" },
                 class: if warns { "warn" },
                 "aria-selected": "{on}",
-                onclick: move |_| bench.act(Message::Tab(tab)),
+                onclick: move |event| {
+                    web::show_pressed(&event);
+                    bench.act(Message::Tab(tab));
+                },
                 if warns { {crate::controls::sign("triangle-alert")} }
                 "{tab.title()}"
+                if let Some(count) = count { b { "{count}" } }
             }
         }
     });
-    let main = rsx! {
-        div { class: "tabs", role: "tablist", {tabs} }
-        {parts.main}
-    };
-    Parts { main, ..parts }
+    Some(rsx! { div { class: "tabs", role: "tablist", {all} } })
 }
 
 fn of(page: Page, bench: Bench) -> Parts {

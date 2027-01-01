@@ -5,6 +5,9 @@
 //! returns, and send [`Message::Tick`] about once a second while the console
 //! is open.
 
+mod stacks;
+mod with_others;
+
 use crate::{
     Mood,
     access::{self, Access},
@@ -23,12 +26,12 @@ use crate::{
     jobs::{self, Which},
     libraries::{self, Order, Place as Folder},
     log::Level,
-    origins::{self, Origin, Switch},
+    origins::{self, Switch},
     page::Page,
     people::{self, Draft},
     question::{Lost, Question},
     review::{Group, Verdict},
-    shares::{self, Asking, Invited, Pause, Share},
+    shares::{self, Pause},
     sharing::{self, draft::Draft as Sharing},
     sources::{self, About, draft::Draft as Source},
 };
@@ -40,6 +43,8 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 pub use crate::page::Tab;
+pub use stacks::Stack;
+pub use with_others::{FIRST, Middle, Start};
 
 /// What the app around the console knows about where it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -73,12 +78,8 @@ pub enum Subject {
     Change(Uuid),
     /// Something that is connected, by its kind and its id.
     Connection(Part, String),
-    /// A source, by its id.
-    Source(Uuid),
-    /// A title that a source offers, by its id.
+    /// A title that the open source offers, by its id.
     Offer(Uuid),
-    /// Something that is shared with a friend's server, by its id.
-    Share(Uuid),
 }
 
 /// What the menu says about a page.
@@ -116,10 +117,17 @@ pub struct Desk {
     pub library: Option<libraries::Draft>,
     /// The same for something that is connected.
     pub connection: Option<Link>,
-    /// The same for a source.
+    /// A source that somebody connects or changes, in the middle of its page.
     pub source: Option<Source>,
-    /// The same for a share, or the invitation that was just made for one.
+    /// Another login for the open source, which refuses the one it has.
+    pub login: Option<Source>,
+    /// A share that somebody makes or changes.
     pub share: Option<Sharing>,
+    /// One whose invitation was on its way when they left.
+    left: Option<Sharing>,
+    /// Whether somebody has gone back to the list of sources, where there is
+    /// no room for more beside it.
+    at_list: bool,
     /// Forms that have no answer yet, and how many were sent in all.
     sent: Vec<Sent>,
     forms: u64,
@@ -268,20 +276,39 @@ pub enum Message {
     LetWatch(Uuid, sources::viewers::Who),
     /// Looks through the catalogue of a source now, or stops that.
     LookThrough(Uuid, bool),
-    /// Shows what a source offers, or what is taken from it.
+    /// Shows a part of a source.
     OpenSource(Uuid, Tab),
+    /// Shows a part of a share.
+    OpenShare(Uuid, Tab),
+    /// Goes back to the list of both, where only one of them has room.
+    ToList,
+    /// Shows series instead of films, in what a source offers or in what a
+    /// friend sees.
+    ShowSeries(bool),
+    /// Shows these titles of the open source in its catalogue.
+    Offers(origins::Asked),
+    /// Shows titles that nobody can be sure about: those of one source, or
+    /// of all, and one of them.
+    Unclear(Option<Uuid>, Option<Uuid>),
+    /// Something was typed for a source that refuses its login.
+    EditLogin(sources::draft::Edit),
+    /// Tries that, and saves it if it works.
+    SaveLogin,
     /// Something in the catalogue of the open source.
     Catalogue(sources::catalogue::Action),
     /// Something about what is taken from it.
     Taking(sources::rules::Action),
     /// Begins a new share, or a change of the one with this id.
     WriteShare(Option<Uuid>),
-    /// Begins a new share that allows the same as this one.
+    /// Begins a new share that allows the same as this one, or makes another
+    /// invitation for one that nobody has used.
     InviteAgain(Uuid),
     /// Something about it was typed or chosen.
     EditShare(sharing::draft::Edit),
     /// Looks for a title to share.
     FindToShare,
+    /// Shows more of what the other side sees.
+    MoreToShare,
     /// Saves the share.
     SaveShare,
     /// Lets the server in that asks for it.
@@ -511,7 +538,7 @@ impl Desk {
             return form;
         }
         // Those wait on their page, as long as somebody can come back.
-        if self.has_new_key() || self.has_new_link() {
+        if self.has_new_key() || self.console.sharing.has_new_link() {
             return Some(Lost::New);
         }
         self.console.settings.bar().map(|_| Lost::Settings)
@@ -529,13 +556,15 @@ impl Desk {
         // A new key, or a new address, waits until somebody comes back.
         let link = self.connection.as_ref().filter(|_| !self.has_new_key());
         let source = self.source.as_ref();
-        let share = self.share.as_ref().filter(|_| !self.has_new_link());
+        let login = self.login.as_ref();
+        let share = self.share.as_ref();
         let sources = &self.console.sources;
         let forms = [
             account.map(|one| (one.unsaved(), one.sending)),
             library.map(|one| (one.unsaved(), one.sending)),
             link.map(|one| (one.unsaved(), one.sending)),
             source.map(|one| (one.unsaved(), one.sending)),
+            login.map(|one| (one.unsaved(), one.sending)),
             share.map(|one| (one.unsaved(), one.sending)),
             Some((sources.unsaved(), sources.rules.is_saving())),
         ];
@@ -553,14 +582,21 @@ impl Desk {
         match message {
             Message::SignOut
             | Message::Open(_)
-            | Message::Tab(_)
             | Message::FillLibrary(..)
             | Message::Reconnect(..)
             | Message::Renew(_)
-            | Message::OpenSource(..)
             | Message::InviteAgain(_)
+            | Message::Unclear(..)
             | Message::FindWatched(_)
             | Message::FindLines(_) => true,
+            // The parts of a source, and those of a share, are about the
+            // same thing, so what somebody has written waits there.
+            Message::Tab(_) => self.page() != Page::Sources,
+            Message::OpenSource(id, _) => !self.is_in_source(*id),
+            Message::OpenShare(id, _) => !self.is_in_share(*id),
+            // Nor does a title end what somebody writes about the rules that
+            // take it.
+            Message::Look(Subject::Offer(_)) => self.page() != Page::Sources,
             Message::Look(subject) => {
                 !matches!(subject, Subject::Setting(_))
                     && !self.is_subject(subject)
@@ -568,8 +604,13 @@ impl Desk {
             Message::WriteAccount(id) => !self.writes_account(*id),
             Message::WriteLibrary(id) => !self.writes_library(*id),
             Message::Connect(part) => !self.writes_new(*part),
-            Message::WriteSource(id) => !self.writes_source(*id, false),
-            Message::JoinServer => !self.writes_source(None, true),
+            // Somebody who changes their mind about its kind loses nothing.
+            Message::WriteSource(None) | Message::JoinServer => {
+                !self.writes_source(None)
+            }
+            Message::WriteSource(Some(id)) => {
+                !self.writes_source(Some(*id)) && !self.is_in_source(*id)
+            }
             Message::WriteShare(id) => !self.writes_share(*id),
             Message::ReviewLibrary(_) => self.page() != Page::Review,
             Message::Remedy(remedy) => !matches!(
@@ -597,19 +638,6 @@ impl Desk {
     fn writes_new(&self, part: Part) -> bool {
         let open = self.connection.as_ref().filter(|one| !one.sending);
         open.is_some_and(|one| one.part == part && one.id.is_none())
-    }
-
-    /// Whether it is about this source, or about a new one, which can come
-    /// with an invitation.
-    fn writes_source(&self, id: Option<Uuid>, joins: bool) -> bool {
-        let open = self.source.as_ref().filter(|one| !one.sending);
-        open.is_some_and(|one| one.id == id && one.joins() == joins)
-    }
-
-    /// The same for a share.
-    fn writes_share(&self, id: Option<Uuid>) -> bool {
-        let open = self.share.as_ref().filter(|one| !one.sending);
-        open.is_some_and(|one| one.id == id)
     }
 
     /// Something happened. Returns what to do about it.
@@ -710,6 +738,13 @@ impl Desk {
                 }
                 Vec::new()
             }
+            Message::Answered(
+                Ask::Share(number, sharing::About::Seen),
+                answer,
+            ) => {
+                self.console.sharing.hear_seen(number, read(answer));
+                Vec::new()
+            }
             Message::Answered(Ask::Source(number, About::Trial), answer) => {
                 let draft = self.source.as_mut();
                 if let Some(draft) = draft.filter(|one| one.expects(number)) {
@@ -761,7 +796,7 @@ impl Desk {
             Message::Shut => {
                 // What somebody is writing does not go away with a pane.
                 if !self.is_writing() {
-                    self.subject = None;
+                    self.look_away();
                 }
                 Vec::new()
             }
@@ -792,7 +827,10 @@ impl Desk {
             }
             Message::Apply => self.console.apply(),
             Message::Undo(id) => self.console.undo(id),
-            Message::Copy(text) => return vec![Effect::Copy(text)],
+            Message::Copy(text) => {
+                self.console.sharing.copied(&text);
+                return vec![Effect::Copy(text)];
+            }
             Message::Read(page) => return vec![Effect::Browse(page)],
             Message::NoBrowser(page) => {
                 let words = format!("Open {page} in a browser.");
@@ -888,11 +926,13 @@ impl Desk {
             Message::TryDraft => self.send_connection(Link::try_it),
             Message::SaveConnection => self.send_connection(Link::save),
             Message::Try(part, id) => self.try_connection(part, &id),
-            Message::WriteSource(id) if self.writes_source(id, false) => {
-                Vec::new()
+            Message::WriteSource(None) if self.writes_source(None) => {
+                self.turn_source(false)
+            }
+            Message::JoinServer if self.writes_source(None) => {
+                self.turn_source(true)
             }
             Message::WriteSource(id) => self.write_source(id),
-            Message::JoinServer if self.writes_source(None, true) => Vec::new(),
             Message::JoinServer => {
                 let requests = self.write_source(None);
                 self.source = Some(Source::friend(self.own_name()));
@@ -906,6 +946,19 @@ impl Desk {
             }
             Message::TrySource => self.send_source(Source::try_it),
             Message::SaveSource => self.send_source(Source::save),
+            Message::EditLogin(edit) => {
+                if let Some(draft) = &mut self.login {
+                    draft.edit(edit);
+                }
+                Vec::new()
+            }
+            Message::SaveLogin => {
+                self.forms += 1;
+                let number = self.forms;
+                let draft = self.login.as_mut();
+                let save = draft.and_then(|one| one.save(number));
+                save.into_iter().collect()
+            }
             Message::SwitchSource(id, enabled) => {
                 let path = origins::SWITCH.replace("{id}", &id.to_string());
                 let (about, now) = (format!("switch {id}"), Switch { enabled });
@@ -925,48 +978,61 @@ impl Desk {
                 let about = format!("look {id}");
                 self.console.act(about, method, path, nothing, None)
             }
-            Message::OpenSource(id, tab) => {
-                self.console.sources.choose(id);
-                self.turn_to(Page::Sources, tab)
+            Message::OpenSource(id, tab) => self.open_source(id, tab),
+            Message::OpenShare(id, tab) => self.open_share(id, tab),
+            Message::ToList => {
+                self.at_list = true;
+                self.subject = None;
+                Vec::new()
+            }
+            Message::ShowSeries(series) => {
+                if self.tab.is_of_a_share() || self.share.is_some() {
+                    self.console.sharing.series = series;
+                    Vec::new()
+                } else {
+                    self.console.sources.show_kind(series)
+                }
+            }
+            Message::Offers(asked) => {
+                self.subject = None;
+                self.tab = Tab::Catalogue;
+                self.console.sources.show_titles(asked)
+            }
+            Message::Unclear(source, offer) => {
+                // The page asks for everything else if it is not open yet.
+                let mut requests = match self.page() {
+                    Page::Review => Vec::new(),
+                    _ => self.open(Page::Review),
+                };
+                requests.extend(self.console.review.look_at(source, offer));
+                requests
             }
             Message::Catalogue(action) => self.console.sources.browse(action),
-            Message::Taking(action) => {
-                let libraries = self.console.libraries.as_ref();
-                self.console.sources.rule(action, libraries)
-            }
-            // It would take the place of what can be seen only once.
-            Message::WriteShare(_) | Message::InviteAgain(_)
-                if self.has_new_link() =>
-            {
-                let words = "Copy the invitation first, and then choose Done.";
-                self.console.tell(words.into(), true);
-                Vec::new()
-            }
+            Message::Taking(action) => self.console.sources.rule(action),
             Message::WriteShare(id) if self.writes_share(id) => Vec::new(),
-            Message::WriteShare(id) => {
-                let clock = *self.console.clock();
-                let sharing = &self.console.sharing;
-                let known = id.and_then(|id| sharing.both(id));
-                let draft = match id {
-                    None => Some(Sharing::new(self.own_name())),
-                    Some(_) => {
-                        known.map(|(one, used)| Sharing::of(one, used, &clock))
-                    }
-                };
-                self.write_share(draft, id)
+            Message::WriteShare(None) => {
+                let draft = Sharing::new(self.own_name());
+                self.write_share(draft)
             }
-            Message::InviteAgain(id) => {
-                let clock = *self.console.clock();
-                let known = self.console.sharing.both(id);
-                let draft =
-                    known.map(|(one, used)| Sharing::again(one, used, &clock));
-                self.write_share(draft, None)
-            }
+            Message::WriteShare(Some(id)) => self.change_share(id),
+            Message::InviteAgain(id) => self.invite_again(id),
             Message::EditShare(edit) => {
-                if let Some(draft) = &mut self.share {
-                    draft.edit(edit);
+                // Whoever changes something of an open share begins with it
+                // as it is.
+                let mut requests = Vec::new();
+                if self.share.is_none()
+                    && let Some(id) = self.console.sharing.open()
+                {
+                    requests = self.change_share(id.id);
                 }
-                Vec::new()
+                let clock = *self.console.clock();
+                if let Some(draft) = &mut self.share {
+                    draft.edit(edit, &clock);
+                }
+                requests
+            }
+            Message::MoreToShare => {
+                self.console.sharing.more().into_iter().collect()
             }
             Message::FindToShare => {
                 self.forms += 1;
@@ -985,7 +1051,7 @@ impl Desk {
             Message::Agree(id) => {
                 let path = shares::AGREE.replace("{id}", &id.to_string());
                 let nothing: Option<&()> = None;
-                let said = Some("It can play from here now");
+                let said = Some("They can play from here now");
                 let about = format!("agree {id}");
                 self.console.act(about, Method::Post, path, nothing, said)
             }
@@ -1180,6 +1246,8 @@ impl Desk {
                 Vec::new()
             }
         };
+        let mut requests = requests;
+        requests.extend(self.settle());
         let mut effects: Vec<_> =
             requests.into_iter().map(Effect::Ask).collect();
         effects.extend(self.new_pictures().into_iter().map(Effect::Picture));
@@ -1227,16 +1295,7 @@ impl Desk {
     /// Whether something in a part of the page does not work, which somebody
     /// in another part cannot see.
     pub fn warns(&self, tab: Tab) -> bool {
-        let console = &self.console;
-        if tab == Tab::Sources {
-            let mut all = console.sources.all.iter().flatten();
-            return all.any(|one| one.enabled && one.is_in_trouble());
-        }
-        if tab == Tab::Shared {
-            let mut all = console.sharing.all.iter().flatten();
-            return all.any(Share::is_asked);
-        }
-        let all = console.connections.as_ref();
+        let all = self.console.connections.as_ref();
         let rows = Part::on(tab)
             .zip(all)
             .map(|(part, all)| all.rows(part, self.console.clock()));
@@ -1301,6 +1360,7 @@ impl Desk {
                 let all = all.map(|one| one.problems + one.doubtful).sum();
                 let known = console.review.known();
                 known.map_or(all, |known| known.open())
+                    + console.sources.unclear()
             }
             _ => 0,
         };
@@ -1439,6 +1499,13 @@ impl Desk {
     }
 
     fn open(&mut self, page: Page) -> Vec<Request> {
+        let first = self.console.access.tabs(page).next();
+        let requests = self.open_at(page, first.unwrap_or_default());
+        self.at_list = true;
+        requests
+    }
+
+    fn open_at(&mut self, page: Page, tab: Tab) -> Vec<Request> {
         self.console.review.markers.close();
         self.console.review.albums.close();
         self.search.clear();
@@ -1448,9 +1515,9 @@ impl Desk {
         self.subject = None;
         self.drop_drafts();
         self.wanted = None;
-        let access = &self.console.access;
-        let opens = access.opens(page);
-        self.tab = access.tabs(page).next().unwrap_or_default();
+        self.at_list = false;
+        self.tab = tab;
+        let opens = self.console.access.opens(page);
         let mut requests = self.console.open(page);
         if page == Page::Review && opens {
             let library = self.console.review.library();
@@ -1462,19 +1529,20 @@ impl Desk {
 
     fn open_tab(&mut self, tab: Tab) -> Vec<Request> {
         self.subject = None;
-        self.drop_drafts();
+        if self.page() != Page::Sources {
+            self.drop_drafts();
+        }
+        self.at_list = false;
         self.tab = tab;
         self.look_back()
     }
 
     /// Opens a part of a page that may be another one.
     fn turn_to(&mut self, page: Page, tab: Tab) -> Vec<Request> {
-        let mut requests = match page == self.page() {
-            true => Vec::new(),
-            false => self.open(page),
-        };
-        requests.extend(self.open_tab(tab));
-        requests
+        match page == self.page() {
+            true => self.open_tab(tab),
+            false => self.open_at(page, tab),
+        }
     }
 
     fn review_library(&mut self, library: Option<Uuid>) -> Vec<Request> {
@@ -1503,6 +1571,10 @@ impl Desk {
 
     /// Prefer the selected library. The editor always identifies it explicitly.
     pub fn open_markers(&self) -> Option<Message> {
+        // What plays from elsewhere has none that somebody here could set.
+        if self.console.review.is_of_sources() {
+            return None;
+        }
         let selected = self.console.review.library();
         let library = self
             .marker_libraries()
@@ -1730,21 +1802,28 @@ impl Desk {
         }
         match self.page() {
             Page::Connections => self.connection.is_some(),
-            Page::Sources if self.tab == Tab::Shared => self.share.is_some(),
-            Page::Sources => self.source.is_some(),
+            Page::Sources => self.source.is_some() || self.share.is_some(),
             _ => self.account.is_some() || self.library.is_some(),
+        }
+    }
+
+    /// Nobody looks at one thing alone any more.
+    fn look_away(&mut self) {
+        self.subject = None;
+        if self.page() == Page::Sources && self.tab == Tab::Taking {
+            self.console.sources.rules.shut();
         }
     }
 
     /// Closes the form beside the page, or else what is explained there.
     fn close(&mut self) {
-        let share = self.share.as_ref();
-        let has_link = share.is_some_and(|one| one.link.is_some());
         if !self.is_writing() {
-            self.subject = None;
-        } else if self.tab == Tab::Shared && has_link {
-            // Whoever closes a new invitation has it.
-            self.share = None;
+            self.look_away();
+        } else if self.page() == Page::Sources {
+            // What somebody writes about the rules of a source waits there.
+            self.source = None;
+            self.revealed = None;
+            self.leave_share();
         } else if self.page() != Page::Connections {
             // Whoever changed something still wants to look at it.
             self.drop_drafts();
@@ -1762,13 +1841,20 @@ impl Desk {
         self.account = None;
         self.library = None;
         self.source = None;
+        self.login = None;
+        self.leave_share();
         self.console.sources.rules.discard();
-        if !self.has_new_link() {
-            self.share = None;
-        }
         if !self.has_new_key() {
             self.connection = None;
         }
+    }
+
+    /// Nobody writes about a share any more. An invitation that is being made
+    /// can be seen only once, so its answer still counts.
+    fn leave_share(&mut self) {
+        let draft = self.share.take();
+        let draft = draft.filter(|one| one.sending && one.is_new());
+        self.left = draft.or(self.left.take());
     }
 
     /// Whether a key is on its way, by itself or as a part of an address.
@@ -1781,12 +1867,6 @@ impl Desk {
     fn has_new_key(&self) -> bool {
         let draft = self.connection.as_ref();
         self.is_making_a_key() || draft.is_some_and(|one| !one.made.is_empty())
-    }
-
-    /// Whether there is an invitation that nobody may have yet, or one is on
-    /// its way.
-    fn has_new_link(&self) -> bool {
-        self.share.as_ref().is_some_and(Sharing::has_link)
     }
 
     fn edit_connection(&mut self, edit: How) -> Vec<Request> {
@@ -1939,157 +2019,6 @@ impl Desk {
         }
     }
 
-    /// The form lies beside the list of all sources.
-    fn write_source(&mut self, id: Option<Uuid>) -> Vec<Request> {
-        let requests = self.turn_to(Page::Sources, Tab::Sources);
-        self.revealed = None;
-        let known = |id| self.console.sources.source(id);
-        self.source = match id {
-            None => Some(Source::default()),
-            Some(id) => known(id).and_then(Source::of),
-        };
-        self.subject = id.map(Subject::Source);
-        requests
-    }
-
-    /// What this server is called, for whoever has no name for it yet. An
-    /// address of digits is none.
-    fn own_name(&self) -> &str {
-        let name = self.place.server.as_str();
-        let is_name = name.chars().any(char::is_alphabetic);
-        if is_name && !name.starts_with('[') {
-            name
-        } else {
-            ""
-        }
-    }
-
-    /// What came of an invitation that was used. The source is there, and
-    /// says which digits to compare.
-    fn joined(&mut self, number: u64, answer: Answer) -> Vec<Request> {
-        let draft = self.source.as_mut();
-        let draft = draft.filter(|one| one.expects(number));
-        match (read::<Asking>(answer), draft) {
-            (Ok(Asking { origin, code }), draft) => {
-                if draft.is_some() {
-                    self.source = None;
-                    self.subject = Some(Subject::Source(origin));
-                }
-                // Whoever has agreed before does not have to do it again.
-                let said = match code.is_empty() {
-                    true => "The connection is renewed",
-                    false => "The other owner has to agree now",
-                };
-                self.console.tell(said.into(), false);
-                self.console.open(self.console.page())
-            }
-            (Err(trouble), Some(draft)) => {
-                draft.refused(trouble);
-                Vec::new()
-            }
-            (Err(trouble), None) => {
-                self.console.tell(format!("{}.", trouble.message), true);
-                Vec::new()
-            }
-        }
-    }
-
-    /// The form lies beside the list of all shares.
-    fn write_share(
-        &mut self,
-        draft: Option<Sharing>,
-        id: Option<Uuid>,
-    ) -> Vec<Request> {
-        let mut requests = self.turn_to(Page::Sources, Tab::Shared);
-        requests.push(self.console.sharing.ask_collections());
-        self.share = draft;
-        self.subject = id.map(Subject::Share);
-        requests
-    }
-
-    /// What came of a share that was sent to the server.
-    fn share_saved(&mut self, number: u64, answer: Answer) -> Vec<Request> {
-        let draft = self.share.as_mut();
-        let Some(draft) = draft.filter(|one| one.expects(number)) else {
-            // Whoever left meanwhile still hears that it did not work.
-            if let Err(trouble) = done(answer) {
-                self.console.tell(format!("{}.", trouble.message), true);
-            }
-            return Vec::new();
-        };
-        let id = match draft.id {
-            Some(id) => done(answer).map(|()| (id, None)),
-            None => read::<Invited>(answer)
-                .map(|new| (new.share.id, Some(new.link))),
-        };
-        match id {
-            Ok((id, link)) => {
-                match link {
-                    Some(link) => draft.invited(link),
-                    None => {
-                        self.share = None;
-                        self.console.tell("Saved".into(), false);
-                    }
-                }
-                self.subject = Some(Subject::Share(id));
-                // The list should have it at once.
-                let mut requests = self.console.open(self.console.page());
-                requests.extend(self.console.sharing.look_at(id));
-                requests
-            }
-            Err(trouble) => {
-                draft.refused(trouble);
-                Vec::new()
-            }
-        }
-    }
-
-    /// Sends the form about a source, to save it or only to try it.
-    fn send_source(
-        &mut self,
-        how: fn(&mut Source, u64) -> Option<Request>,
-    ) -> Vec<Request> {
-        let Some(draft) = &mut self.source else {
-            return Vec::new();
-        };
-        self.forms += 1;
-        how(draft, self.forms).into_iter().collect()
-    }
-
-    /// What came of a source that was sent to the server.
-    fn source_saved(&mut self, number: u64, answer: Answer) -> Vec<Request> {
-        let draft = self.source.as_mut();
-        let draft = draft.filter(|one| one.expects(number));
-        let all = match (read::<Vec<Origin>>(answer), draft) {
-            (Ok(all), None) => all,
-            (Ok(all), Some(draft)) => {
-                let new = self.console.sources.newest(&all);
-                let id = draft.id.or(new);
-                let one = all.iter().find(|one| Some(one.id) == id);
-                let name = one.map_or("It", |one| one.name.as_str());
-                let said = match draft.id {
-                    None => format!("{name} is connected"),
-                    Some(_) => format!("{name} is saved"),
-                };
-                self.console.tell(said, false);
-                self.source = None;
-                // It says what happens there now.
-                self.subject = id.map(Subject::Source);
-                all
-            }
-            (Err(trouble), Some(draft)) => {
-                draft.refused(trouble);
-                return Vec::new();
-            }
-            // Whoever left meanwhile still hears that it did not work.
-            (Err(trouble), None) => {
-                self.console.tell(format!("{}.", trouble.message), true);
-                return Vec::new();
-            }
-        };
-        self.console.sources.hear_all(all)
-    }
-
     fn scan(&mut self, id: Uuid, order: Order) -> Vec<Request> {
         let path = libraries::SCAN.replace("{id}", &id.to_string());
         let about = format!("scan {id}");
@@ -2190,9 +2119,7 @@ impl Desk {
             Subject::Connection(part, _) => {
                 Some((Page::Connections, part.tab()))
             }
-            Subject::Source(_) => Some((Page::Sources, Tab::Sources)),
             Subject::Offer(_) => Some((Page::Sources, Tab::Catalogue)),
-            Subject::Share(_) => Some((Page::Sources, Tab::Shared)),
             _ => None,
         };
         let mut requests = Vec::new();
@@ -2210,11 +2137,11 @@ impl Desk {
             Subject::Setting(key) => self.console.look_at_setting(key),
             Subject::Device(id) => self.console.look_at_device(id),
             Subject::Offer(id) => self.console.sources.look_at(*id),
-            Subject::Share(id) => self.console.sharing.look_at(*id),
             _ => Vec::new(),
         });
-        // A setting that somebody found has nothing to do with the page.
-        if !matches!(subject, Subject::Setting(_)) {
+        // A setting that somebody found has nothing to do with the page, and
+        // a title of a source does not end what they write about its rules.
+        if !matches!(subject, Subject::Setting(_) | Subject::Offer(_)) {
             self.drop_drafts();
         }
         self.subject = Some(subject);
@@ -2241,8 +2168,9 @@ impl Desk {
     /// Asks for what was watched, or what a source has, if that is open.
     fn look_back(&mut self) -> Vec<Request> {
         let of_a_source = self.console.sources.show(self.tab);
-        if !of_a_source.is_empty() {
-            return of_a_source;
+        let of_a_share = self.console.sharing.show(self.tab);
+        if self.page() == Page::Sources {
+            return of_a_source.into_iter().chain(of_a_share).collect();
         }
         let viewing = &mut self.console.viewing;
         let days = viewing.days();
@@ -2295,18 +2223,12 @@ impl Desk {
             health::Remedy::OpenJobs => self.open(Page::Jobs),
             health::Remedy::OpenBackups => self.open(Page::Backups),
             health::Remedy::OpenReview => self.open(Page::Review),
-            health::Remedy::OpenSources { one, share } => {
-                let subject = match share {
-                    true => one.map(Subject::Share),
-                    false => one.map(Subject::Source),
-                };
-                // If it is gone by now, the page says nothing about it.
-                match (subject, share) {
-                    (Some(subject), _) => self.look(subject),
-                    (None, true) => self.turn_to(Page::Sources, Tab::Shared),
-                    (None, false) => self.open(Page::Sources),
-                }
-            }
+            health::Remedy::OpenSources { one, share } => match (one, share) {
+                (Some(one), true) => self.open_share(one, Tab::Shared),
+                (Some(one), false) => self.open_source(one, Tab::Sources),
+                (None, true) => self.turn_to(Page::Sources, Tab::Shared),
+                (None, false) => self.open(Page::Sources),
+            },
             health::Remedy::OpenConnections { one } => match one {
                 Some((part, id)) => self.look(Subject::Connection(part, id)),
                 None => self.open(Page::Connections),
@@ -2421,6 +2343,8 @@ impl Desk {
         let behind = watching.filter_map(|one| one.backdrop);
         let titles = self.console.review.pictures();
         let titles = titles.chain(self.console.sources.pictures()).cloned();
+        let shared = self.console.sharing.pictures(self.share.as_ref());
+        let titles = titles.chain(shared);
         let shown = behind.map(activity::picture).chain(titles);
         shown
             .filter(|path| self.pictures.insert(path.clone()))
@@ -2454,7 +2378,7 @@ fn look_into(path: Option<String>, music: bool) -> Vec<Request> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         connections::draft::{Blank, Edit as Fill, Way},
@@ -2462,7 +2386,7 @@ mod tests {
         sample,
     };
 
-    fn asked(effects: &[Effect]) -> Vec<String> {
+    pub(super) fn asked(effects: &[Effect]) -> Vec<String> {
         let asked = effects.iter().filter_map(|effect| match effect {
             Effect::Ask(request) => Some(request.path.clone()),
             _ => None,
@@ -2470,7 +2394,7 @@ mod tests {
         asked.collect()
     }
 
-    fn desk() -> Desk {
+    pub(crate) fn desk() -> Desk {
         let mut desk = Desk::new(Place::default(), Access::all());
         desk.update(Message::Tick(Clock::new(1_000_000, 0)));
         desk
@@ -3068,7 +2992,7 @@ mod tests {
         }
     }
 
-    fn ok(data: &impl serde::Serialize) -> Answer {
+    pub(crate) fn ok(data: &impl serde::Serialize) -> Answer {
         Ok((200, sample::answer(data)))
     }
 
@@ -3076,7 +3000,7 @@ mod tests {
         Message::EditConnection(Fill::Text(blank, text.into()))
     }
 
-    fn only(effects: Vec<Effect>) -> Request {
+    pub(super) fn only(effects: Vec<Effect>) -> Request {
         let [Effect::Ask(request)] = effects.as_slice() else {
             panic!("{effects:?}")
         };
@@ -3404,130 +3328,6 @@ mod tests {
         desk.update(Message::Answered(request.ask, ok(&parted)));
         let notice = desk.console.notices().last().unwrap();
         assert_eq!((&*notice.text, notice.wrong), (&*format!("{left}."), true));
-    }
-
-    #[test]
-    fn a_source_is_explained_once_it_is_connected() {
-        use sources::draft::{Blank, Edit};
-
-        let mut desk = desk();
-        let mut all = sample::origins();
-        let north = all.remove(0);
-        let id = north.id;
-        let effects = desk.update(Message::Open(Page::Sources));
-        assert!(asked(&effects).contains(&origins::ORIGINS.into()));
-        desk.update(Message::Answered(Ask::Sources, ok(&all)));
-        desk.update(Message::WriteSource(None));
-        for (blank, text) in [
-            (Blank::Address, "tv.example.org:8080"),
-            (Blank::User, "anna"),
-            (Blank::Password, "open sesame"),
-        ] {
-            desk.update(Message::EditSource(Edit(blank, text.into())));
-        }
-        let trial = only(desk.update(Message::TrySource));
-        assert_eq!(trial.path, origins::TRY);
-        let why = r#"{"error":{"message":"It does not answer."}}"#;
-        let refused = Ok((422, why.to_owned()));
-        desk.update(Message::Answered(trial.ask, refused));
-        let wrong = desk.source.as_ref().unwrap().wrong.clone();
-        assert_eq!(wrong.unwrap().1, "It does not answer");
-
-        let save = only(desk.update(Message::SaveSource));
-        all.insert(0, north);
-        desk.update(Message::Answered(save.ask, ok(&all)));
-        assert_eq!(desk.source, None);
-        assert!(desk.is_subject(&Subject::Source(id)));
-        let notice = &desk.console.notices().last().unwrap().text;
-        assert_eq!(notice, "North TV is connected");
-        assert!(!format!("{desk:?}").contains("open sesame"));
-
-        // Whoever goes on to its catalogue sees what is there.
-        let effects = desk.update(Message::OpenSource(id, Tab::Catalogue));
-        assert_eq!(effects.len(), 3, "its sections, its rules and titles");
-        let name = "North TV".to_owned();
-        let end = Question::LeaveSource {
-            id,
-            name,
-            friend: false,
-        };
-        desk.update(Message::Ask(end));
-        let end = only(desk.update(Message::Yes));
-        assert_eq!(end.method, Method::Delete);
-        assert_eq!(end.path, origins::ORIGIN.replace("{id}", &id.to_string()));
-    }
-
-    #[test]
-    fn an_invitation_connects_a_server_or_renews_its_connection() {
-        use sources::draft::{Blank, Edit};
-
-        let mut desk = desk();
-        desk.update(Message::Open(Page::Sources));
-        desk.update(Message::Answered(Ask::Sources, ok(&sample::origins())));
-        let new = sample::asking();
-        let known = Asking {
-            code: String::new(),
-            ..new.clone()
-        };
-        for (asking, said) in [
-            (new, "The other owner has to agree now"),
-            (known, "The connection is renewed"),
-        ] {
-            desk.update(Message::JoinServer);
-            for (blank, text) in [
-                (Blank::Invitation, "ferrex://share/v1/c2VjcmV0"),
-                (Blank::OwnName, "Attic"),
-            ] {
-                desk.update(Message::EditSource(Edit(blank, text.into())));
-            }
-            let join = only(desk.update(Message::SaveSource));
-            assert_eq!(join.path, shares::ACCEPT);
-            desk.update(Message::Answered(join.ask, ok(&asking)));
-            assert!(desk.is_subject(&Subject::Source(asking.origin)));
-            assert_eq!(desk.console.notices().last().unwrap().text, said);
-        }
-    }
-
-    #[test]
-    fn an_older_server_says_that_it_knows_no_sources() {
-        let mut desk = desk();
-        desk.update(Message::Open(Page::Sources));
-        let lost = Err(crate::ask::Trouble::unreachable());
-        desk.update(Message::Answered(Ask::Sources, lost));
-        assert_eq!(desk.console.sources.trouble(), None, "it may only start");
-        let unknown = Ok((404, String::new()));
-        desk.update(Message::Answered(Ask::Sources, unknown));
-        let why = desk.console.sources.trouble();
-        assert_eq!(why, Some("This server cannot do that yet"));
-        let all = Ok((200, sample::answer(&sample::origins())));
-        desk.update(Message::Answered(Ask::Sources, all));
-        assert_eq!(desk.console.sources.trouble(), None);
-    }
-
-    #[test]
-    fn the_overview_leads_to_a_source_or_to_a_share() {
-        let mut desk = desk();
-        let source = sample::origins()[2].id;
-        let share = sample::shares()[1].id;
-        let lead = |one, share| {
-            Message::Remedy(health::Remedy::OpenSources { one, share })
-        };
-        desk.update(lead(Some(source), false));
-        assert_eq!((desk.page(), desk.tab), (Page::Sources, Tab::Sources));
-        assert!(desk.is_subject(&Subject::Source(source)));
-        let effects = desk.update(lead(Some(share), true));
-        assert_eq!((desk.page(), desk.tab), (Page::Sources, Tab::Shared));
-        assert!(desk.is_subject(&Subject::Share(share)));
-        let used = shares::USE.replace("{id}", &share.to_string());
-        assert!(asked(&effects).contains(&used), "what is in it");
-        desk.update(lead(None, true));
-        assert_eq!((desk.tab, &desk.subject), (Tab::Shared, &None));
-
-        // Each part of the page says whether something waits in it.
-        desk.update(Message::Answered(Ask::Sources, ok(&sample::origins())));
-        desk.update(Message::Answered(Ask::Shares, ok(&sample::shares())));
-        assert!(desk.warns(Tab::Sources) && desk.warns(Tab::Shared));
-        assert!(!desk.warns(Tab::Catalogue));
     }
 
     #[test]

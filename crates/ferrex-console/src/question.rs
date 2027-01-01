@@ -280,7 +280,7 @@ impl Question {
                 "{what} is still being saved, and would be lost if that fails."
             ),
             Self::Leave(Lost::New) => "What was just made can be seen only \
-                 once. Copy it first, and then choose Done."
+                 once. Copy it first."
                 .into(),
             Self::Leave(Lost::Settings) => "What you changed in the settings \
                  is not applied yet, and would be lost."

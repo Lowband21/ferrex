@@ -270,7 +270,8 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
         }
         let strong = matches!(self.kind, Kind::Number(_));
         let hidden = matches!(self.kind, Kind::Secret { shown: false, .. });
-        let weight = if strong {
+        // What only helps is no number yet.
+        let weight = if strong && !self.value.is_empty() {
             Weight::Semibold
         } else {
             Weight::Normal

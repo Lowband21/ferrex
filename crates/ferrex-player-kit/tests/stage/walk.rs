@@ -392,13 +392,40 @@ impl Keyboard {
                     continue;
                 };
                 pressed += 1;
-                let mut all = keyboard.0.iter();
-                if !all.any(|one| one.expand(around).contains(place)) {
+                if !keyboard.reaches(place, around) {
                     missed.push(place);
                 }
             }
         }
+        if !missed.is_empty() {
+            keyboard.follow(&mut Walk::new(page, renderer, size));
+            missed.retain(|place| !keyboard.reaches(*place, around));
+        }
         (missed, pressed)
+    }
+
+    fn reaches(&self, place: Point, around: f32) -> bool {
+        self.0.iter().any(|one| one.expand(around).contains(place))
+    }
+
+    /// Takes in what is one stop of Tab together with others, and what the
+    /// arrow keys lead to from there.
+    fn follow<Message>(&mut self, walk: &mut Walk<'_, '_, Message>) {
+        for at in 0..walk.stops().len() {
+            for way in [Named::ArrowRight, Named::ArrowDown] {
+                walk.give(at);
+                loop {
+                    walk.press(Key::Named(way), Modifiers::empty());
+                    let held = walk.stops().into_iter().find(|one| one.held);
+                    match held {
+                        Some(one) if !self.0.contains(&one.bounds) => {
+                            self.0.push(one.bounds);
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
     }
 }
 

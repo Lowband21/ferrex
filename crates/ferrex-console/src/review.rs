@@ -6,12 +6,16 @@ pub mod markers;
 pub mod music;
 /// Preview, confirm and undo shared watch status.
 pub mod progress;
+pub(crate) mod unclear;
 
 use crate::{
     ask::{Ask, Method, Request, Trouble},
     clock::{count, many},
+    origins::{Comparison, Offer},
+    sources::offered::length,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// What there is to look at. The answer is a [`Review`]. `?group=` names the
@@ -499,11 +503,15 @@ impl Candidate {
 
     /// `2006 · 1:57 · TMDB 14784`.
     pub fn about(&self) -> String {
+        self.line(Some(format!("TMDB {}", self.tmdb)))
+    }
+
+    /// `2006 · 1:57`, as far as anybody knows, and something more.
+    fn line(&self, last: Option<String>) -> String {
         let year = self.year.map(|year| year.to_string());
-        let parts = [year, self.minutes.map(length)];
-        let number = format!("TMDB {}", self.tmdb);
-        let parts = parts.into_iter().flatten().chain([number]);
-        parts.collect::<Vec<_>>().join(" \u{b7} ")
+        let parts = [year, self.minutes.map(length), last];
+        let parts: Vec<_> = parts.into_iter().flatten().collect();
+        parts.join(" \u{b7} ")
     }
 
     /// `Tarsem Singh · 1:57`, as far as anybody knows.
@@ -532,20 +540,28 @@ impl Candidate {
     }
 }
 
-/// `1:57`, for hours and minutes.
-fn length(minutes: u32) -> String {
-    format!("{}:{:02}", minutes / 60, minutes % 60)
-}
-
 /// A line in which the file and the titles are compared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     /// What is compared.
-    pub name: &'static str,
+    pub name: String,
     /// What the file says, and whether it says anything.
     pub file: (String, bool),
-    /// What each title says, and how well that fits.
-    pub titles: Vec<(String, Fits)>,
+    /// What each title says, and how well that fits, if it is about that.
+    pub titles: Vec<(String, Option<Fits>)>,
+    /// Whether these are texts to read, and not words.
+    pub is_long: bool,
+}
+
+/// Something to say about the one that somebody looks at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    /// The heading above it.
+    pub name: &'static str,
+    /// What there is to say.
+    pub words: String,
+    /// A name to take over as it is.
+    pub code: Option<String>,
 }
 
 impl Case {
@@ -554,7 +570,7 @@ impl Case {
         &self,
         titles: impl Iterator<Item = &'a Candidate> + Clone,
     ) -> Vec<Line> {
-        let line = |name,
+        let line = |name: &str,
                     evidence,
                     said: Option<String>,
                     none: &str,
@@ -562,12 +578,13 @@ impl Case {
             let known = said.is_some();
             let titles = titles.clone().map(|one| {
                 let fits = one.fits(evidence);
-                (says(one, fits), fits)
+                (says(one, fits), Some(fits))
             });
             Line {
-                name,
+                name: String::from(name),
                 file: (said.unwrap_or_else(|| none.to_owned()), known),
                 titles: titles.collect(),
+                is_long: false,
             }
         };
         let list = |all: &[String]| (!all.is_empty()).then(|| all.join(", "));
@@ -712,13 +729,9 @@ impl Verdict {
         })
     }
 
-    /// What to say once it is done, for one or several.
-    fn said(&self, name: &str, more: usize) -> String {
-        let all = match more {
-            0 => name.to_owned(),
-            1 => format!("{name} and one more"),
-            more => format!("{name} and {more} more"),
-        };
+    /// What to say once it is done, for all of them, which are one and so
+    /// many more.
+    fn said(&self, all: &str, more: usize) -> String {
         match self {
             Self::Choose { .. } | Self::ChooseBest => {
                 format!("{all}: corrected")
@@ -768,6 +781,10 @@ pub struct ReviewDesk {
     found: Option<Vec<Candidate>>,
     waits: Waits,
     trouble: Option<String>,
+    /// Titles of sources in place of files, while somebody looks at those.
+    unclear: Option<unclear::Shelf>,
+    /// What the libraries are called.
+    homes: Vec<(Uuid, String)>,
     /// Tell late answers from those that still matter: about the list, and
     /// about the one that is picked.
     lists: u64,
@@ -781,7 +798,20 @@ struct Waits {
     case: bool,
     /// The words that titles are searched for with.
     search: Option<String>,
-    decision: Option<Decision>,
+    decision: Option<Sent>,
+}
+
+/// A decision that is being carried out.
+#[derive(Debug)]
+struct Sent {
+    decision: Decision,
+    /// What those are called that it is about.
+    names: BTreeMap<String, String>,
+    /// Whether titles of sources come in with it, or stay out.
+    is_of_sources: bool,
+    /// How many answers are still to come, and how the others ended.
+    open: usize,
+    ended: Decided,
 }
 
 /// What a question of this page is about.
@@ -808,6 +838,17 @@ pub enum About {
     },
     /// Everything about one of them.
     Case,
+    /// How many there are in each group, while titles of sources are listed.
+    Counts,
+    /// The titles of sources that nobody can be sure about, or more of them.
+    Unclear {
+        /// Whether they go on where the known part ends.
+        more: bool,
+    },
+    /// Everything about one of those.
+    Compare,
+    /// What somebody has decided about these.
+    Chosen(Vec<String>),
     /// Titles that fit these words.
     Search(String),
     /// What choosing a title would change.
@@ -824,7 +865,9 @@ impl ReviewDesk {
 
     /// Distinguish an empty match queue from outstanding local work.
     pub fn empty_message(&self) -> (&'static str, &'static str) {
-        if self.known.as_ref().is_some_and(|r| !r.releases.is_empty()) {
+        if self.is_of_sources() {
+            unclear::NOTHING
+        } else if self.known.as_ref().is_some_and(|r| !r.releases.is_empty()) {
             (
                 "Files to review",
                 "Choose a library to inspect the recordings or video releases waiting for review.",
@@ -871,6 +914,9 @@ impl ReviewDesk {
         }
         if self.picked.len() < 2 {
             return Vec::new();
+        }
+        if self.is_of_sources() {
+            return self.can_offers();
         }
         match self.group {
             Group::Unmatched | Group::Doubtful => {
@@ -921,7 +967,7 @@ impl ReviewDesk {
                     )
             };
             let most = can.pop().filter(leads)?;
-            return Some((most.word()?.to_owned(), most));
+            return Some((self.word(&most)?.to_owned(), most));
         };
         if let Some(title) = self.chosen()
             && case.now != Some(title.tmdb)
@@ -972,7 +1018,86 @@ impl ReviewDesk {
             Verdict::Confirm => is_right,
             can => !(one && can.is_aside()),
         });
-        can.filter_map(|can| Some((can.word()?, can))).collect()
+        can.filter_map(|can| Some((self.word(&can)?, can)))
+            .collect()
+    }
+
+    /// The word on the button for a decision.
+    fn word(&self, verdict: &Verdict) -> Option<&'static str> {
+        match self.is_of_sources() {
+            true => unclear::word(verdict, self.picked.len() > 1),
+            false => verdict.word(),
+        }
+    }
+
+    /// What to know before deciding.
+    pub fn note(&self) -> &'static str {
+        match (self.is_of_sources(), self.group) {
+            (true, _) if self.picked.len() > 1 || self.corrects() => {
+                "In the catalogue you can change that again."
+            }
+            (true, _) => "The rules take it as soon as you choose.",
+            (_, Group::Decided) => "What you take back comes up again.",
+            _ => "Scans keep your choice.",
+        }
+    }
+
+    /// Everything that can be compared, line by line, with some titles.
+    pub fn lines<'a>(
+        &self,
+        titles: impl Iterator<Item = &'a Candidate> + Clone,
+    ) -> Vec<Line> {
+        self.offered_lines(titles.clone())
+            .or_else(|| Some(self.case()?.lines(titles)))
+            .unwrap_or_default()
+    }
+
+    /// Whose side of the comparison the first column is: `Your file`, or `At
+    /// North TV`.
+    pub fn side(&self) -> String {
+        let holds = self.case().and_then(|case| case.file.holds.as_ref());
+        match (self.offered(), holds) {
+            (Some(found), _) => format!("At {}", found.from),
+            (None, Some(_)) => "Your folder".into(),
+            (None, None) => "Your file".into(),
+        }
+    }
+
+    /// The chosen title in a line: `2006 · 1:57 · TMDB 14784`. Beside a title
+    /// of a source, the table has its number, and this says who made it.
+    pub fn about(&self, title: &Candidate) -> String {
+        match self.is_of_sources() {
+            true => title.line(title.by.clone()),
+            false => title.about(),
+        }
+    }
+
+    /// What there is to say about the one that somebody looks at, and about
+    /// the title that they have chosen for it.
+    pub fn says(&self) -> Vec<Part> {
+        let Some(case) = self.case() else {
+            return Vec::new();
+        };
+        let part = |name, words: String| Part {
+            name,
+            words,
+            code: None,
+        };
+        let trailer = case.as_trailer();
+        let effect = self.effect();
+        let changes = effect.map(Effect::say);
+        let changes = changes.or_else(|| self.offered_changes());
+        let advice = effect.and_then(Effect::advice);
+        let all = [
+            Some(part("Why it is here", case.story.clone())),
+            trailer.map(|(name, words)| part(name, words.into())),
+            changes.map(|words| part("What this choice changes", words)),
+            advice.map(|(words, folder)| Part {
+                code: Some(folder.to_owned()),
+                ..part("So it matches by itself next time", words)
+            }),
+        ];
+        all.into_iter().flatten().collect()
     }
 
     /// As many titles as there is room for side by side, with the chosen one
@@ -1036,6 +1161,36 @@ impl ReviewDesk {
         self.waits.list
     }
 
+    /// Whether the list or the one that is picked is on its way.
+    pub fn is_asking(&self) -> bool {
+        self.waits.list || self.waits.case
+    }
+
+    /// Libraries with releases that wait, listed above the files.
+    pub fn releases(&self) -> &[ReleaseCount] {
+        let known = self.known.as_ref().filter(|_| !self.is_of_sources());
+        known.map_or(&[], |known| &known.releases)
+    }
+
+    /// Whether the list of files is open and none of them waits, although
+    /// nobody has chosen to see that.
+    pub(crate) fn has_nothing(&self) -> bool {
+        let known = self.known.as_ref();
+        let has_nothing = known.is_some_and(|known| known.open() == 0);
+        let is_elsewhere = self.is_of_sources() || self.has_editor();
+        has_nothing
+            && !is_elsewhere
+            && !self.is_chosen
+            && self.library.is_none()
+    }
+
+    /// Whether something else lies in place of the list.
+    fn has_editor(&self) -> bool {
+        self.local.visible()
+            || self.albums.library().is_some()
+            || self.markers.library().is_some()
+    }
+
     /// Whether titles are being searched for.
     pub fn is_searching(&self) -> bool {
         self.waits.search.is_some()
@@ -1057,10 +1212,7 @@ impl ReviewDesk {
         library: Option<Uuid>,
         kind: Option<crate::libraries::Kind>,
     ) -> Vec<Request> {
-        self.progress.close();
-        self.local.close();
-        self.albums.close();
-        self.markers.close();
+        self.close_editors();
         let releases = library.and_then(|id| {
             self.known
                 .as_ref()?
@@ -1105,6 +1257,15 @@ impl ReviewDesk {
         self.open_library(library)
     }
 
+    /// Closes whatever lies in place of the list of files.
+    fn close_editors(&mut self) {
+        self.progress.close();
+        self.local.close();
+        self.albums.close();
+        self.markers.close();
+        self.unclear = None;
+    }
+
     pub(crate) fn open_albums(
         &mut self,
         id: Uuid,
@@ -1113,6 +1274,7 @@ impl ReviewDesk {
         self.progress.close();
         self.local.close();
         self.markers.close();
+        self.unclear = None;
         self.library = Some(id);
         self.pick_nothing();
         self.lists += 1;
@@ -1150,6 +1312,7 @@ impl ReviewDesk {
     ) -> Vec<Request> {
         self.local.close();
         self.albums.close();
+        self.unclear = None;
         self.library = Some(id);
         self.pick_nothing();
         self.lists += 1;
@@ -1176,13 +1339,20 @@ impl ReviewDesk {
         library: Option<Uuid>,
     ) -> Vec<Request> {
         (self.group, self.library) = (group, library);
+        self.unclear = None;
         self.pick_nothing();
+        self.empty_list();
         if let Some(known) = &mut self.known {
-            known.items.clear();
             known.releases.clear();
-            known.next = None;
         }
         vec![self.list(None)]
+    }
+
+    fn empty_list(&mut self) {
+        if let Some(known) = &mut self.known {
+            known.items.clear();
+            known.next = None;
+        }
     }
 
     /// Goes further back in the list.
@@ -1281,6 +1451,10 @@ impl ReviewDesk {
         let [only] = self.picked.as_slice() else {
             return Vec::new();
         };
+        if self.is_of_sources() {
+            let only = only.clone();
+            return self.compare(&only, false);
+        }
         let path = CASE.replace("{id}", &crate::escape(only));
         self.waits.case = true;
         vec![self.get(About::Case, path)]
@@ -1322,8 +1496,10 @@ impl ReviewDesk {
     }
 
     fn ask_effect(&mut self) -> Vec<Request> {
-        // The ordinary retitle preview describes a different operation.
-        if self.case().is_some_and(|case| case.local_title.is_some()) {
+        // The ordinary retitle preview describes a different operation, and
+        // for a title of a source there is nothing more to ask.
+        let is_local = self.case().is_some_and(|c| c.local_title.is_some());
+        if is_local || self.is_of_sources() {
             return Vec::new();
         }
         let (Some(tmdb), [only]) = (self.chosen, self.picked.as_slice()) else {
@@ -1358,8 +1534,10 @@ impl ReviewDesk {
         if words.is_empty() || self.waits.search.as_ref() == Some(&words) {
             return Vec::new();
         }
-        let path = SEARCH.replace("{id}", &crate::escape(only));
-        let path = format!("{path}?for={}", crate::escape(&words));
+        let path = self.offer_search(only, &words).unwrap_or_else(|| {
+            let path = SEARCH.replace("{id}", &crate::escape(only));
+            format!("{path}?for={}", crate::escape(&words))
+        });
         self.waits.search = Some(words.clone());
         vec![self.get(About::Search(words), path)]
     }
@@ -1384,19 +1562,41 @@ impl ReviewDesk {
         if self.picked.is_empty() || self.is_deciding() {
             return Vec::new();
         }
+        if self.is_of_sources() && verdict == Verdict::LookAgain {
+            let [only] = self.picked.as_slice() else {
+                return Vec::new();
+            };
+            let only = only.clone();
+            return self.compare(&only, true);
+        }
         let decision = Decision {
             ids: self.picked.clone(),
             verdict,
         };
-        let body = serde_json::to_string(&decision).ok();
-        self.waits.decision = Some(decision);
         self.trouble = None;
-        let request = self.get(About::Decision, DECIDE.to_owned());
-        vec![Request {
-            method: Method::Post,
-            body,
-            ..request
-        }]
+        let requests = match self.is_of_sources() {
+            true => self.decide_offers(&decision),
+            false => {
+                let body = serde_json::to_string(&decision).ok();
+                let request = self.get(About::Decision, DECIDE.to_owned());
+                vec![Request {
+                    method: Method::Post,
+                    body,
+                    ..request
+                }]
+            }
+        };
+        let open = self.case.iter().map(|case| &case.item);
+        let names = self.picked().chain(open);
+        let names = names.map(|item| (item.id.clone(), item.name.clone()));
+        self.waits.decision = (!requests.is_empty()).then(|| Sent {
+            names: names.collect(),
+            decision,
+            is_of_sources: self.is_of_sources() && !self.corrects(),
+            open: requests.len(),
+            ended: Decided::default(),
+        });
+        requests
     }
 
     fn list(&mut self, after: Option<String>) -> Request {
@@ -1404,6 +1604,9 @@ impl ReviewDesk {
         self.waits.list = true;
         self.trouble = None;
         let more = after.is_some();
+        if let Some(path) = self.offers_path(after.as_deref()) {
+            return self.get(About::Unclear { more }, path);
+        }
         let library = self.library.map(|id| id.to_string());
         let parts = [("library", library), ("after", after)];
         let mut path = format!("{REVIEW}?group={}", self.group.name());
@@ -1428,9 +1631,14 @@ impl ReviewDesk {
 
     fn number(&self, about: &About) -> u64 {
         match about {
-            About::List { .. } => self.lists,
-            About::Case | About::Search(_) | About::Effect(_) => self.cases,
+            About::List { .. } | About::Unclear { .. } => self.lists,
+            About::Case
+            | About::Compare
+            | About::Search(_)
+            | About::Effect(_) => self.cases,
             About::Albums
+            | About::Counts
+            | About::Chosen(_)
             | About::MusicReference
             | About::Local
             | About::Progress
@@ -1465,6 +1673,10 @@ pub enum Heard {
     List(Review),
     /// Everything about one.
     Case(Box<Case>),
+    /// Titles of sources.
+    Offers(Vec<Offer>),
+    /// Everything about one of those.
+    Compared(Box<Comparison>),
     /// Titles.
     Titles(Vec<Candidate>),
     /// What a title would change.
@@ -1497,11 +1709,35 @@ impl ReviewDesk {
             Ok(heard) => heard,
             Err(trouble) => return self.failed(&about, trouble),
         };
+        let more = matches!(
+            about,
+            About::List { more: true } | About::Unclear { more: true }
+        );
+        let heard = match heard {
+            Heard::Offers(offers) => Heard::List(self.shelve(offers, more)),
+            Heard::Compared(found) => {
+                let offer = found.offer.clone();
+                match self.lay_out(*found) {
+                    Some(case) => Heard::Case(Box::new(case)),
+                    None => {
+                        self.waits.case = false;
+                        let (requests, told) = self.is_clear(&offer);
+                        return (requests, Some(told));
+                    }
+                }
+            }
+            heard => heard,
+        };
         let mut requests = Vec::new();
         match heard {
+            Heard::List(review) if about == About::Counts => {
+                let known = self.known.get_or_insert_default();
+                known.releases = review.releases;
+                known.groups = review.groups;
+                known.libraries = review.libraries;
+            }
             Heard::List(review) => {
                 self.waits.list = false;
-                let more = about == About::List { more: true };
                 self.known = Some(match self.known.take() {
                     Some(mut known) if more => {
                         known.releases = review.releases;
@@ -1515,6 +1751,7 @@ impl ReviewDesk {
                 if let Some(other) = self.better_group() {
                     return (self.look_for(other, self.library), None);
                 }
+                self.keep_in_sight();
                 // The first one is open at once, and so is the next one after
                 // a decision.
                 if self.picked.is_empty() {
@@ -1528,6 +1765,7 @@ impl ReviewDesk {
             Heard::Case(case) => {
                 self.waits.case = false;
                 self.case = Some(*case);
+                self.keep_in_sight();
                 self.choose_first();
                 requests = self.ask_effect();
             }
@@ -1543,7 +1781,9 @@ impl ReviewDesk {
                 }
                 _ => {}
             },
-            Heard::Decided(decided) => return self.decided(decided),
+            Heard::Decided(some) => return self.decided(some),
+            // They are a list and a case by now.
+            Heard::Offers(_) | Heard::Compared(_) => {}
         }
         (requests, None)
     }
@@ -1551,7 +1791,8 @@ impl ReviewDesk {
     /// Another group, if nothing is in the one that nobody chose.
     fn better_group(&self) -> Option<Group> {
         let known = self.known.as_ref()?;
-        if self.is_chosen || !known.items.is_empty() {
+        let is_chosen = self.is_chosen || self.is_of_sources();
+        if is_chosen || !known.items.is_empty() {
             return None;
         }
         let count = |group| {
@@ -1572,9 +1813,18 @@ impl ReviewDesk {
         trouble: Trouble,
     ) -> (Vec<Request>, Option<Told>) {
         let mut told = None;
+        // Only a server that is older than this console has no such page.
+        let is_older = matches!(trouble.status, Some(404 | 405));
         match about {
-            About::List { .. } => self.waits.list = false,
-            About::Case => self.waits.case = false,
+            About::Unclear { .. } if is_older => {
+                self.waits.list = false;
+                self.trouble = Some(unclear::OLDER.into());
+                return (Vec::new(), None);
+            }
+            About::List { .. } | About::Unclear { .. } => {
+                self.waits.list = false;
+            }
+            About::Case | About::Compare => self.waits.case = false,
             About::Search(_) => self.waits.search = None,
             About::Decision => self.waits.decision = None,
             // The choice can still be made.
@@ -1585,6 +1835,8 @@ impl ReviewDesk {
             | About::MarkerLibrary
             | About::MarkerFile
             | About::MarkerEdge
+            | About::Counts
+            | About::Chosen(_)
             | About::Effect(_) => return (Vec::new(), None),
         }
         if matches!(about, About::Decision | About::Search(_)) {
@@ -1596,17 +1848,22 @@ impl ReviewDesk {
         (Vec::new(), told)
     }
 
-    fn decided(&mut self, decided: Decided) -> (Vec<Request>, Option<Told>) {
-        let Some(decision) = self.waits.decision.take() else {
+    /// Takes in how a decision ended, for all that it is about or for some.
+    fn decided(&mut self, some: Decided) -> (Vec<Request>, Option<Told>) {
+        let Some(sent) = &mut self.waits.decision else {
             return (Vec::new(), None);
         };
-        let items = self.known.iter().flat_map(|known| &known.items);
-        let open = self.case.iter().map(|case| &case.item);
-        let name = |id: &String| {
-            let mut all = items.clone().chain(open.clone());
-            let found = all.find(|item| item.id == *id);
-            found.map(|item| item.name.clone())
+        sent.ended.done.extend(some.done);
+        sent.ended.refused.extend(some.refused);
+        sent.open = sent.open.saturating_sub(1);
+        if sent.open > 0 {
+            return (Vec::new(), None);
+        }
+        let Some(sent) = self.waits.decision.take() else {
+            return (Vec::new(), None);
         };
+        let (decision, decided) = (sent.decision, sent.ended);
+        let name = |id: &String| sent.names.get(id).cloned();
         let told = match (decided.refused.first(), decided.done.first()) {
             (Some(refused), _) => {
                 let name = name(&refused.id).unwrap_or_default();
@@ -1620,21 +1877,33 @@ impl ReviewDesk {
             (None, first) => {
                 let name = first.and_then(name).unwrap_or_default();
                 let more = decided.done.len().saturating_sub(1);
+                let all = several(&name, more);
+                let verdict = &decision.verdict;
+                let said =
+                    sent.is_of_sources.then(|| unclear::said(verdict, &all));
+                let said = said.flatten();
                 Told {
-                    text: decision.verdict.said(&name, more),
+                    text: said.unwrap_or_else(|| verdict.said(&all, more)),
                     wrong: false,
                 }
             }
         };
         // A decision can finish after the operator has switched editors.
         // Returning to titles will fetch the current list for that library.
-        if self.local.visible()
-            || self.albums.library().is_some()
-            || self.markers.library().is_some()
-        {
+        if self.has_editor() {
             return (Vec::new(), Some(told));
         }
-        let is_done = |id: &String| decided.done.contains(id);
+        let mut requests = self.go_on(&decided.done, &decision.ids);
+        // The counts have changed, and more may have come.
+        requests.push(self.list(None));
+        (requests, Some(told))
+    }
+
+    /// Takes those out of the list that are done, and goes on to the next one
+    /// if somebody still looks at those that were decided about.
+    fn go_on(&mut self, done: &[String], ids: &[String]) -> Vec<Request> {
+        let is_done = |id: &String| done.contains(id);
+        let items = self.known.iter().flat_map(|known| &known.items);
         let at = items.clone().position(|item| is_done(&item.id));
         if let Some(known) = &mut self.known {
             known.items.retain(|item| !is_done(&item.id));
@@ -1644,8 +1913,7 @@ impl ReviewDesk {
         // The next one takes the place of what is done.
         let next = at.and_then(|at| left.get(at).or(left.last()));
         let next = next.map(|item| item.id.clone());
-        let mut requests = Vec::new();
-        let goes_on = self.picked.iter().all(|id| decision.ids.contains(id));
+        let goes_on = self.picked.iter().all(|id| ids.contains(id));
         if !goes_on {
             // Somebody looks at something else by now.
             if self.picked.iter().any(is_done) {
@@ -1653,17 +1921,24 @@ impl ReviewDesk {
                 picked.retain(|id| !is_done(id));
                 self.pick_nothing();
                 self.picked = picked;
-                requests = self.look();
+                return self.look();
             }
         } else if let Some(next) = next {
             self.pick_nothing();
-            requests = self.pick(next);
-        } else if !decided.done.is_empty() {
+            return self.pick(next);
+        } else if !done.is_empty() {
             self.pick_nothing();
         }
-        // The counts have changed, and more may have come.
-        requests.push(self.list(None));
-        (requests, Some(told))
+        Vec::new()
+    }
+}
+
+/// `The Fall and 2 more`.
+fn several(name: &str, more: usize) -> String {
+    match more {
+        0 => name.to_owned(),
+        1 => format!("{name} and one more"),
+        more => format!("{name} and {more} more"),
     }
 }
 
@@ -1810,7 +2085,8 @@ mod tests {
             .map(|line| {
                 let titles =
                     line.titles.iter().map(|(words, _)| words.as_str());
-                (line.name, line.file.0.as_str(), titles.collect::<Vec<_>>())
+                let file = line.file.0.as_str();
+                (line.name.as_str(), file, titles.collect::<Vec<_>>())
             })
             .collect();
         let expected = [
@@ -1821,7 +2097,7 @@ mod tests {
             ("Notes", "None found", vec!["Would settle it"; 2]),
         ];
         assert_eq!(told, expected);
-        assert_eq!(lines[2].titles[1].1, Fits::Different);
+        assert_eq!(lines[2].titles[1].1, Some(Fits::Different));
         assert_eq!(
             case.candidates[0].about(),
             "2006 \u{b7} 1:57 \u{b7} TMDB 14784"

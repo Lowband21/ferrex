@@ -3,22 +3,31 @@
 use super::{About, Asks, SourcesDesk};
 use crate::{
     ask::{Answer, Method, Request, Trouble, read},
-    origins::{AUDIENCE, Audience, Origin},
+    clock::Clock,
+    origins::{AUDIENCE, Audience, Origin, Person},
     people::People,
 };
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// The words above it.
-pub const TITLE: &str = "Who may watch";
 /// Everybody, or only some.
 pub const CHOICES: [(bool, &str); 2] =
-    [(true, "Everybody"), (false, "Only these accounts")];
-/// What it means, and what it does not.
-pub const MEANS: &str = "Everybody who may see the library still sees its \
-                         titles. This decides who may play them from here.";
+    [(true, "Everybody"), (false, "Only these people")];
 /// What to say once nobody is left.
-pub const NOBODY: &str = "No account is chosen, so nobody can play them.";
+pub const NOBODY: &str = "Nobody is chosen, so nothing plays from here.";
+
+/// Somebody with an account here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Viewer {
+    /// Their number.
+    pub id: Uuid,
+    /// Their name.
+    pub name: String,
+    /// `You`, or when they last watched from it.
+    pub note: String,
+    /// Whether they may.
+    pub may: bool,
+}
 
 /// What somebody decides about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,23 +71,65 @@ impl SourcesDesk {
         self.kept_to(one).is_some_and(<[Uuid]>::is_empty)
     }
 
-    /// The accounts to choose from, each with its name and whether it may
-    /// watch. There are none while everybody may.
+    /// Those who watch from it or could, as far as the server tells.
+    fn told(&self, source: Uuid) -> &[Person] {
+        let told = self.overview.as_ref().filter(|_| self.of == Some(source));
+        told.map_or(&[], |told| &told.people)
+    }
+
+    /// Everybody who has an account here, and whether they may watch.
     pub fn viewers(
         &self,
         one: &Origin,
         people: Option<&People>,
-    ) -> Vec<(Uuid, String, bool)> {
-        let Some(some) = self.kept_to(one) else {
-            return Vec::new();
+        clock: &Clock,
+    ) -> Vec<Viewer> {
+        let some = self.kept_to(one);
+        let may = |id| some.is_none_or(|some| some.contains(&id));
+        let accounts = people.map_or(&[][..], |all| &all.accounts);
+        let is_you = |id| accounts.iter().any(|one| one.id == id && one.you);
+        let viewer = |id: Uuid, name: &str, note: String| Viewer {
+            id,
+            name: name.to_owned(),
+            note: if is_you(id) { "You".into() } else { note },
+            may: may(id),
         };
-        let all = people.into_iter().flat_map(|all| &all.accounts);
-        let all = all.map(|account| {
-            let you = if account.you { " (you)" } else { "" };
-            let name = format!("{}{you}", account.name);
-            (account.id, name, some.contains(&account.id))
+        let told = self.told(one.id);
+        if told.is_empty() {
+            let all = accounts.iter();
+            let all = all.map(|one| viewer(one.id, &one.name, String::new()));
+            return all.collect();
+        }
+        let all = told.iter();
+        all.map(|one| viewer(one.id, &one.name, one.note(clock)))
+            .collect()
+    }
+
+    /// What it means, as headings with a text below each.
+    pub fn meaning(&self, one: &Origin) -> Vec<(&'static str, String)> {
+        let name = &one.name;
+        let first = match self.is_for_everybody(one) {
+            true => (
+                "Everybody",
+                format!(
+                    "Whoever sees a title can play it from {name}, also \
+                     people who get an account later."
+                ),
+            ),
+            false => (
+                "Without a tick",
+                format!(
+                    "They still see the titles. One that only {name} has does \
+                     not play for them, and says so."
+                ),
+            ),
+        };
+        let why = one.at_once().map(|streams| {
+            let why =
+                format!("{name} allows {streams}, for everybody together.");
+            ("Why choose", why)
         });
-        all.collect()
+        [Some(first), why].into_iter().flatten().collect()
     }
 
     /// Somebody decides who may watch from a source.
@@ -92,6 +143,13 @@ impl SourcesDesk {
             return Vec::new();
         };
         let now = self.kept_to(one).map(<[Uuid]>::to_vec);
+        let told = self.told(source).iter().map(|one| one.id);
+        let accounts = people.into_iter().flat_map(|all| &all.accounts);
+        let accounts = accounts.map(|one| one.id);
+        let mut all: Vec<_> = told.collect();
+        if all.is_empty() {
+            all.extend(accounts);
+        }
         let Viewers { wishes, before } = &mut self.viewers;
         let viewers = match (who, now) {
             (Who::Everybody(true), Some(some)) => {
@@ -101,13 +159,11 @@ impl SourcesDesk {
             // Whoever goes back finds those who were chosen before. The first
             // time it is everybody, so that no film stops because of it.
             (Who::Everybody(false), None) => {
-                let all = people.map(|all| all.accounts.iter());
-                let all = all.map(|all| all.map(|one| one.id).collect());
-                let some = before.remove(&source).or(all);
-                if some.is_none() {
+                let some = before.remove(&source).unwrap_or(all);
+                if some.is_empty() {
                     return Vec::new();
                 }
-                some
+                Some(some)
             }
             (Who::Account(id, may), Some(mut some)) => {
                 some.retain(|one| *one != id);
@@ -171,12 +227,16 @@ mod tests {
         let people = sample::people();
         let [anna, ben] = [0, 1].map(|at| people.accounts[at].id);
         let mut desk = SourcesDesk::default();
-        desk.hear_all(sample::origins());
-        let id = sample::origins()[0].id;
+        let mut all = sample::origins();
+        let id = all[0].id;
+        all[0].viewers = None;
+        desk.hear_all(all);
+        let clock = Clock::new(sample::NOW, 60);
         let may = |desk: &SourcesDesk| {
-            let all = desk.viewers(desk.source(id).unwrap(), Some(&people));
-            let all = all.into_iter().filter(|(_, _, may)| *may);
-            all.map(|(_, name, _)| name).collect::<Vec<_>>()
+            let one = desk.source(id).unwrap();
+            let all = desk.viewers(one, Some(&people), &clock);
+            let all = all.into_iter().filter(|one| one.may);
+            all.map(|one| one.name).collect::<Vec<_>>()
         };
         let decide = |desk: &mut SourcesDesk, who| {
             desk.let_watch(id, who, Some(&people)).pop()
@@ -194,29 +254,29 @@ mod tests {
         assert_eq!(desk.let_watch(id, some, None), [], "nobody knows them");
         let first = decide(&mut desk, some).unwrap();
         assert!(first.path.ends_with(&format!("{id}/audience")));
-        assert_eq!(may(&desk), ["Anna (you)", "Ben", "Clara", "Guest"]);
+        assert_eq!(may(&desk), ["Anna", "Ben", "Clara", "Guest"]);
         // Whoever is faster than the server loses nothing.
         assert_eq!(decide(&mut desk, Who::Account(ben, false)), None);
-        assert_eq!(may(&desk), ["Anna (you)", "Clara", "Guest"]);
+        assert_eq!(may(&desk), ["Anna", "Clara", "Guest"]);
         let second = take(&mut desk, first).unwrap();
-        assert_eq!(may(&desk), ["Anna (you)", "Clara", "Guest"]);
+        assert_eq!(may(&desk), ["Anna", "Clara", "Guest"]);
         assert_eq!(take(&mut desk, second), None);
-        assert_eq!(may(&desk), ["Anna (you)", "Clara", "Guest"]);
+        assert_eq!(may(&desk), ["Anna", "Clara", "Guest"]);
 
         // Whoever lets everybody in by a slip gets the others back.
         let all = decide(&mut desk, Who::Everybody(true)).unwrap();
         assert_eq!(sent(&all), None);
         take(&mut desk, all);
-        assert!(may(&desk).is_empty(), "there is nothing to choose");
+        assert_eq!(may(&desk).len(), 4, "everybody may");
         let again = decide(&mut desk, some).unwrap();
         take(&mut desk, again);
-        assert_eq!(may(&desk), ["Anna (you)", "Clara", "Guest"]);
+        assert_eq!(may(&desk), ["Anna", "Clara", "Guest"]);
 
         // What the server refuses is as it was before.
         decide(&mut desk, Who::Account(anna, false)).unwrap();
         assert_eq!(may(&desk), ["Clara", "Guest"]);
         let refused = Ok((500, String::new()));
         assert!(desk.hear_viewers(id, refused).is_err());
-        assert_eq!(may(&desk), ["Anna (you)", "Clara", "Guest"]);
+        assert_eq!(may(&desk), ["Anna", "Clara", "Guest"]);
     }
 }

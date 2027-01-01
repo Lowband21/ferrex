@@ -82,6 +82,8 @@ pub fn reveal<T: Send + 'static>() -> impl Operation<T> {
 struct Look {
     by: isize,
     wrap: bool,
+    /// How many controls a line has, for a step to another line.
+    line: Option<usize>,
     target: Option<Id>,
     /// Whether to go on into the target.
     inside: bool,
@@ -104,6 +106,15 @@ impl Look {
             None => return Some(0),
             Some(at) => at as isize + self.by,
         };
+        if let (Some(at), Some(line)) = (self.focused, self.line) {
+            let is_last = at / line == last / line;
+            return Some(match usize::try_from(goal) {
+                Ok(goal) if goal <= last => goal,
+                // The last line may be shorter than the others.
+                Ok(_) if !is_last => last,
+                _ => at,
+            });
+        }
         let goal = if self.wrap {
             goal.rem_euclid(self.seen as isize)
         } else {
@@ -630,6 +641,8 @@ pub enum Walk {
     Down,
     /// Left and right.
     Across,
+    /// Every way, through lines of this many controls.
+    Around(usize),
 }
 
 /// Lets the arrow keys walk between the controls inside, once one of them
@@ -771,12 +784,18 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrows<'_, Message> {
         if shell.is_event_captured() || !modifiers.is_empty() {
             return;
         }
-        let by = match (self.walk, key) {
-            (Walk::Down, Named::ArrowDown)
-            | (Walk::Across, Named::ArrowRight) => 1,
-            (Walk::Down, Named::ArrowUp) | (Walk::Across, Named::ArrowLeft) => {
-                -1
+        let line = match (self.walk, key) {
+            (Walk::Around(line), Named::ArrowDown | Named::ArrowUp) => {
+                Some(line.max(1))
             }
+            _ => None,
+        };
+        let whole = line.map_or(1, |line| line as isize);
+        let by = match (self.walk, key) {
+            (Walk::Down | Walk::Around(_), Named::ArrowDown) => whole,
+            (Walk::Down | Walk::Around(_), Named::ArrowUp) => -whole,
+            (Walk::Across | Walk::Around(_), Named::ArrowRight) => 1,
+            (Walk::Across | Walk::Around(_), Named::ArrowLeft) => -1,
             (_, Named::Home) => isize::MIN / 2,
             (_, Named::End) => isize::MAX / 2,
             _ => return,
@@ -786,6 +805,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrows<'_, Message> {
         }
         let step = Look {
             by,
+            line,
             ..Look::default()
         };
         run(&mut self.content, tree, layout, renderer, step);
@@ -869,6 +889,28 @@ mod tests {
             ..Look::default()
         }
         .goal()
+    }
+
+    #[test]
+    fn a_step_to_another_line_stays_where_there_is_none() {
+        let look = |by: isize, at| {
+            let focused = Some(at);
+            let line = Some(3);
+            Look {
+                by,
+                line,
+                seen: 8,
+                focused,
+                ..Look::default()
+            }
+            .goal()
+        };
+        // Three lines, of which the last one has two.
+        assert_eq!(look(3, 1), Some(4));
+        assert_eq!(look(-3, 4), Some(1));
+        assert_eq!(look(3, 5), Some(7), "the line below is shorter");
+        assert_eq!(look(-3, 2), Some(2));
+        assert_eq!(look(3, 6), Some(6));
     }
 
     #[test]

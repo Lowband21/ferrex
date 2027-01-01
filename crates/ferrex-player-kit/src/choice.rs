@@ -1148,7 +1148,8 @@ impl<'a, Message> Switch<'a, Message> {
     }
 
     /// Puts something beside it that is only looked at, such as the name of a
-    /// person. A press there turns it too.
+    /// person. A press there turns it too. Together they are as wide as that
+    /// wants to be.
     #[must_use]
     pub fn beside(self, content: impl Into<Element<'a, Message>>) -> Self {
         Self {
@@ -1212,11 +1213,9 @@ impl<Message: 'static> Widget<Message, Theme, Renderer>
     }
 
     fn size(&self) -> Size<Length> {
-        let width = match self.words {
-            Some(_) => Length::Fill,
-            None => Length::Shrink,
-        };
-        Size::new(width, Length::Shrink)
+        let words = self.words.as_ref();
+        let width = words.map(|words| words.as_widget().size().width);
+        Size::new(width.unwrap_or(Length::Shrink), Length::Shrink)
     }
 
     fn layout(

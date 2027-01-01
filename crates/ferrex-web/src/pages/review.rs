@@ -1,4 +1,5 @@
-//! Files whose match is missing or doubtful, beside the titles they could be.
+//! Files whose match is missing or doubtful, and titles of sources that
+//! nobody can be sure about, beside the titles they could be.
 
 mod albums;
 mod markers;
@@ -14,9 +15,11 @@ use crate::{
 };
 use dioxus::prelude::*;
 use ferrex_console::{
-    desk::Message,
+    desk::{Message, Stack},
     page::Page,
-    review::{Candidate, Case, Fits, Group, Item, NOTHING, Review, Verdict},
+    review::{
+        Candidate, Case, Fits, Group, Item, Line as Row, NOTHING, Verdict,
+    },
 };
 use uuid::Uuid;
 
@@ -24,6 +27,8 @@ const LIST: Seam = list("review.list");
 const DETAILS: Seam = companion("review.details");
 /// Five groups below their heading.
 const GROUPS: Seam = pixels("review.groups", 225.0, 81.0, 420.0);
+/// The same with that of sources.
+const WITH_SOURCES: Seam = pixels("review.groups", 260.0, 81.0, 420.0);
 /// The names of what is compared, and the least that a title needs.
 const NAMES: usize = 122;
 const TITLE: usize = 150;
@@ -59,7 +64,14 @@ pub fn view(bench: Bench) -> Parts {
             }
         });
     };
-    let height = bench.panes.read().length(GROUPS);
+    let groups = desk.stacks();
+    let seam = if groups.len() > 5 {
+        WITH_SOURCES
+    } else {
+        GROUPS
+    };
+    let height = bench.panes.read().length(seam);
+    let groups = groups.into_iter().map(|one| group(bench, one));
     let related = review
         .related_label()
         .filter(|_| desk.may(&Message::PickRelated))
@@ -69,7 +81,7 @@ pub fn view(bench: Bench) -> Parts {
                 .on_press(Message::PickRelated)
                 .view(bench)
         });
-    let releases=known.releases.iter().map(|r|{
+    let releases=review.releases().iter().map(|r|{
         let id=r.library;
         let name=r.label();
         let open=desk.review_row(r);
@@ -92,10 +104,10 @@ pub fn view(bench: Bench) -> Parts {
     });
     let list = rsx! {
         div { class: "groups", height: "{height}",
-            {bar("Review", &known.summary(), vec![])}
-            div { class: "scroll", {groups(bench, known)} }
+            {bar("Review", &desk.waits_in_review(), vec![])}
+            div { class: "scroll", {groups} }
         }
-        Line { seam: GROUPS, down: true }
+        Line { seam, down: true }
         {libraries(bench)}
         {timing}
         {related}
@@ -107,33 +119,45 @@ pub fn view(bench: Bench) -> Parts {
         .details(DETAILS, details)
 }
 
-fn groups(bench: Bench, known: &Review) -> Element {
-    let open = bench.desk.read().console.review.group();
-    let groups = known
-        .groups
-        .iter()
-        .filter(|one| one.group != Group::Unknown);
-    let groups = groups.map(|one| {
-        let (group, on) = (one.group, one.group == open);
-        let waits = on && one.count > 0 && group != Group::Decided;
-        rsx! {
-            button {
-                key: "{group.name()}",
-                r#type: "button",
-                class: if on { "selected" },
-                "aria-pressed": "{on}",
-                onclick: move |_| bench.act(Message::ReviewGroup(group)),
-                span { "{group.title()}" }
-                b { class: if waits { "warn" }, "{one.count}" }
-            }
+fn group(bench: Bench, one: Stack) -> Element {
+    let open = one.open;
+    rsx! {
+        button {
+            key: "{one.name}",
+            r#type: "button",
+            class: if one.on { "selected" },
+            "aria-pressed": "{one.on}",
+            onclick: move |_| bench.act(open.clone()),
+            span { "{one.name}" }
+            b { class: if one.warns { "warn" }, "{one.count}" }
         }
+    }
+}
+
+/// Shows the titles of one source alone, if several have some.
+fn sources(bench: Bench) -> Option<Element> {
+    let desk = bench.desk.read();
+    let all = desk.waiting_sources();
+    if all.is_empty() {
+        return None;
+    }
+    let value = |id: Option<Uuid>| id.map(|id| id.to_string());
+    let of = value(desk.console.review.source()).unwrap_or_default();
+    let all = all.into_iter();
+    let all = all.map(|(id, name)| (value(id).unwrap_or_default(), name));
+    let choice = choice("Source", all, &of, false, move |id| {
+        let id = Uuid::parse_str(&id).ok();
+        bench.act(Message::Unclear(id, None));
     });
-    rsx! { {groups} }
+    Some(rsx! { div { class: "filters", {choice} } })
 }
 
 /// Shows one library alone, if there are several.
 fn libraries(bench: Bench) -> Option<Element> {
     let desk = bench.desk.read();
+    if desk.console.review.is_of_sources() {
+        return sources(bench);
+    }
     let Some(directory) = desk.console.libraries.as_ref() else {
         return desk.console.review.local.visible().then(|| {
             action("All libraries")
@@ -181,6 +205,10 @@ fn libraries(bench: Bench) -> Option<Element> {
 fn file(bench: Bench, item: &Item) -> Element {
     let desk = bench.desk.read();
     let on = desk.console.review.is_picked(&item.id);
+    let why = match desk.console.review.warns(item) {
+        true => "warn",
+        false => "dim",
+    };
     let (pick, also) = (item.id.clone(), Message::Also(item.id.clone()));
     let ticks = desk.may(&also);
     rsx! {
@@ -195,7 +223,7 @@ fn file(bench: Bench, item: &Item) -> Element {
                 span { class: "thumb tall", {picture(item.poster.as_deref())} }
                 span { class: "words",
                     b { "{item.name}" }
-                    span { class: if on { "warn" } else { "dim" }, "{item.why}" }
+                    span { class: "{why}", "{item.why}" }
                 }
             }
             if ticks {
@@ -227,7 +255,7 @@ fn middle(bench: Bench) -> Element {
                 "This cannot be shown",
                 &format!("{why}."),
             ),
-            None if picked == 1 || review.is_waiting() => {
+            None if picked == 1 || review.is_asking() => {
                 loading("Asking the server")
             }
             None => {
@@ -257,17 +285,14 @@ fn buttons(bench: Bench) -> Option<Element> {
     if all.is_empty() || !desk.may(&Message::Decide(Verdict::Ignore)) {
         return None;
     }
-    let words = match review.group() {
-        Group::Decided => "What you take back comes up again.",
-        _ => "Scans keep your choice.",
-    };
+    let words = review.note();
     let all = all.into_iter().map(|one| one.view(bench));
     Some(rsx! {
         div { class: "changes decision", div { p { "{words}" } } {all} }
     })
 }
 
-/// The file and the titles it could be, side by side.
+/// What there is, and the titles it could be, side by side.
 fn compared(bench: Bench, case: &Case) -> Element {
     let desk = bench.desk.read();
     let review = &desk.console.review;
@@ -283,44 +308,12 @@ fn compared(bench: Bench, case: &Case) -> Element {
     let least = NAMES + TITLE * (titles.len() + 1);
     let most = NAMES + WIDEST * (titles.len() + 1);
     let heads = titles.iter().map(|title| head(bench, title));
-    let lines = case.lines(titles.iter());
-    let lines = lines.iter().map(|line| {
-        let (file, known) = &line.file;
-        let said = line.titles.iter().zip(titles).map(
-            |((words, fits), title)| {
-                let (name, ink) = match fits {
-                    Fits::Same => (Some("check"), "same"),
-                    Fits::Close => (Some("check"), "close"),
-                    Fits::Different => (Some("x"), "warn"),
-                    Fits::Unknown => (None, "dim"),
-                };
-                let tmdb = title.tmdb;
-                rsx! {
-                    td {
-                        key: "{tmdb}",
-                        class: if is_chosen(bench, tmdb) { "chosen" },
-                        onclick: move |_| bench.act(Message::ChooseTitle(tmdb)),
-                        span { class: "{ink}",
-                            if let Some(name) = name { {sign(name)} }
-                            "{words}"
-                        }
-                    }
-                }
-            },
-        );
-        rsx! {
-            tr { key: "{line.name}",
-                th { scope: "row", "{line.name}" }
-                td { class: if !known { "dim" }, "{file}" }
-                {said}
-            }
-        }
-    });
-    let file = &case.file;
-    let yours = if file.holds.is_some() {
-        "Your folder"
-    } else {
-        "Your file"
+    let lines = review.lines(titles.iter());
+    let lines = lines.iter().map(|one| line(bench, one, titles));
+    let (file, side) = (&case.file, review.side());
+    let cover = match review.is_of_sources() {
+        true => art(case.item.poster.as_deref()),
+        false => sign("square-play"),
     };
     let place = file.holds.as_deref().unwrap_or(&file.place);
     let none = review.is_searched() && titles.is_empty();
@@ -336,8 +329,8 @@ fn compared(bench: Bench, case: &Case) -> Element {
                         tr {
                             td {}
                             th { scope: "col",
-                                span { class: "poster", {sign("square-play")} }
-                                b { "{yours}" }
+                                span { class: "poster", {cover} }
+                                b { "{side}" }
                                 span { class: "soft", title: "{file.name}",
                                     "{file.name}"
                                 }
@@ -361,6 +354,48 @@ fn compared(bench: Bench, case: &Case) -> Element {
     }
 }
 
+/// One thing that both sides say something about.
+fn line(bench: Bench, one: &Row, titles: &[Candidate]) -> Element {
+    let (file, known) = &one.file;
+    let said = one.titles.iter().zip(titles).map(|((words, fits), title)| {
+        let (name, ink) = match fits {
+            Some(Fits::Same) => (Some("check"), "same"),
+            Some(Fits::Close) => (Some("check"), "close"),
+            Some(Fits::Different) => (Some("x"), "warn"),
+            Some(Fits::Unknown) => (None, "dim"),
+            // There is nothing to compare, only to read.
+            None => (None, ""),
+        };
+        let tmdb = title.tmdb;
+        rsx! {
+            td {
+                key: "{tmdb}",
+                class: if is_chosen(bench, tmdb) { "chosen" },
+                onclick: move |_| bench.act(Message::ChooseTitle(tmdb)),
+                span { class: "{ink}",
+                    if let Some(name) = name { {sign(name)} }
+                    "{words}"
+                }
+            }
+        }
+    });
+    rsx! {
+        tr { key: "{one.name}", class: if one.is_long { "told" },
+            th { scope: "row", "{one.name}" }
+            td { class: if !known { "dim" }, "{file}" }
+            {said}
+        }
+    }
+}
+
+/// A poster, or a word about there being none.
+fn art(address: Option<&str>) -> Element {
+    match address {
+        Some(address) => picture(Some(address)),
+        None => rsx! { "No artwork" },
+    }
+}
+
 fn is_chosen(bench: Bench, tmdb: u64) -> bool {
     let desk = bench.desk.read();
     desk.console
@@ -380,13 +415,7 @@ fn head(bench: Bench, title: &Candidate) -> Element {
                 r#type: "button",
                 "aria-pressed": "{on}",
                 onclick: move |_| bench.act(Message::ChooseTitle(tmdb)),
-                span { class: "poster",
-                    if title.poster.is_some() {
-                        {picture(title.poster.as_deref())}
-                    } else {
-                        "No artwork"
-                    }
-                }
+                span { class: "poster", {art(title.poster.as_deref())} }
                 b { "{title.title}" }
                 span { class: "soft", "{title.when()}" }
                 span { class: "dim", "{by}" }
@@ -396,11 +425,10 @@ fn head(bench: Bench, title: &Candidate) -> Element {
 }
 
 /// What the search for another title is called, and what it takes.
-pub(super) const ANOTHER: (&str, &str) =
-    ("Another title", "Title, year or a TMDB link");
+const ANOTHER: (&str, &str) = ("Another title", "Title, year or a TMDB link");
 
 /// A search for a title. `typed` and `find` say what happens with the words.
-pub(super) fn another(
+fn another(
     bench: Bench,
     (name, takes): (&str, &str),
     words: &str,
@@ -413,6 +441,7 @@ pub(super) fn another(
         name: name.into(),
         text: words.to_owned(),
         placeholder: takes.into(),
+        sign: Some("search"),
         ..Field::default()
     };
     let submit = find.clone();
@@ -430,7 +459,7 @@ pub(super) fn another(
     }
 }
 
-/// Several files that somebody decides about together.
+/// Several of them, which somebody decides about together.
 fn together(bench: Bench, picked: usize) -> Element {
     let desk = bench.desk.read();
     let rows = desk.console.review.picked().map(|item| {
@@ -457,9 +486,13 @@ fn together(bench: Bench, picked: usize) -> Element {
         }
     });
     let words = "What you decide goes for all of them";
+    let what = match desk.console.review.is_of_sources() {
+        true => "titles",
+        false => "files",
+    };
     rsx! {
-        {statement(&format!("{picked} files"), Some(words), None)}
-        div { class: "scroll", {rows} }
+        {statement(&format!("{picked} {what}"), Some(words), None)}
+        div { class: "scroll together", {rows} }
     }
 }
 
@@ -471,7 +504,7 @@ fn details(bench: Bench, case: &Case) -> Element {
             div { class: "still",
                 {picture(title.backdrop.as_deref())}
                 h2 { "{title.title}" }
-                p { "{title.about()}" }
+                p { "{desk.console.review.about(title)}" }
             }
         },
         None => bar(&case.item.name, "", vec![]),
@@ -485,42 +518,43 @@ fn details(bench: Bench, case: &Case) -> Element {
 /// Everything there is to say about it, part by part.
 fn explained(bench: Bench, case: &Case) -> Element {
     let desk = bench.desk.read();
-    let effect = desk.console.review.effect();
-    let next = effect.and_then(|effect| effect.advice());
+    let review = &desk.console.review;
+    let parts = review.says();
+    let parts = parts
+        .iter()
+        .map(|one| part(bench, one.name, &one.words, one.code.as_deref()));
+    let place = (!review.is_of_sources())
+        .then(|| part(bench, "Where it is", "", Some(&case.file.path)));
     rsx! {
-        {part(bench, "Why it is here", &case.story, None)}
-        if let Some((name, words)) = case.as_trailer() {
-            {part(bench, name, words, None)}
-        }
-        if let Some(effect) = effect {
-            {part(bench, "What this choice changes", &effect.say(), None)}
-        }
-        if let Some((words, folder)) = next {
-            {part(bench, "So it matches by itself next time", &words, Some(folder))}
-        }
+        {parts}
         {progress_review(bench)}
-        {part(bench, "Where it is", "", Some(&case.file.path))}
+        {place}
     }
 }
 
 /// What does not decide anything.
 fn asides(bench: Bench, case: &Case) -> Element {
-    let busy = bench.desk.read().console.review.is_deciding();
+    let desk = bench.desk.read();
+    let review = &desk.console.review;
+    let source = desk.opens_source();
+    let source = source.map(|(name, open)| action(name).on_press(open));
+    let check =
+        case.shoko
+            .filter(|_| desk.may(&Message::CompareShoko))
+            .map(|_| {
+                action("Check Shoko")
+                    .busy(review.is_comparing())
+                    .on_press(Message::CompareShoko)
+            });
     let again = case.can.contains(&Verdict::LookAgain).then(|| {
-        let again = action("Look again").busy(busy);
+        let again = action("Look again").busy(review.is_deciding());
         again.on_press(Message::Decide(Verdict::LookAgain))
     });
-    let copy = action("Copy the path");
-    let copy = copy.on_press(Message::Copy(case.file.path.clone()));
-    let check = case
-        .shoko
-        .filter(|_| bench.desk.read().may(&Message::CompareShoko))
-        .map(|_| {
-            action("Check Shoko")
-                .busy(bench.desk.read().console.review.is_comparing())
-                .on_press(Message::CompareShoko)
-        });
-    footer(bench, check.into_iter().chain(again).chain([copy]))
+    let copy = (!review.is_of_sources()).then(|| {
+        let copy = Message::Copy(case.file.path.clone());
+        action("Copy the path").on_press(copy)
+    });
+    footer(bench, [source, check, again, copy].into_iter().flatten())
 }
 
 /// A heading with some words, and perhaps a name to take over as it is.

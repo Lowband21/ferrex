@@ -112,6 +112,7 @@ pub fn setting<'a, Message: 'a>(
         source: Some(Source::Default),
         aside: None,
         undo: None,
+        alone: false,
         selected: false,
         first: false,
         on_press: None,
@@ -128,6 +129,7 @@ pub struct Setting<'a, Message> {
     source: Option<Source<'a>>,
     aside: Option<Element<'a, Message>>,
     undo: Option<Message>,
+    alone: bool,
     selected: bool,
     first: bool,
     on_press: Option<Message>,
@@ -162,6 +164,16 @@ impl<'a, Message> Setting<'a, Message> {
         Self {
             source: None,
             ..self
+        }
+    }
+
+    /// Leaves out the room for that as well, for a form where nothing ever has
+    /// a default. The control gets it.
+    #[must_use]
+    pub fn alone(self) -> Self {
+        Self {
+            alone: true,
+            ..self.plain()
         }
     }
 
@@ -249,6 +261,7 @@ impl<'a, Message: Clone + 'static> From<Setting<'a, Message>>
             kit,
             children: [words.into(), setting.control, origin.into()],
             undo: has_undo,
+            alone: setting.alone,
         };
         let (selected, first) = (setting.selected, setting.first);
         let paint = move |status: Status| Paint {
@@ -267,9 +280,14 @@ impl<'a, Message: Clone + 'static> From<Setting<'a, Message>>
             text: Some(kit.ink(Ink::Text)),
             ..Paint::default()
         };
+        let right = if setting.alone {
+            space::EDGE
+        } else {
+            space::GAP
+        };
         let padding = Padding {
             top: kit.px(13.0),
-            right: kit.px(space::GAP),
+            right: kit.px(right),
             bottom: kit.px(13.0),
             left: kit.px(space::EDGE),
         };
@@ -304,15 +322,24 @@ struct Cells<'a, Message> {
     kit: Kit,
     children: [Element<'a, Message>; 3],
     undo: bool,
+    /// Whether there is no source, nor any room for it.
+    alone: bool,
 }
 
 /// The widths of words, control and source side by side, or nothing if there
 /// is too little room for that. All in units.
 ///
 /// They follow from the room alone, so that the columns of all rows line up.
-fn columns(room: f32) -> Option<[f32; 3]> {
+fn columns(room: f32, alone: bool) -> Option<[f32; 3]> {
     const GAPS: f32 = 2.0 * space::EDGE;
     let (words, control) = (186.0, 236.0);
+    if alone {
+        let rest = room - space::EDGE;
+        // Their part begins at the edge, which the words keep clear of.
+        let share = (room / 2.4 - space::EDGE).max(words);
+        let fits = rest >= words + control;
+        return fits.then_some([share, rest - share, 0.0]);
+    }
     let source = if room >= 700.0 { 176.0 } else { 122.0 };
     let rest = room - GAPS - source;
     if rest < words + control {
@@ -364,7 +391,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Cells<'_, Message> {
             )
         };
         let gap = kit.px(space::EDGE);
-        if let Some(widths) = columns(room / kit.scale()) {
+        if let Some(widths) = columns(room / kit.scale(), self.alone) {
             let mut x = 0.0;
             let mut nodes = Vec::with_capacity(3);
             for (index, units) in widths.into_iter().enumerate() {
@@ -389,9 +416,13 @@ impl<Message> Widget<Message, Theme, Renderer> for Cells<'_, Message> {
         // Words above, the control below them. The source stays beside the
         // words while there is room and goes last when there is not. It ends
         // where everything else in a panel does.
-        let room = room - kit.px(space::EDGE - space::GAP);
+        let room = match self.alone {
+            true => room,
+            false => room - kit.px(space::EDGE - space::GAP),
+        };
         let source = place(2, room);
-        let beside = source.size().width + gap + kit.px(170.0) <= room;
+        let beside =
+            !self.alone && source.size().width + gap + kit.px(170.0) <= room;
         let wide = if beside {
             room - source.size().width - gap
         } else {
@@ -399,12 +430,15 @@ impl<Message> Widget<Message, Theme, Renderer> for Cells<'_, Message> {
         };
         let words = place(0, wide);
         let below = words.size().height + kit.px(10.0);
-        let control =
-            place(1, room.min(kit.px(340.0))).move_to(Point::new(0.0, below));
+        let most = if self.alone { room } else { kit.px(340.0) };
+        let control = place(1, room.min(most));
+        let control = control.move_to(Point::new(0.0, below));
         let mut tall = below + control.size().height;
         let source = if beside {
             let x = room - source.size().width;
             source.move_to(Point::new(x, 0.0))
+        } else if self.alone {
+            source
         } else {
             let y = tall + kit.px(space::SMALL);
             tall = y + source.size().height;
@@ -533,6 +567,11 @@ impl<'a, Message: 'a> From<Cells<'a, Message>> for Element<'a, Message> {
     }
 }
 
+/// What the words of a bar at least get beside its actions.
+const SUMMARY: f32 = 224.0;
+/// What lies above and below words that share such a bar.
+const AIR: f32 = 9.0;
+
 /// The bar for changes that wait to be applied, at the bottom of a page.
 ///
 /// `summary` counts them and `effect` says what applying them does, such as
@@ -557,8 +596,11 @@ pub fn changes<'a, Message: 'a>(
                 .on_press_maybe(on_apply),
         ],
         words: summary.into_fragment(),
+        also: Vec::new(),
         effect: effect.into_fragment(),
+        ink: Ink::Soft,
         line: Ink::Lead,
+        whole: false,
     }
 }
 
@@ -574,8 +616,11 @@ pub fn decision<'a, Message: 'a>(
         kit: *kit,
         actions: actions.into_iter().collect(),
         words: Cow::Borrowed(""),
+        also: Vec::new(),
         effect: words.into_fragment(),
+        ink: Ink::Soft,
         line: Ink::Dim,
+        whole: false,
     }
 }
 
@@ -584,8 +629,11 @@ pub struct Changes<'a, Message> {
     kit: Kit,
     actions: Vec<Action<'a, Message>>,
     words: Cow<'a, str>,
+    also: Vec<Element<'a, Message>>,
     effect: Cow<'a, str>,
+    ink: Ink,
     line: Ink,
+    whole: bool,
 }
 
 crate::opaque_debug!(Changes);
@@ -597,6 +645,40 @@ impl<'a, Message> Changes<'a, Message> {
     pub fn summary(self, words: impl IntoFragment<'a>) -> Self {
         Self {
             words: words.into_fragment(),
+            ..self
+        }
+    }
+
+    /// Puts something small beside that, such as a word that chooses all, and
+    /// after what is there already.
+    #[must_use]
+    pub fn also(mut self, content: impl Into<Element<'a, Message>>) -> Self {
+        self.also.push(content.into());
+        self
+    }
+
+    /// What the words mean that say what follows from it, such as that
+    /// something is missing.
+    #[must_use]
+    pub fn ink(self, ink: Ink) -> Self {
+        Self { ink, ..self }
+    }
+
+    /// Shows all of its words, on several lines if they need them. In a narrow
+    /// page they lie above the actions. For words that nobody may miss.
+    #[must_use]
+    pub fn whole(self) -> Self {
+        Self {
+            whole: true,
+            ..self
+        }
+    }
+
+    /// Marks it in the second color, for something that is not saved yet.
+    #[must_use]
+    pub fn unsaved(self) -> Self {
+        Self {
+            line: Ink::Lead,
             ..self
         }
     }
@@ -638,21 +720,39 @@ impl<'a, Message: Clone + 'static> From<Changes<'a, Message>>
 {
     fn from(changes: Changes<'a, Message>) -> Self {
         let kit = changes.kit;
-        let summary = label(&kit, changes.words).strong();
-        let effect =
-            label(&kit, changes.effect).size(Type::Small).ink(Ink::Soft);
+        let (few, several) = if changes.whole { (2, 5) } else { (1, 1) };
+        let summary = label(&kit, changes.words).lines(few).strong();
+        let summary: Element<'a, Message> = if changes.also.is_empty() {
+            summary.into()
+        } else {
+            let all = Row::new()
+                .push(summary)
+                .extend(changes.also)
+                .spacing(kit.px(space::GAP))
+                .align_y(Alignment::Center);
+            if changes.whole {
+                all.wrap().into()
+            } else {
+                all.into()
+            }
+        };
+        let effect = label(&kit, changes.effect)
+            .size(Type::Small)
+            .lines(several)
+            .ink(changes.ink);
         let actions = changes.actions.into_iter();
         let actions = actions.map(|one| one.view(Place::Bar));
         let mut children: Vec<Element<'a, Message>> =
-            vec![summary.into(), effect.into()];
+            vec![summary, effect.into()];
         children.extend(actions);
         let line = Arranged {
             kit,
             children,
-            rule: if matches!(changes.line, Ink::Lead) {
-                settle_settings
-            } else {
-                settle
+            rule: match (changes.whole, changes.line) {
+                (false, Ink::Lead) => settle_settings,
+                (false, _) => settle,
+                (true, Ink::Lead) => settle_whole_settings,
+                (true, _) => settle_whole,
             },
             cells: Some((2, tone::seam())),
         };
@@ -679,7 +779,82 @@ fn settle(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
 
 fn settle_settings(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
     // A new count or validation message must not move the buttons to another line.
-    settle_bar(kit, sizes, room, Some(kit.px(224.0)))
+    settle_bar(kit, sizes, room, Some(kit.px(SUMMARY)))
+}
+
+/// The same for words that nobody may miss. They go on on another line, and
+/// above the actions where too little room is left beside those. What counts
+/// them stays on one line as long as it can, with the choices beside it.
+fn settle_whole(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
+    let wide = |at: usize| sizes.get(at).map_or(0.0, |one| one.width);
+    let least = wide(1).min(kit.px(SUMMARY)).max(wide(0));
+    settle_words(kit, sizes, room, least)
+}
+
+fn settle_whole_settings(
+    kit: &Kit,
+    sizes: &[Size],
+    room: f32,
+) -> Vec<Rectangle> {
+    settle_words(kit, sizes, room, kit.px(SUMMARY))
+}
+
+/// Puts them beside the actions if they have at least this much room there.
+fn settle_words(
+    kit: &Kit,
+    sizes: &[Size],
+    room: f32,
+    least: f32,
+) -> Vec<Rectangle> {
+    let [summary, effect, actions @ ..] = sizes else {
+        return Vec::new();
+    };
+    let (edge, gap) = (kit.px(space::EDGE), kit.px(space::GAP));
+    // Every action has a line before it.
+    let wide: f32 = actions.iter().map(|one| one.width + 1.0).sum();
+    let aside = room - wide - edge - gap;
+    let beside = aside >= least;
+    let words = if beside { aside } else { room - 2.0 * edge };
+    let shown = |size: &Size| {
+        if size.width > 0.0 && words > 0.0 {
+            Size::new(size.width.min(words), size.height)
+        } else {
+            Size::ZERO
+        }
+    };
+    let (first, second) = (shown(summary), shown(effect));
+    let tall = first.height + second.height;
+    let row = match (beside, tall > 0.0) {
+        (false, false) => 0.0,
+        (true, false) => kit.px(height::CHANGES) - 1.0,
+        (false, true) => tall + 2.0 * kit.px(AIR),
+        (true, true) => {
+            let least = kit.px(height::CHANGES) - 1.0;
+            least.max(tall + 2.0 * kit.px(AIR))
+        }
+    };
+    let top = ((row - tall) / 2.0).round();
+    let mut places = vec![
+        Rectangle::new(Point::new(edge, top), first),
+        Rectangle::new(Point::new(edge, top + first.height), second),
+    ];
+    if beside {
+        places.extend(aligned(actions, room - wide, row));
+    } else {
+        let top = if row > 0.0 { row + 1.0 } else { 0.0 };
+        places.extend(lines(kit, actions, room, top));
+    }
+    places
+}
+
+/// Actions on one line, from `x` on, each with a line before it.
+fn aligned(actions: &[Size], mut x: f32, height: f32) -> Vec<Rectangle> {
+    let places = actions.iter().map(|one| {
+        let at = Point::new(x + 1.0, 0.0);
+        x += one.width + 1.0;
+        Rectangle::new(at, Size::new(one.width, height))
+    });
+    places.collect()
 }
 
 fn settle_bar(
@@ -722,16 +897,7 @@ fn settle_bar(
         Rectangle::new(Point::new(edge, top + first.height), second),
     ];
     if beside {
-        let mut x = room - wide;
-        for one in actions {
-            places.push(Rectangle {
-                x: x + 1.0,
-                y: 0.0,
-                width: one.width,
-                height: row,
-            });
-            x += one.width + 1.0;
-        }
+        places.extend(aligned(actions, room - wide, row));
         return places;
     }
     let top = if summed_up { row + 1.0 } else { 0.0 };
@@ -804,16 +970,29 @@ pub fn code<'a, Message: Clone + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arrange::Rule;
 
     #[test]
     fn the_parts_of_a_setting_fill_the_row_and_stack_when_it_is_narrow() {
         for room in [580.0, 640.0, 700.0, 1400.0] {
-            let [words, control, source] = columns(room).unwrap();
+            let [words, control, source] = columns(room, false).unwrap();
             assert_eq!(words + control + source + 36.0, room);
             assert!(words >= 186.0 && control >= 236.0, "{room}");
         }
-        assert!(columns(579.0).is_none());
-        assert!(columns(0.0).is_none());
+        assert!(columns(579.0, false).is_none());
+        assert!(columns(0.0, false).is_none());
+    }
+
+    #[test]
+    fn a_setting_without_a_source_gives_its_room_to_the_control() {
+        for room in [440.0, 591.0, 1400.0] {
+            let [words, control, source] = columns(room, true).unwrap();
+            assert_eq!((words + control + 18.0, source), (room, 0.0));
+            assert!(words >= 186.0 && control >= 236.0, "{room}");
+        }
+        // That is where the fields of a form begin.
+        assert_eq!(columns(591.0, true).unwrap()[0].round(), 228.0);
+        assert!(columns(439.0, true).is_none());
     }
 
     #[test]
@@ -877,6 +1056,56 @@ mod tests {
             let (widths, line) = at([70.0, 200.0], 428.0);
             assert!(is(&widths, &[70.0, 200.0]));
             assert_eq!(line, [1, 1, 1]);
+        }
+    }
+
+    #[test]
+    fn words_that_nobody_may_miss_go_above_the_actions() {
+        for scale in [1.0, 1.5] {
+            let kit = Kit::new(scale);
+            let size = |width: f32| Size::new(width * scale, 20.0 * scale);
+            let at = |rule: Rule, words: [f32; 2], room: f32| {
+                let all = words.into_iter().chain([76.0, 134.0]).map(size);
+                let all: Vec<_> = all.collect();
+                let places = rule(&kit, &all, room * scale);
+                <[Rectangle; 4]>::try_from(places).expect("four places")
+            };
+            let end = |one: &Rectangle| one.y + one.height;
+            // Beside them as long as they can be read there.
+            for room in [900.0, 466.0] {
+                let [_, words, first, last] =
+                    at(settle_whole, [0.0, 600.0], room);
+                assert!(words.width >= 224.0 * scale && words.x < first.x);
+                assert!(words.x + words.width <= first.x, "{room}");
+                assert_eq!((first.y, last.y), (0.0, 0.0));
+                assert!(end(&words) < end(&first));
+            }
+            // Or else above them, with the whole width.
+            let [_, words, first, last] = at(settle_whole, [0.0, 600.0], 464.0);
+            assert_eq!(words.width, kit.px(428.0));
+            assert!(words.y > 0.0 && end(&words) < first.y);
+            assert_eq!(first.y, last.y);
+            assert!((last.x + last.width - 464.0 * scale).abs() < 0.01);
+            // A few words need less room, unless they change while somebody
+            // types: the actions must not move then.
+            let few = [50.0, 80.0];
+            let [count, words, first, _] = at(settle_whole, few, 330.0);
+            assert_eq!((first.y, count.width), (0.0, 50.0 * scale));
+            assert_eq!(end(&count), words.y);
+            // The choices beside them are not squeezed either.
+            for (room, is_beside) in [(672.0, true), (671.0, false)] {
+                let [count, _, first, _] =
+                    at(settle_whole, [430.0, 200.0], room);
+                assert_eq!(count.width, 430.0 * scale);
+                assert_eq!(first.y == 0.0, is_beside, "{room}");
+            }
+            let [count, words, first, _] =
+                at(settle_whole_settings, few, 330.0);
+            assert_eq!(end(&count), words.y);
+            assert!(first.y > end(&words));
+            // Without words, nothing lies above them.
+            let [count, words, first, _] = at(settle_whole, [0.0, 0.0], 180.0);
+            assert_eq!((count.width, words.width, first.y), (0.0, 0.0, 0.0));
         }
     }
 }

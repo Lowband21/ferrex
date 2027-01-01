@@ -237,6 +237,8 @@ pub struct Entry {
     name: String,
     sign: Option<&'static str>,
     picture: Option<Option<String>>,
+    /// Whether that is a poster.
+    is_tall: bool,
     detail: Option<(String, &'static str)>,
     aside: Option<(String, String)>,
     selected: bool,
@@ -249,6 +251,7 @@ pub fn entry(name: impl Into<String>) -> Entry {
         name: name.into(),
         sign: None,
         picture: None,
+        is_tall: false,
         detail: None,
         aside: None,
         selected: false,
@@ -270,6 +273,14 @@ impl Entry {
         Self {
             picture: Some(address),
             ..self
+        }
+    }
+
+    /// The same for a poster.
+    pub fn poster(self, address: Option<String>) -> Self {
+        Self {
+            is_tall: true,
+            ..self.picture(address)
         }
     }
 
@@ -312,7 +323,11 @@ impl Entry {
         let content = rsx! {
             if let Some(name) = self.sign { {sign(name)} }
             if let Some(address) = &self.picture {
-                span { class: "thumb", {picture(address.as_deref())} }
+                span {
+                    class: "thumb",
+                    class: if self.is_tall { "tall" },
+                    {picture(address.as_deref())}
+                }
             }
             span { class: "words",
                 b { "{self.name}" }
@@ -331,7 +346,13 @@ impl Entry {
         let desk = bench.desk.read();
         let message = self.message.filter(|message| desk.may(message));
         let Some(message) = message else {
-            return rsx! { div { class: "entry", {content} } };
+            return rsx! {
+                div {
+                    class: "entry",
+                    class: if self.selected { "selected" },
+                    {content}
+                }
+            };
         };
         rsx! {
             button {
@@ -457,7 +478,19 @@ pub fn segments<T: Clone + PartialEq + 'static>(
     off: bool,
     choose: impl Fn(T) + Clone + 'static,
 ) -> Element {
-    let entries = entries.into_iter().map(|(value, name)| {
+    let entries = entries.into_iter();
+    let entries = entries.map(|(value, name)| (value, name, None));
+    counted_segments(entries, chosen, off, choose)
+}
+
+/// The same with how much there is of each.
+pub fn counted_segments<T: Clone + PartialEq + 'static>(
+    entries: impl IntoIterator<Item = (T, String, Option<String>)>,
+    chosen: &T,
+    off: bool,
+    choose: impl Fn(T) + Clone + 'static,
+) -> Element {
+    let entries = entries.into_iter().map(|(value, name, count)| {
         let on = value == *chosen;
         let choose = choose.clone();
         rsx! {
@@ -470,6 +503,10 @@ pub fn segments<T: Clone + PartialEq + 'static>(
                 disabled: off,
                 onclick: move |_| choose(value.clone()),
                 "{name}"
+                if let Some(count) = count {
+                    " "
+                    b { class: "dim", "{count}" }
+                }
             }
         }
     });
@@ -499,6 +536,21 @@ pub fn choice(
                 {entries}
             }
             {sign("chevron-down")}
+        }
+    }
+}
+
+/// A box to tick beside something that has buttons of its own.
+pub fn tick(name: &str, on: bool, turn: impl Fn(bool) + 'static) -> Element {
+    rsx! {
+        button {
+            class: "tick",
+            r#type: "button",
+            role: "checkbox",
+            "aria-label": "{name}",
+            "aria-checked": "{on}",
+            onclick: move |_| turn(!on),
+            i { if on { {sign("check")} } }
         }
     }
 }

@@ -2,15 +2,15 @@
 //! on a panel, tabs, and the strip along the bottom.
 
 use crate::action::{Action, Setting};
-use crate::arrange::{Arranged, Joined, ends, joined};
-use crate::label::{icon, label};
+use crate::arrange::{Arranged, Joined, Rule, ends, joined};
+use crate::label::{icon, label, label_width};
 use crate::paint::{Mark, Paint, Side};
 use crate::press::press;
-use crate::surface::surface;
+use crate::surface::{rule, surface};
 use crate::tokens::{Ink, Kit, Type, height, space, tone};
 use iced::advanced::text::IntoFragment;
 use iced::advanced::widget::Id;
-use iced::widget::{Row, Space, row};
+use iced::widget::{Column, Row, Space, row};
 use iced::{Alignment, Element, Length, Point, Rectangle, Size};
 use lucide_icons::Icon;
 use std::borrow::Cow;
@@ -31,6 +31,7 @@ pub fn cell<'a, Message: 'a>(
         ink: None,
         strong: false,
         bare: false,
+        tight: false,
         selected: false,
         on_press: None,
         id: None,
@@ -47,6 +48,7 @@ pub struct Cell<'a, Message> {
     ink: Option<Ink>,
     strong: bool,
     bare: bool,
+    tight: bool,
     selected: bool,
     on_press: Option<Message>,
     id: Option<Id>,
@@ -132,9 +134,33 @@ impl<'a, Message> Cell<'a, Message> {
     }
 }
 
+impl<Message> Cell<'_, Message> {
+    /// The air at its sides and between its parts, in units.
+    fn air(&self) -> (f32, f32) {
+        if self.tight {
+            (10.0, 6.0)
+        } else {
+            (space::EDGE, 10.0)
+        }
+    }
+
+    /// How wide it is as long as nothing of it is cut, in logical pixels.
+    fn whole(&self) -> f32 {
+        let kit = &self.kit;
+        let (side, gap) = self.air();
+        let sign = self.icon.map_or(0.0, |_| kit.px(17.0 + gap));
+        let note = self.note.as_ref().map_or(0.0, |(note, _)| {
+            label_width(kit, note, Type::Small) + kit.px(gap)
+        });
+        let name = label_width(kit, &self.name, Type::Body);
+        (sign + name + note + 2.0 * kit.px(side)).ceil()
+    }
+}
+
 impl<'a, Message: Clone + 'static> Cell<'a, Message> {
     fn view(self) -> Element<'a, Message> {
         let kit = self.kit.lit(self.selected);
+        let (side, gap) = self.air();
         let (bare, selected) = (self.bare, self.selected);
         let paint = move |hovered: bool, pressed: bool| {
             let fill = if pressed {
@@ -180,9 +206,9 @@ impl<'a, Message: Clone + 'static> Cell<'a, Message> {
             .push(sign)
             .push(name)
             .push(note)
-            .spacing(kit.px(10.0))
+            .spacing(kit.px(gap))
             .align_y(Alignment::Center);
-        let padding = kit.pad(0.0, space::EDGE);
+        let padding = kit.pad(0.0, side);
         let Some(message) = self.on_press else {
             return surface(paint(false, false), content)
                 .width(self.width)
@@ -249,6 +275,7 @@ pub fn tabs<'a, Message: 'a>(
         kit: *kit,
         cells: tabs.into_iter().collect(),
         trail: None,
+        room: f32::INFINITY,
     }
 }
 
@@ -257,6 +284,7 @@ pub struct Tabs<'a, Message> {
     kit: Kit,
     cells: Vec<Cell<'a, Message>>,
     trail: Option<Element<'a, Message>>,
+    room: f32,
 }
 
 crate::opaque_debug!(Tabs);
@@ -271,18 +299,61 @@ impl<'a, Message> Tabs<'a, Message> {
             ..self
         }
     }
+
+    /// Says how wide they can get, in logical pixels. Names that do not fit
+    /// move closer together then, and go on on a second line before any of
+    /// them is shortened.
+    #[must_use]
+    pub fn within(self, room: f32) -> Self {
+        Self { room, ..self }
+    }
+
+    /// Takes what air is needed from the cells, and returns how many of them
+    /// stand on a line.
+    fn settle(&mut self) -> usize {
+        let fit = |all: &[Cell<'a, Message>], room: f32| {
+            all.iter().map(|one| one.whole() + 1.0).sum::<f32>() <= room
+        };
+        let many = self.cells.len();
+        if many < 2 || fit(&self.cells, self.room) {
+            return many;
+        }
+        for one in &mut self.cells {
+            one.tight = true;
+        }
+        if fit(&self.cells, self.room) {
+            return many;
+        }
+        for one in &mut self.cells {
+            (one.tight, one.width) = (false, Length::Fill);
+        }
+        many.div_ceil(2)
+    }
 }
 
 impl<'a, Message: Clone + 'static> From<Tabs<'a, Message>>
     for Element<'a, Message>
 {
-    fn from(tabs: Tabs<'a, Message>) -> Self {
+    fn from(mut tabs: Tabs<'a, Message>) -> Self {
         let kit = tabs.kit;
-        let cells = joined(tabs.cells.into_iter().map(Element::from))
-            .line(tone::seam_strong())
-            .after()
-            .height(Length::Fill);
-        let cells = crate::focus::arrows(crate::focus::Walk::Across, cells);
+        let all = tabs.cells.len();
+        let many = tabs.settle().max(1);
+        let lines = all.div_ceil(many).max(1);
+        let tall = kit.px(height::BAR);
+        let mut cells = tabs.cells.into_iter();
+        let rows = (0..lines).map(|at| {
+            let row = joined(cells.by_ref().take(many).map(Element::from))
+                .line(tone::seam_strong());
+            let row = if lines > 1 { row.even() } else { row.after() };
+            let above = (at > 0).then(|| rule(tone::seam_strong()));
+            Column::new().push(above).push(row.height(tall)).into()
+        });
+        let cells = Column::with_children(rows);
+        let walk = match lines {
+            1 => crate::focus::Walk::Across,
+            _ => crate::focus::Walk::Around(many),
+        };
+        let cells = crate::focus::arrows(walk, cells);
         let trail: Element<'a, Message> = match tabs.trail {
             Some(trail) => surface(Paint::none(), trail)
                 .padding(iced::Padding::ZERO.right(kit.px(space::EDGE)))
@@ -295,7 +366,7 @@ impl<'a, Message: Clone + 'static> From<Tabs<'a, Message>>
             .height(Length::Fill);
         surface(Paint::fill(tone::track()), line)
             .width(Length::Fill)
-            .height(kit.px(height::BAR) + 2.0)
+            .height((tall + 1.0) * lines as f32 + 1.0)
             .padding([1.0, 0.0])
             .edge(Side::Top, tone::seam_strong())
             .edge(Side::Bottom, tone::seam_strong())
@@ -316,6 +387,7 @@ pub fn bar<'a, Message: 'a>(
         ink: Ink::Text,
         warm: false,
         tall: false,
+        whole: false,
         back: None,
         input: None,
         actions: Vec::new(),
@@ -331,6 +403,7 @@ pub struct Bar<'a, Message> {
     ink: Ink,
     warm: bool,
     tall: bool,
+    whole: bool,
     back: Option<Action<'a, Message>>,
     input: Option<Element<'a, Message>>,
     actions: Vec<Action<'a, Message>>,
@@ -345,6 +418,17 @@ impl<'a, Message> Bar<'a, Message> {
     pub fn note(self, note: impl IntoFragment<'a>) -> Self {
         Self {
             note: Some(note.into_fragment()),
+            ..self
+        }
+    }
+
+    /// Shows all of its remark: below the name where there is too little room
+    /// beside it. For one that somebody has to read, in a bar without a way
+    /// back or an input.
+    #[must_use]
+    pub fn whole(self) -> Self {
+        Self {
+            whole: true,
             ..self
         }
     }
@@ -438,10 +522,9 @@ impl<'a, Message: Clone + 'static> From<Bar<'a, Message>>
             (height::BAR, Type::Body, Paint::none())
         };
         let asks = bar.input.is_some();
-        let note = bar.note.filter(|_| !asks).map(|note| {
-            let note = label(&kit, note).size(Type::Small).ink(Ink::Dim);
-            note.fill().yields()
-        });
+        let note = bar.note.filter(|_| !asks);
+        let note =
+            note.map(|note| label(&kit, note).size(Type::Small).ink(Ink::Dim));
         // The input has a margin of its own.
         let edge = match (bar.back.is_some(), bar.name.is_empty()) {
             (_, true) if asks => 0.0,
@@ -449,11 +532,43 @@ impl<'a, Message: Clone + 'static> From<Bar<'a, Message>>
             _ => space::EDGE,
         };
         let name = label(&kit, bar.name).size(size).strong().ink(bar.ink);
+        let none = bar.actions.is_empty();
+        let gap = if none || bar.trail.is_none() {
+            0.0
+        } else {
+            kit.px(space::GAP)
+        };
+        let before = Row::new().push(bar.trail);
+        // The actions keep the keyboard when something comes before them.
+        let mut trail = Row::new()
+            .push(before.padding(iced::Padding::ZERO.right(gap)))
+            .align_y(Alignment::Center);
+        if none {
+            trail =
+                trail.push(Space::new().width(kit.px(space::EDGE)).height(1.0));
+        } else {
+            trail = trail.push(ending(bar.actions, setting));
+        }
+        let trail = trail.height(Length::Fill);
+        if bar.whole {
+            let note = note.unwrap_or_else(|| label(&kit, "")).lines(3);
+            let line = Arranged {
+                kit,
+                children: vec![name.into(), note.into(), trail.into()],
+                rule: named,
+                cells: None,
+            };
+            return surface(paint, line)
+                .width(Length::Fill)
+                .padding(iced::Padding::ZERO.left(kit.px(edge)).bottom(1.0))
+                .edge(Side::Bottom, seam)
+                .into();
+        }
         let words = surface(
             Paint::none(),
             Row::new()
                 .push(name)
-                .push(note)
+                .push(note.map(|note| note.fill().yields()))
                 .spacing(kit.px(space::GAP))
                 .align_y(Alignment::Center),
         )
@@ -474,24 +589,7 @@ impl<'a, Message: Clone + 'static> From<Bar<'a, Message>>
             .push(words)
             .push(bar.input)
             .height(Length::Fill);
-        let none = bar.actions.is_empty();
-        let gap = if none || bar.trail.is_none() {
-            0.0
-        } else {
-            kit.px(space::GAP)
-        };
-        let before = Row::new().push(bar.trail);
-        // The actions keep the keyboard when something comes before them.
-        let mut trail = Row::new()
-            .push(before.padding(iced::Padding::ZERO.right(gap)))
-            .align_y(Alignment::Center);
-        if none {
-            trail =
-                trail.push(Space::new().width(kit.px(space::EDGE)).height(1.0));
-        } else {
-            trail = trail.push(ending(bar.actions, setting));
-        }
-        let line = ends(lead, trail.height(Length::Fill)).height(Length::Fill);
+        let line = ends(lead, trail).height(Length::Fill);
         let line = if asks {
             line.keep(kit.px(140.0))
         } else {
@@ -536,6 +634,54 @@ pub fn foot<'a, Message: Clone + 'static>(
         .into()
 }
 
+/// Where the name of a part of a page, its remark and its right end go.
+///
+/// The remark has a line of its own below the name, or several, where there is
+/// too little room beside it. The right end is as high as both, and goes below
+/// them where the name needs its room.
+fn named(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
+    let &[name, note, trail] = sizes else {
+        return Vec::new();
+    };
+    let (gap, edge) = (kit.px(space::GAP), kit.px(space::EDGE));
+    // Without anything at the right end, only the edge of the page is there.
+    let aside = trail.width <= edge || name.width + gap + trail.width <= room;
+    let words = if aside {
+        (room - trail.width - gap).max(0.0)
+    } else {
+        (room - edge).max(0.0)
+    };
+    let beside = note.width <= 0.0 || name.width + gap + note.width <= words;
+    let under = if beside { 0.0 } else { note.height };
+    let tall = name.height + under;
+    let least = kit.px(height::BAR) - 1.0;
+    let high = if beside {
+        least
+    } else {
+        least.max(tall + 2.0 * kit.px(9.0))
+    };
+    let top = ((high - tall) / 2.0).round();
+    let at = |x: f32, y: f32, size: Size| {
+        let size = Size::new(size.width.min(words - x), size.height);
+        Rectangle::new(Point::new(x, y), size)
+    };
+    let remark = if beside {
+        let y = ((high - note.height) / 2.0).round();
+        at(name.width + gap, y, note)
+    } else {
+        at(0.0, top + name.height, note)
+    };
+    let wide = trail.width.min(room);
+    let (y, height) = if aside { (0.0, high) } else { (high, least) };
+    let end = Rectangle {
+        x: room - wide,
+        y,
+        width: wide,
+        height,
+    };
+    vec![at(0.0, top, name), remark, end]
+}
+
 /// Where a sentence, a remark and what belongs to the right end go.
 ///
 /// They share a line if they can. If not, the remark gets a line of its own
@@ -576,6 +722,42 @@ fn heading(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
     vec![first, remark, last]
 }
 
+/// The same for a remark that always lies below the sentence. The right end
+/// goes beside both of them as long as the sentence can be read there.
+fn beneath(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
+    let &[sentence, note, trail] = sizes else {
+        return Vec::new();
+    };
+    let (gap, air) = (kit.px(space::EDGE), kit.px(2.0));
+    let under = if note.width > 0.0 {
+        air + note.height
+    } else {
+        0.0
+    };
+    let tall = sentence.height + under;
+    let least = sentence.width.min(kit.px(200.0));
+    let aside = trail.width > 0.0 && least + gap + trail.width <= room;
+    let (words, high) = if aside {
+        (room - gap - trail.width, tall.max(trail.height))
+    } else {
+        (room, tall)
+    };
+    let top = ((high - tall) / 2.0).round();
+    let line = |y: f32, size: Size| {
+        let size = Size::new(size.width.min(words), size.height);
+        Rectangle::new(Point::new(0.0, y), size)
+    };
+    let last = if aside {
+        let y = ((high - trail.height) / 2.0).round();
+        Rectangle::new(Point::new(room - trail.width, y), trail)
+    } else {
+        let size = Size::new(trail.width.min(room), trail.height);
+        Rectangle::new(Point::new(0.0, high + kit.px(space::GAP)), size)
+    };
+    let below = top + sentence.height + air;
+    vec![line(top, sentence), line(below, note), last]
+}
+
 /// The one sentence on top of a page: its name, or how things are.
 pub fn statement<'a, Message: 'a>(
     kit: &Kit,
@@ -587,6 +769,7 @@ pub fn statement<'a, Message: 'a>(
         note: None,
         trail: None,
         wide: false,
+        below: false,
     }
 }
 
@@ -597,6 +780,7 @@ pub struct Statement<'a, Message> {
     note: Option<(Cow<'a, str>, Ink)>,
     trail: Option<Element<'a, Message>>,
     wide: bool,
+    below: bool,
 }
 
 crate::opaque_debug!(Statement);
@@ -620,6 +804,16 @@ impl<'a, Message> Statement<'a, Message> {
         }
     }
 
+    /// Puts the remark below the sentence, however much room there is beside
+    /// it. For the name of one thing with a line about it.
+    #[must_use]
+    pub fn below(self) -> Self {
+        Self {
+            below: true,
+            ..self
+        }
+    }
+
     /// Lets the right end lie at the edge of the page however wide it is, for
     /// a page whose content fills all of it, such as a wall of cards.
     #[must_use]
@@ -639,11 +833,16 @@ impl<'a, Message: 'a> From<Statement<'a, Message>> for Element<'a, Message> {
         let none = (Cow::Borrowed(""), Ink::Dim);
         let (note, ink) = statement.note.unwrap_or(none);
         let note = label(&kit, note).ink(ink);
+        let (rule, note): (Rule, _) = if statement.below {
+            (beneath, note.lines(3))
+        } else {
+            (heading, note)
+        };
         let trail = statement.trail.unwrap_or_else(|| Space::new().into());
         let line = Arranged {
             kit,
             children: vec![sentence.into(), note.into(), trail],
-            rule: heading,
+            rule,
             cells: None,
         };
         let line = surface(Paint::none(), line);
@@ -666,6 +865,42 @@ impl<'a, Message: 'a> From<Statement<'a, Message>> for Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_remark_of_a_part_is_read_beside_or_below_its_name() {
+        for scale in [1.0, 1.5] {
+            let kit = Kit::new(scale);
+            let sizes = [(110.0, 20.0), (300.0, 20.0), (150.0, 32.0)]
+                .map(|(wide, tall)| Size::new(wide * scale, tall * scale));
+            let whole = sizes.map(|size| size.width);
+            let at = |room: f32| {
+                let places = named(&kit, &sizes, room * scale);
+                let all: [Rectangle; 3] = places.try_into().unwrap();
+                assert_eq!(all[2].x + all[2].width, room * scale);
+                all
+            };
+            let [name, note, trail] = at(584.0);
+            assert_eq!([name, note, trail].map(|one| one.width), whole);
+            assert!(note.x > name.x + name.width && note.y == name.y);
+            assert!(note.x + note.width < trail.x);
+            assert_eq!(trail.height, kit.px(height::BAR) - 1.0);
+
+            let [name, note, trail] = at(583.0);
+            assert_eq!([name, note, trail].map(|one| one.width), whole);
+            assert_eq!((note.x, note.y), (0.0, name.y + name.height));
+            assert!(trail.height > note.y + note.height);
+            assert!(trail.y == 0.0 && trail.height > kit.px(height::BAR));
+            // What is wider than that goes on on another line.
+            let [_, note, trail] = at(410.0);
+            assert_eq!(note.width, kit.px(248.0));
+            assert!(note.width < trail.x);
+            // A name is never cut for what belongs to the right end.
+            let [name, note, trail] = at(270.0);
+            assert_eq!([name.width, trail.width], [whole[0], whole[2]]);
+            assert_eq!(note.width, kit.px(252.0));
+            assert!(trail.y >= note.y + note.height);
+        }
+    }
 
     #[test]
     fn a_remark_gets_a_line_of_its_own_before_it_is_cut() {

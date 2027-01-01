@@ -6,7 +6,7 @@ use crate::label::{draw_icon, label};
 use crate::mesh::Shape;
 use crate::paint::{self, Mark, Paint, Side};
 use crate::surface::surface;
-use crate::tokens::{Ink, Kit, Type, tone};
+use crate::tokens::{Ink, Kit, Type, space, tone};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay,
@@ -66,8 +66,13 @@ pub fn artwork<'a, Message: 'a>(
             .into(),
         None => surface(
             Paint::none(),
-            label(kit, words).size(Type::Small).ink(Ink::Dim),
+            label(kit, words)
+                .size(Type::Small)
+                .ink(Ink::Dim)
+                .lines(2)
+                .center(),
         )
+        .padding(kit.pad(0.0, space::TINY))
         .fill()
         .center()
         .into(),

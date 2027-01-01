@@ -228,6 +228,8 @@ pub fn entry<'a, Message: 'a>(
         icon: None,
         detail: None,
         aside: None,
+        counts: false,
+        whole: false,
         selected: false,
         first: false,
         progress: None,
@@ -245,6 +247,8 @@ pub struct Entry<'a, Message> {
     icon: Option<Icon>,
     detail: Option<(Cow<'a, str>, Ink)>,
     aside: Option<(Cow<'a, str>, Cow<'a, str>)>,
+    counts: bool,
+    whole: bool,
     selected: bool,
     first: bool,
     progress: Option<f32>,
@@ -292,6 +296,29 @@ impl<'a, Message> Entry<'a, Message> {
     ) -> Self {
         Self {
             aside: Some((above.into_fragment(), below.into_fragment())),
+            ..self
+        }
+    }
+
+    /// The same for a number that matters as much as the name.
+    #[must_use]
+    pub fn counted(
+        self,
+        above: impl IntoFragment<'a>,
+        below: impl IntoFragment<'a>,
+    ) -> Self {
+        Self {
+            counts: true,
+            ..self.aside(above, below)
+        }
+    }
+
+    /// Shows all of its detail, on a second line if it needs one. For one that
+    /// somebody has to read.
+    #[must_use]
+    pub fn whole(self) -> Self {
+        Self {
+            whole: true,
             ..self
         }
     }
@@ -350,19 +377,27 @@ impl<'a, Message: Clone + 'static> From<Entry<'a, Message>>
 {
     fn from(entry: Entry<'a, Message>) -> Self {
         let kit = entry.kit.lit(entry.selected);
+        let lines = if entry.whole { 2 } else { 1 };
         let detail = entry.detail.map(|(detail, ink)| {
-            label(&kit, detail).size(Type::Small).ink(ink).fill()
+            let detail = label(&kit, detail).size(Type::Small).ink(ink);
+            detail.lines(lines).fill()
         });
         let words = Column::new()
             .push(label(&kit, entry.name).strong().fill())
             .push(detail)
             .width(Length::Fill);
+        // However many lines it takes, they keep off the lines around it.
+        let air = if entry.whole { space::SMALL } else { 0.0 };
+        let words = words.padding(kit.pad(air, 0.0));
         let aside = entry.aside.map(|(above, below)| {
-            column![
-                label(&kit, above).size(Type::Small).ink(Ink::Dim),
-                label(&kit, below).size(Type::Small).ink(Ink::Dim),
-            ]
-            .align_x(Alignment::End)
+            let above = label(&kit, above).size(Type::Small);
+            let above = if entry.counts {
+                above.strong().ink(Ink::Text)
+            } else {
+                above.ink(Ink::Dim)
+            };
+            column![above, label(&kit, below).size(Type::Small).ink(Ink::Dim),]
+                .align_x(Alignment::End)
         });
         let sign = entry.icon.map(|sign| icon(&kit, sign).ink(Ink::Dim));
         let content = Row::new()

@@ -23,11 +23,11 @@ pub(super) fn view(bench: Bench) -> Parts {
                     let control=if button.danger{control.danger()}else if button.lead{control.lead()}else{control};
                     control.on_press(Message::Broadcast(button.action)).view(bench)
                 });
-                rsx!{ div{class:"group",style:"flex-wrap:wrap; gap:8px", {items}}}
+                rsx!{ div{class:"group", {items}}}
             }
             Line::Switch(name,on,edit)=>{
                 let control=switch(&name,on,false,move |_|bench.act(Message::Broadcast(edit.clone())));
-                rsx!{ div{key:"toggle-{i}",class:"group",style:"justify-content:space-between; gap:12px",
+                rsx!{ div{key:"toggle-{i}",class:"group turn",
                     span{"{name}"}{control}
                 }}
             }
@@ -42,6 +42,6 @@ pub(super) fn view(bench: Bench) -> Parts {
         }
     });
     Parts::new(rsx! {
-        div{class:"scroll form",div{style:"display:grid; gap:14px; max-width:720px; padding:20px; width:100%; box-sizing:border-box", {rows}}}
+        div{class:"scroll form broadcast",div{{rows}}}
     })
 }

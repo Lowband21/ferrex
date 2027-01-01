@@ -1,7 +1,9 @@
 //! The console in a window without a window: fed with answers as a server
 //! gives them, pressed like a person would, and drawn page by page.
 //!
-//! Set `FERREX_CONSOLE_PICTURES` to a folder to keep what was drawn.
+//! Set `FERREX_CONSOLE_PICTURES` to a folder to keep what was drawn, and
+//! `FERREX_CONSOLE_ART` to one with pictures, whose names are the numbers of
+//! what they are of, to see them there.
 
 use ferrex_console::{
     access::Access,
@@ -14,16 +16,18 @@ use ferrex_console::{
     },
     desk::{self, Message as Do, Place, Subject, Tab},
     libraries::Edit as Change,
+    origins::{OVERVIEW, Waits},
     page::{MENU, Page},
     people::Edit,
     question::Question,
     sample::{
         NOW, answer, changes, connections, coverage, devices, history, jobs,
-        key, libraries, news, offers, only_people, only_reads, origins, people,
-        place, poster, reply, settings, shares, statistics,
+        key, libraries, news, offers, only_people, only_reads, origins,
+        overview, people, place, poster, reply, settings, shares, statistics,
+        unclear,
     },
     sharing::draft as share,
-    sources::{draft, rules},
+    sources::{catalogue, draft, rules, viewers::Who},
 };
 use ferrex_player_console::{Effect, Message, Window};
 use ferrex_player_kit::{Kit, Panes, focus};
@@ -75,8 +79,12 @@ fn desk() -> Window {
         act(&mut desk, message);
     }
     if let Some(folder) = std::env::var_os("FERREX_CONSOLE_ART") {
-        for number in 1..=5_u128 {
-            let file = PathBuf::from(&folder).join(format!("{number}.jpg"));
+        for file in std::fs::read_dir(folder).unwrap() {
+            let file = file.unwrap().path();
+            let name = file.file_stem().and_then(|name| name.to_str());
+            let Some(number) = name.and_then(|name| name.parse().ok()) else {
+                continue;
+            };
             let picture = Handle::from_bytes(std::fs::read(file).unwrap());
             let wide = activity::picture(Uuid::from_u128(number));
             for address in [poster(number), wide] {
@@ -372,85 +380,163 @@ fn tour(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     act(&mut desk, Do::Answered(Ask::Connections, nothing));
     show("connections-first", &desk, &kit, usual);
 
-    act(&mut desk, Do::Open(Page::Sources));
-    show("sources", &desk, &kit, usual);
-    show("sources-small", &desk, &kit, Size::new(900.0, 640.0));
-    let [north, _, old] = [0, 1, 2].map(|at| origins()[at].id);
-    act(&mut desk, Do::Look(Subject::Source(north)));
-    show("sources-one", &desk, &kit, usual);
-    act(&mut desk, Do::Look(Subject::Source(old)));
-    show("sources-viewers", &desk, &kit, usual);
-    act(&mut desk, Do::WriteSource(Some(old)));
-    show("sources-change", &desk, &kit, usual);
-    act(&mut desk, Do::WriteSource(None));
-    for (blank, text) in [
-        (draft::Blank::Address, "http://tv.example.org:8080"),
-        (draft::Blank::User, "anna"),
-        (draft::Blank::Password, "open sesame"),
-    ] {
-        act(&mut desk, Do::EditSource(draft::Edit(blank, text.into())));
-    }
-    go(&mut desk, Do::TrySource);
-    show("sources-new", &desk, &kit, usual);
-    act(&mut desk, Do::Close);
-    go(&mut desk, Do::OpenSource(north, Tab::Catalogue));
-    show("sources-catalogue", &desk, &kit, usual);
-    show(
-        "sources-catalogue-small",
-        &desk,
-        &kit,
-        Size::new(900.0, 640.0),
-    );
-    go(&mut desk, Do::Look(Subject::Offer(offers()[3].id)));
-    show("sources-title", &desk, &kit, usual);
-    go(&mut desk, Do::OpenSource(north, Tab::Taking));
-    show("sources-rules", &desk, &kit, usual);
-    show("sources-rules-small", &desk, &kit, Size::new(900.0, 640.0));
-    act(&mut desk, Do::Taking(rules::Action::Add(true)));
-    let edit = rules::Edit::Extent(rules::Extent::All);
-    act(&mut desk, Do::Taking(rules::Action::Edit(2, edit)));
-    go(&mut desk, Do::Taking(rules::Action::Preview));
-    show("sources-preview", &desk, &kit, Size::new(1440.0, 1500.0));
-    act(&mut desk, Do::Taking(rules::Action::Discard));
-    act(&mut desk, Do::Look(Subject::Source(origins()[3].id)));
-    show("sources-friend", &desk, &kit, usual);
-    act(&mut desk, Do::JoinServer);
-    show("sources-invitation", &desk, &kit, usual);
-    act(&mut desk, Do::Close);
-    let [ben, clara, over] = [0, 1, 2].map(|at| shares()[at].id);
-    go(&mut desk, Do::Look(Subject::Share(ben)));
-    show("shared", &desk, &kit, Size::new(1440.0, 1100.0));
-    act(&mut desk, Do::WriteShare(Some(ben)));
-    act(&mut desk, Do::EditShare(share::Edit::Find("he".into())));
-    go(&mut desk, Do::FindToShare);
-    show("shared-change", &desk, &kit, Size::new(1440.0, 1700.0));
-    act(&mut desk, Do::Close);
-    go(&mut desk, Do::Look(Subject::Share(clara)));
-    show("shared-asks", &desk, &kit, usual);
-    show("shared-small", &desk, &kit, Size::new(900.0, 640.0));
-    go(&mut desk, Do::Look(Subject::Share(over)));
-    show("shared-over", &desk, &kit, usual);
-    act(&mut desk, Do::WriteShare(None));
-    for edit in [
-        share::Edit::Text(share::Blank::Name, "Dana".into()),
-        share::Edit::Library(libraries().all[1].id, true),
-    ] {
-        act(&mut desk, Do::EditShare(edit));
-    }
-    go(&mut desk, Do::SaveShare);
-    show("shared-link", &desk, &kit, usual);
-    act(&mut desk, Do::Close);
-    act(&mut desk, Do::Tab(Tab::Taking));
-    act(&mut desk, Do::Taking(rules::Action::Discard));
-    act(&mut desk, Do::Open(Page::Sources));
-    let nothing = ok(&Vec::<()>::new());
-    act(&mut desk, Do::Answered(Ask::Sources, nothing));
-    show("sources-first", &desk, &kit, usual);
+    with_others(&mut desk, &kit, &mut show);
 
     for page in [Page::Metadata, Page::Network] {
         act(&mut desk, Do::Open(page));
         show(page.name(), &desk, &kit, usual);
     }
+}
+
+/// Sources and shares, from the list to the end of what can be done there,
+/// and the titles of sources that nobody can be sure about.
+fn with_others(
+    desk: &mut Window,
+    kit: &Kit,
+    show: &mut impl FnMut(&str, &Window, &Kit, Size),
+) {
+    let small = ("-small", Size::new(900.0, 640.0));
+    let wide = ("-wide", Size::new(3440.0, 1440.0));
+    let (small, all) = ([small], [small, wide]);
+    let mut show = |name: &str, desk: &Window, also: &[(&str, Size)]| {
+        show(name, desk, kit, Size::new(1440.0, 900.0));
+        for (end, size) in also {
+            show(&format!("{name}{end}"), desk, kit, *size);
+        }
+    };
+    let [north, shelf, old, berg] = [0, 1, 2, 3].map(|at| origins()[at].id);
+    go(desk, Do::Open(Page::Sources));
+    go(desk, Do::OpenSource(north, Tab::Sources));
+    show("source", desk, &all);
+    let mut off = origins();
+    off[0].enabled = false;
+    let mut resting = overview(north);
+    resting.waits = Some(Waits {
+        films: 549,
+        series: 87,
+        titles: resting.newest.clone(),
+    });
+    let about = OVERVIEW.replace("{id}", &north.to_string());
+    for effect in act(desk, Do::Answered(Ask::Sources, ok(&off))) {
+        match effect {
+            desk::Effect::Ask(request) if request.path.starts_with(&about) => {
+                act(desk, Do::Answered(request.ask, ok(&resting)));
+            }
+            other => settle(desk, vec![other]),
+        }
+    }
+    let told = desk.console.sources.overview.as_ref().unwrap();
+    assert!(told.waits.is_some(), "its films wait until it is on again");
+    show("source-off", desk, &small);
+    go(desk, Do::Answered(Ask::Sources, ok(&origins())));
+
+    go(desk, Do::OpenSource(north, Tab::Catalogue));
+    show("source-catalogue", desk, &all);
+    let titles = offers(north);
+    for one in &titles[..3] {
+        let tick = catalogue::Action::Tick(one.id, true);
+        act(desk, Do::Catalogue(tick));
+    }
+    show("source-chosen", desk, &small);
+    act(desk, Do::Catalogue(catalogue::Action::Clear));
+    let first = titles.iter().find(|one| one.title == "Annihilation");
+    let clear = first.unwrap().id;
+    go(desk, Do::Look(Subject::Offer(clear)));
+    show("source-title", desk, &all);
+    // It can still be another film than the one it counts as.
+    go(desk, Do::Unclear(Some(north), Some(clear)));
+    let other = desk.console.review.titles()[1].tmdb;
+    act(desk, Do::ChooseTitle(other));
+    show("review-source-clear", desk, &small);
+    go(desk, Do::Unclear(None, None));
+    show("review-source", desk, &all);
+    act(desk, Do::Also(unclear()[1].id.to_string()));
+    show("review-source-together", desk, &[]);
+
+    let rule = |edit| Do::Taking(rules::Action::Edit(0, edit));
+    go(desk, Do::OpenSource(north, Tab::Taking));
+    show("source-rules", desk, &all);
+    go(desk, rule(rules::Edit::Section("4".into(), true)));
+    go(desk, rule(rules::Edit::Height(Some(1_080))));
+    show("source-rules-changed", desk, &all);
+    go(desk, Do::Taking(rules::Action::Whole(true)));
+    show("source-rules-whole", desk, &[]);
+    go(desk, Do::Taking(rules::Action::Discard));
+    go(desk, Do::OpenSource(north, Tab::Viewers));
+    show("source-viewers", desk, &small);
+    go(desk, Do::WriteSource(Some(north)));
+    show("source-change", desk, &small);
+    go(desk, Do::Close);
+    go(desk, Do::OpenSource(old, Tab::Sources));
+    show("source-refused", desk, &all);
+
+    act(desk, Do::WriteSource(None));
+    for (blank, text) in [
+        (draft::Blank::Address, "http://tv.example.org:8080"),
+        (draft::Blank::User, "anna"),
+        (draft::Blank::Password, "open sesame"),
+    ] {
+        act(desk, Do::EditSource(draft::Edit(blank, text.into())));
+    }
+    go(desk, Do::TrySource);
+    show("source-new", desk, &small);
+    go(desk, Do::Close);
+    // No rule says yet where its titles go, so somebody does.
+    go(desk, Do::OpenSource(shelf, Tab::Catalogue));
+    let some = desk.console.sources.catalogue.offers().iter().take(3);
+    for id in some.map(|one| one.id).collect::<Vec<_>>() {
+        act(desk, Do::Catalogue(catalogue::Action::Tick(id, true)));
+    }
+    show("source-chosen-into", desk, &all);
+    act(desk, Do::Catalogue(catalogue::Action::Clear));
+    go(desk, Do::OpenSource(shelf, Tab::Sources));
+    show("source-first-empty", desk, &[]);
+    for section in ["1", "4"] {
+        go(desk, rule(rules::Edit::Section(section.into(), true)));
+    }
+    let films = libraries().all.into_iter().find(|one| one.name == "Films");
+    go(desk, rule(rules::Edit::Library(films.unwrap().id)));
+    show("source-first", desk, &all);
+    go(desk, Do::Taking(rules::Action::Discard));
+    act(desk, Do::JoinServer);
+    show("friend-new", desk, &small);
+    go(desk, Do::Close);
+    go(desk, Do::OpenSource(berg, Tab::Sources));
+    show("friend", desk, &small);
+
+    let [mira, theo, dana, ended] = [0, 1, 2, 3].map(|at| shares()[at].id);
+    go(desk, Do::OpenShare(mira, Tab::Shared));
+    show("share", desk, &all);
+    go(desk, Do::OpenShare(mira, Tab::Given));
+    show("share-given", desk, &all);
+    go(desk, Do::EditShare(share::Edit::Height(None)));
+    act(desk, Do::EditShare(share::Edit::Find("he".into())));
+    go(desk, Do::FindToShare);
+    show("share-change", desk, &small);
+    go(desk, Do::Close);
+    go(desk, Do::OpenShare(theo, Tab::Shared));
+    show("share-asks", desk, &small);
+    go(desk, Do::OpenShare(dana, Tab::Shared));
+    show("share-invited", desk, &[]);
+    go(desk, Do::OpenShare(ended, Tab::Shared));
+    show("share-over", desk, &[]);
+    go(desk, Do::WriteShare(None));
+    for edit in [
+        share::Edit::Text(share::Blank::Name, "Dana".into()),
+        share::Edit::Library(libraries().all[0].id, true),
+    ] {
+        go(desk, Do::EditShare(edit));
+    }
+    show("share-new", desk, &small);
+    go(desk, Do::SaveShare);
+    show("share-link", desk, &small);
+    go(desk, Do::Close);
+
+    go(desk, Do::Open(Page::Sources));
+    for ask in [Ask::Sources, Ask::Shares] {
+        act(desk, Do::Answered(ask, ok(&Vec::<()>::new())));
+    }
+    show("sources-none", desk, &all);
 }
 
 /// Something that a part of a page explains.
@@ -1068,47 +1154,82 @@ fn a_folder_without_a_library_gets_one() {
     assert_eq!(draft.folders, ["/mnt/media/anime"]);
 }
 
-#[test]
-fn a_title_is_taken_and_rules_are_saved_once_somebody_has_seen_them() {
-    let mut stage = Stage::new(1440.0, 1500.0);
-    let mut desk = desk();
-    let follow = |desk: &mut Window, effects: Vec<Effect>| {
-        let effects = effects.into_iter().filter_map(|effect| match effect {
-            Effect::Desk(effect) => Some(effect),
-            Effect::KeepPanes(_) => None,
-        });
-        settle(desk, effects.collect());
-    };
-    press(&mut stage, &mut desk, "Sources");
-    assert_eq!(desk.page(), Page::Sources);
-    let north = format!("/api/v1/admin/origins/{}", origins()[0].id);
-    press(&mut stage, &mut desk, "North TV");
-    let effects = press(&mut stage, &mut desk, "Look again now");
-    assert_eq!(asked(&effects), [format!("POST {north}/refresh")]);
-    let effects = press(&mut stage, &mut desk, "Only these accounts");
-    assert_eq!(asked(&effects), [format!("PUT {north}/audience")]);
-    let effects = press(&mut stage, &mut desk, "Catalogue");
-    follow(&mut desk, effects);
-    press(&mut stage, &mut desk, "Thief (1981)");
-    let effects = press(&mut stage, &mut desk, "Take it");
-    let thief = offers()[4].id;
-    assert_eq!(asked(&effects), [format!("PUT {north}/offers/{thief}")]);
-    // What nobody can name asks for it.
-    let effects = press(&mut stage, &mut desk, "The Fall (2008)");
-    follow(&mut desk, effects);
-    let effects = press(&mut stage, &mut desk, "The Fall (2006)");
-    let fall = offers()[3].id;
-    assert_eq!(asked(&effects), [format!("PUT {north}/offers/{fall}")]);
+/// Lets the server answer what a press has caused.
+fn follow(desk: &mut Window, effects: Vec<Effect>) {
+    let effects = effects.into_iter().filter_map(|effect| match effect {
+        Effect::Desk(effect) => Some(effect),
+        Effect::KeepPanes(_) => None,
+    });
+    settle(desk, effects.collect());
+}
 
-    let effects = press(&mut stage, &mut desk, "Rules");
+#[test]
+fn titles_are_taken_and_rules_count_once_somebody_has_seen_what_they_do() {
+    let mut stage = Stage::new(1440.0, 1100.0);
+    let mut desk = desk();
+    let mut press = |desk: &mut Window, name: &str| {
+        let effects = press(&mut stage, desk, name);
+        let asks = asked(&effects);
+        follow(desk, effects);
+        asks
+    };
+    press(&mut desk, "Sources");
+    assert_eq!(desk.page(), Page::Sources);
+    let id = origins()[0].id;
+    let north = format!("/api/v1/admin/origins/{id}");
+    press(&mut desk, "North TV");
+    let look = press(&mut desk, "Look again");
+    assert_eq!(look, [format!("POST {north}/refresh")]);
+
+    press(&mut desk, "Catalogue");
+    press(&mut desk, "Annihilation");
+    let titles = offers(id);
+    let title = titles.iter().find(|one| one.title == "Annihilation");
+    let title = title.unwrap().id;
+    let out = press(&mut desk, "Leave it out");
+    assert_eq!(out, [format!("PUT {north}/offers/{title}")]);
+
+    // Somebody changes a rule, and sees what that does before it counts.
+    press(&mut desk, "Rules");
+    press(&mut desk, "New releases and 4K films");
+    let asks = press(&mut desk, "1080p");
+    let preview = format!("POST {north}/rules/preview");
+    assert!(asks.contains(&preview), "{asks:?}");
+    assert_eq!(press(&mut desk, "Apply"), [format!("PUT {north}/rules")]);
+}
+
+/// What nobody can name is compared with what it could be.
+#[test]
+fn a_title_of_a_source_gets_its_film_in_review() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut desk = desk();
+    go(&mut desk, Do::Open(Page::Review));
+    let effects = press(&mut stage, &mut desk, "From sources");
     follow(&mut desk, effects);
-    assert!(press(&mut stage, &mut desk, "Classics").is_empty());
-    assert!(press(&mut stage, &mut desk, "Save").is_empty(), "not yet");
-    let effects = press(&mut stage, &mut desk, "Preview");
-    assert_eq!(asked(&effects), [format!("POST {north}/rules/preview")]);
-    follow(&mut desk, effects);
-    let effects = press(&mut stage, &mut desk, "Save");
-    assert_eq!(asked(&effects), [format!("PUT {north}/rules")]);
+    let kit = Kit::new(USUAL);
+    for words in ["At North TV", "EN | The Fall 4K", "Would add 4K"] {
+        assert!(stage.find(desk.view(&kit), words).is_some(), "{words}");
+    }
+    let path = "Copy the path";
+    assert!(stage.find(desk.view(&kit), path).is_none(), "it is no file");
+    let effects = press(&mut stage, &mut desk, "Use The Fall (2006)");
+    let (north, fall) = (origins()[0].id, unclear()[0].id);
+    let decides = format!("PUT /api/v1/admin/origins/{north}/offers/{fall}");
+    assert_eq!(asked(&effects), [decides]);
+}
+
+#[test]
+fn only_some_people_watch_from_a_source() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut desk = desk();
+    let id = origins()[0].id;
+    go(&mut desk, Do::OpenSource(id, Tab::Viewers));
+    let guest = people().accounts[3].clone();
+    let effects = press(&mut stage, &mut desk, &guest.name);
+    let audience = format!("PUT /api/v1/admin/origins/{id}/audience");
+    assert_eq!(asked(&effects), [audience]);
+    let may = Do::LetWatch(id, Who::Account(guest.id, true));
+    assert!(desk.may(&may));
 }
 
 /// Until its owner has agreed, there is one thing to do about a friend's
@@ -1117,17 +1238,25 @@ fn a_title_is_taken_and_rules_are_saved_once_somebody_has_seen_them() {
 fn a_friend_who_has_not_agreed_yet_can_only_be_asked() {
     let mut stage = Stage::new(1440.0, 900.0);
     let mut desk = desk();
-    press(&mut stage, &mut desk, "Sources");
     let there = |stage: &mut Stage, desk: &Window, name: &str| {
         stage.find(desk.view(&Kit::new(1.0)), name).is_some()
     };
     let [north, _, _, berg] = [0, 1, 2, 3].map(|at| origins()[at].clone());
-    press(&mut stage, &mut desk, &north.name);
-    assert!(there(&mut stage, &desk, "Only these accounts"));
-    press(&mut stage, &mut desk, &berg.name);
-    assert!(there(&mut stage, &desk, "314 159"));
-    assert!(!there(&mut stage, &desk, "Only these accounts"));
-    assert!(!there(&mut stage, &desk, "Its titles"));
+    let parts = ["Catalogue", "Rules", "Who may watch"];
+    let effects = press(&mut stage, &mut desk, "Sources");
+    follow(&mut desk, effects);
+    let effects = press(&mut stage, &mut desk, &north.name);
+    follow(&mut desk, effects);
+    for part in parts {
+        assert!(there(&mut stage, &desk, part), "{part}");
+    }
+    let effects = press(&mut stage, &mut desk, &berg.name);
+    follow(&mut desk, effects);
+    for part in parts.into_iter().chain(["Disconnect", "Change"]) {
+        assert!(!there(&mut stage, &desk, part), "{part}");
+    }
+    assert!(there(&mut stage, &desk, "What happens next"));
+    assert!(there(&mut stage, &desk, "Give it up"));
     let effects = press(&mut stage, &mut desk, "Ask again now");
     let berg = format!("POST /api/v1/admin/origins/{}/refresh", berg.id);
     assert_eq!(asked(&effects), [berg]);
@@ -1135,48 +1264,39 @@ fn a_friend_who_has_not_agreed_yet_can_only_be_asked() {
 
 #[test]
 fn a_friend_is_let_in_and_another_one_invited() {
-    let mut stage = Stage::new(1440.0, 1700.0);
+    let mut stage = Stage::new(1440.0, 1100.0);
     let mut desk = desk();
-    let follow = |desk: &mut Window, effects: Vec<Effect>| {
-        let effects = effects.into_iter().filter_map(|effect| match effect {
-            Effect::Desk(effect) => Some(effect),
-            Effect::KeepPanes(_) => None,
+    let mut press = |desk: &mut Window, name: &str| {
+        let effects = press(&mut stage, desk, name);
+        let asks = asked(&effects);
+        let copied = effects.iter().find_map(|one| match one {
+            Effect::Desk(desk::Effect::Copy(text)) => Some(text.clone()),
+            _ => None,
         });
-        settle(desk, effects.collect());
+        follow(desk, effects);
+        (asks, copied)
     };
-    press(&mut stage, &mut desk, "Sources");
-    let effects = press(&mut stage, &mut desk, "Shared");
-    follow(&mut desk, effects);
-    let effects = press(&mut stage, &mut desk, "Clara");
-    follow(&mut desk, effects);
-    let clara = format!("/api/v1/admin/shares/{}", shares()[1].id);
-    let effects = press(&mut stage, &mut desk, "Let it in");
-    assert_eq!(asked(&effects), [format!("POST {clara}/agree")]);
+    press(&mut desk, "Sources");
+    press(&mut desk, "Theo");
+    let theo = format!("/api/v1/admin/shares/{}", shares()[1].id);
+    let (asks, _) = press(&mut desk, "They are the same, let Theo in");
+    assert_eq!(asks, [format!("POST {theo}/agree")]);
 
-    let effects = press(&mut stage, &mut desk, "Share with a friend");
-    follow(&mut desk, effects);
-    press(&mut stage, &mut desk, "Long evenings");
+    press(&mut desk, "Share");
     let name = share::Edit::Text(share::Blank::Name, "Dana".into());
-    act(&mut desk, Do::EditShare(name));
-    let effects = press(&mut stage, &mut desk, "Make an invitation");
-    assert_eq!(asked(&effects), ["POST /api/v1/admin/shares"]);
-    follow(&mut desk, effects);
+    go(&mut desk, Do::EditShare(name));
+    press(&mut desk, "Films");
+    let (asks, _) = press(&mut desk, "Make the invitation");
+    assert_eq!(asks, ["POST /api/v1/admin/shares"]);
     // It is there until somebody has copied it, whatever they do meanwhile.
-    press(&mut stage, &mut desk, "Jobs");
-    press(&mut stage, &mut desk, "Sources");
-    press(&mut stage, &mut desk, "Shared");
-    let effects = press(&mut stage, &mut desk, "Copy");
-    let is_link = |one: &Effect| {
-        let Effect::Desk(desk::Effect::Copy(text)) = one else {
-            return false;
-        };
-        text.starts_with("ferrex://share/")
-    };
-    assert!(effects.iter().any(is_link));
+    press(&mut desk, "Jobs");
+    press(&mut desk, "Sources");
+    press(&mut desk, "Dana");
+    let (_, copied) = press(&mut desk, "Copy the link");
+    let link = copied.expect("something to send");
+    assert!(link.starts_with("ferrex://share/"), "{link}");
     let said = desk.console.notices().last().map(|one| &*one.text);
     assert_eq!(said, Some("Copied"), "nobody can see it here again");
-    press(&mut stage, &mut desk, "Done");
-    assert_eq!(desk.share, None);
 }
 
 #[test]

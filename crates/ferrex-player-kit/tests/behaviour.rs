@@ -16,9 +16,9 @@ use ferrex_player_kit::workbench::{
     Room, inspector_seam, list_seam, workbench,
 };
 use ferrex_player_kit::{
-    Icon, Kit, above, action, alone, artwork, attention, bar, cell, changes,
-    choice, decision, dialog, ends, focus, framed, item, label, menu,
-    notice::News, on_picture, over, picture, pin, popup, press, reaching,
+    Icon, Ink, Kit, above, action, alone, artwork, attention, bar, cell,
+    changes, choice, decision, dialog, ends, entry, focus, framed, item, label,
+    menu, notice::News, on_picture, over, picture, pin, popup, press, reaching,
     ruled, scroll, segments, setting, slider, split, statement, surface,
     switch, table, tabs, toast, tone, wheel,
 };
@@ -1883,6 +1883,35 @@ fn what_stands_beside_tabs_comes_and_goes_without_them() {
 }
 
 #[test]
+fn tabs_move_together_and_onto_a_second_line_before_they_are_cut() {
+    const NAMES: [&str; 4] =
+        ["What it brings", "Catalogue", "Rules", "Who may watch"];
+    let view = |room: f32| -> Element<'static, Said> {
+        let kit = kit();
+        let tab = |(at, name): (usize, &'static str)| {
+            cell(&kit, name).id(name).on_press(Said::Number(at))
+        };
+        let all = NAMES.into_iter().enumerate().map(tab);
+        Column::new().push(tabs(&kit, all).within(room)).into()
+    };
+    let mut stage = Stage::new(700.0, 200.0);
+    let mut places = |room: f32| {
+        stage.reset(Size::new(room, 200.0));
+        NAMES.map(|name| stage.find(view(room), Id::new(name)).unwrap())
+    };
+    let (wide, close, two) = (places(700.0), places(430.0), places(320.0));
+    for at in 0..4 {
+        assert_eq!((wide[at].y, close[at].y), (wide[0].y, wide[0].y));
+        assert!(close[at].width < wide[at].width, "{}", NAMES[at]);
+    }
+    assert!(close[3].x + close[3].width <= 430.0);
+    assert_eq!(two[0].y, two[1].y);
+    assert_eq!(two[2].x, two[0].x);
+    assert!(two[2].y > two[0].y + two[0].height);
+    assert!(two.iter().all(|one| one.width >= wide[3].width.min(159.0)));
+}
+
+#[test]
 fn the_shortcut_of_a_search_leaves_before_its_words_are_cut() {
     let view = || -> Element<'static, Said> {
         let search = field::search(&kit(), "", "Find a title");
@@ -1970,6 +1999,134 @@ fn a_decision_never_cuts_its_actions_while_there_is_another_line() {
         assert_eq!(tall[0], tall[1]);
         assert!(tall[1] < tall[2]);
         assert!(stage.find(view(), "Its length fits").is_none());
+    }
+}
+
+#[test]
+fn words_that_nobody_may_miss_are_whole_at_every_width() {
+    const WORDS: &str = "Mira and family can play 1,291 titles as soon as \
+                         you agree, and nobody else gets in by this link.";
+    const ACTIONS: [&str; 2] = ["Refuse", "Let Mira and family in"];
+    for scale in [1.0, 1.5] {
+        let kit = Kit::new(scale);
+        let view = || {
+            let named = |word: &'static str| {
+                action(&kit, word).id(word).on_press(Said::Inner)
+            };
+            let [refuse, agree] = ACTIONS.map(named);
+            let bar = decision(&kit, WORDS, [refuse, agree.lead()]);
+            on_top(&kit, bar.whole())
+        };
+        let mut stage = Stage::new(1600.0 * scale, 400.0);
+        let line = letters(&mut stage, view(), WORDS);
+        let mut is_above = Vec::new();
+        for room in [1600.0, 900.0, 480.0, 428.0, 300.0] {
+            stage.reset(Size::new(room * scale, 400.0));
+            let words = letters(&mut stage, view(), WORDS);
+            let lines = words.height / line.height;
+            assert!(words.width * lines >= line.width, "{room} at {scale}");
+            let [first, last] =
+                ACTIONS.map(|word| stage.find(view(), Id::new(word)).unwrap());
+            let above = words.y + words.height < first.y;
+            assert!(above || words.x + words.width < first.x);
+            assert_eq!(last.x + last.width, room * scale);
+            let end = stage.find(view(), Id::new("below")).unwrap().y;
+            assert_eq!(last.y + last.height, end);
+            is_above.push(above);
+        }
+        assert_eq!(is_above, [false, false, true, true, true]);
+    }
+}
+
+#[test]
+fn a_remark_that_somebody_has_to_read_goes_below_its_heading() {
+    const NAME: &str = "Waits until then";
+    const NOTE: &str = "29 of its 41 films. The other 12 play from your own \
+                        files.";
+    for scale in [1.0, 1.5] {
+        let kit = Kit::new(scale);
+        let view = || {
+            let add = action(&kit, "Add").id("add").on_press(Said::Inner);
+            on_top(&kit, bar(&kit, NAME).note(NOTE).action(add).whole())
+        };
+        let mut stage = Stage::new(900.0 * scale, 400.0);
+        let line = letters(&mut stage, view(), NOTE);
+        for room in [900.0, 480.0, 300.0] {
+            stage.reset(Size::new(room * scale, 400.0));
+            let name = letters(&mut stage, view(), NAME);
+            let note = letters(&mut stage, view(), NOTE);
+            let lines = note.height / line.height;
+            assert!(note.width * lines >= line.width, "{room} at {scale}");
+            let is_beside = note.y < name.y + name.height;
+            assert_eq!(is_beside, room > 480.0, "{room} at {scale}");
+            let add = stage.find(view(), Id::new("add")).unwrap();
+            assert!(note.x + note.width < add.x);
+            // What belongs to the right end is as high as all of it.
+            let end = stage.find(view(), Id::new("below")).unwrap().y;
+            assert_eq!((add.y, add.height), (0.0, end - 1.0));
+        }
+    }
+}
+
+#[test]
+fn choices_beside_what_is_chosen_stay_whole_above_the_actions() {
+    const ACTIONS: [&str; 3] = ["Clear", "Leave out", "Take 3 films"];
+    for scale in [1.0, 1.5] {
+        let kit = Kit::new(scale);
+        let view = || {
+            let named = |word: &'static str| {
+                action(&kit, word).id(word).on_press(Said::Inner)
+            };
+            let [clear, leave, take] = ACTIONS.map(named);
+            let library = Space::new().width(kit.px(200.0)).height(30.0);
+            let bar = decision(&kit, "", [clear, leave, take.lead()])
+                .summary("3 films chosen")
+                .also(named("Choose all"))
+                .also(container(library).id("library"));
+            on_top(&kit, bar.whole())
+        };
+        let mut stage = Stage::new(1400.0 * scale, 400.0);
+        let all = letters(&mut stage, view(), "Choose all").width;
+        for room in [1400.0, 672.0, 480.0, 320.0] {
+            stage.reset(Size::new(room * scale, 400.0));
+            let words = letters(&mut stage, view(), "Choose all");
+            assert_eq!(words.width, all, "{room} at {scale}");
+            let library = stage.find(view(), Id::new("library")).unwrap();
+            assert_eq!(library.width, kit.px(200.0), "{room} at {scale}");
+            let [first, .., last] =
+                ACTIONS.map(|word| stage.find(view(), Id::new(word)).unwrap());
+            let is_above = library.y + library.height <= first.y;
+            let is_beside = library.x + library.width <= first.x;
+            assert!(is_above || is_beside, "{room} at {scale}");
+            assert!(last.x + last.width <= room * scale);
+        }
+    }
+}
+
+#[test]
+fn a_row_shows_all_that_somebody_has_to_read_in_it() {
+    const STATE: &str = "Its owner has not agreed yet";
+    for scale in [1.0, 1.5] {
+        let kit = Kit::new(scale);
+        let row = |whole: bool| {
+            let row = entry(&kit, "Cinema Berg").detail(STATE, Ink::Attention);
+            let row = row.aside("12,340", "titles").on_press(Said::Inner);
+            on_top(&kit, if whole { row.whole() } else { row })
+        };
+        let mut stage = Stage::new(900.0 * scale, 400.0);
+        let line = letters(&mut stage, row(true), STATE);
+        let mut end = |room: f32, whole: bool| {
+            stage.reset(Size::new(room * scale, 400.0));
+            let words = letters(&mut stage, row(whole), STATE);
+            let below = stage.find(row(whole), Id::new("below")).unwrap();
+            let air = below.y - words.y - words.height;
+            assert!(air >= kit.px(8.0), "{room} at {scale}: {air}");
+            (words.height / line.height, below.y)
+        };
+        assert_eq!(end(900.0, true), end(900.0, false));
+        let (one, two) = (end(190.0, false), end(190.0, true));
+        assert_eq!((one.0, two.0), (1.0, 2.0), "{scale}");
+        assert!(two.1 >= one.1, "the row is as high as its words need");
     }
 }
 

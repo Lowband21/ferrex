@@ -64,14 +64,18 @@ pub enum Tab {
     Scanning,
     /// Broadcast sources and recording limits.
     Broadcast,
-    /// Every source.
+    /// What a source brings. The list of all of them stands beside it.
     Sources,
-    /// What one of them offers.
+    /// What it offers.
     Catalogue,
     /// What is taken from it by itself.
     Taking,
-    /// What the servers of friends may use here.
+    /// Who may watch from it.
+    Viewers,
+    /// What a friend's server watched from here.
     Shared,
+    /// What it may use here.
+    Given,
     /// Programs that bring films and series.
     Programs,
     /// Where messages go.
@@ -81,6 +85,17 @@ pub enum Tab {
 }
 
 impl Tab {
+    /// Whether it is about one source.
+    pub fn is_of_a_source(self) -> bool {
+        let all = [Self::Sources, Self::Catalogue, Self::Taking];
+        all.contains(&self) || self == Self::Viewers
+    }
+
+    /// Whether it is about one share.
+    pub fn is_of_a_share(self) -> bool {
+        matches!(self, Self::Shared | Self::Given)
+    }
+
     /// What to call it.
     pub fn title(self) -> &'static str {
         match self {
@@ -93,10 +108,12 @@ impl Tab {
             Self::Libraries => "Libraries",
             Self::Scanning => "Folders and scanning",
             Self::Broadcast => "Live TV",
-            Self::Sources => "Sources",
+            Self::Sources => "What it brings",
             Self::Catalogue => "Catalogue",
             Self::Taking => "Rules",
-            Self::Shared => "Shared",
+            Self::Viewers => "Who may watch",
+            Self::Shared => "Watched",
+            Self::Given => "What is shared",
             Self::Programs => "Programs",
             Self::Messages => "Messages",
             Self::Keys => "Keys",
@@ -114,10 +131,10 @@ impl Tab {
             Self::Changes => CHANGES,
             Self::Libraries => libraries::LIBRARIES,
             Self::Broadcast => crate::broadcast::SETUP,
-            Self::Sources => origins::ORIGINS,
+            Self::Sources | Self::Viewers => origins::ORIGINS,
             Self::Catalogue => origins::OFFERS,
             Self::Taking => origins::RULES,
-            Self::Shared => shares::SHARES,
+            Self::Shared | Self::Given => shares::SHARES,
             Self::Programs | Self::Messages | Self::Keys => {
                 connections::CONNECTIONS
             }
@@ -267,9 +284,14 @@ impl Page {
         match self {
             Self::Activity => &[Tab::Now, Tab::History, Tab::Statistics],
             Self::Libraries => &[Tab::Libraries, Tab::Scanning, Tab::Broadcast],
-            Self::Sources => {
-                &[Tab::Sources, Tab::Catalogue, Tab::Taking, Tab::Shared]
-            }
+            Self::Sources => &[
+                Tab::Sources,
+                Tab::Catalogue,
+                Tab::Taking,
+                Tab::Viewers,
+                Tab::Shared,
+                Tab::Given,
+            ],
             Self::People => &[Tab::Accounts, Tab::Rules, Tab::Changes],
             Self::Connections => &[Tab::Programs, Tab::Messages, Tab::Keys],
             _ => &[],

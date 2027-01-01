@@ -1,500 +1,848 @@
-//! Sources: what somebody else has and lets play here, how to connect it, and
-//! what is taken from it.
+//! Sources and shares: what somebody else has and lets play here, what is
+//! taken from it, and what friends may play from this server.
 
+mod brings;
 mod catalogue;
+mod form;
+mod gives;
+mod list;
 mod rules;
-mod shared;
+mod sharing;
+mod viewers;
+mod wall;
 
-use super::{Parts, ink, known, offered};
+use super::{LOW, Parts, ink};
 use crate::window::Window;
 use ferrex_console::{
-    capital,
-    desk::{Message, Subject, Tab},
+    Mood,
+    desk::{FIRST, Message, Middle, Tab},
     origins::{Kind, Origin},
     page::Page,
     question::Question,
     sources::{
-        draft::{Asked, Draft, Edit},
-        shown::{ADD, AGREES, INVITES, JOIN, NONE, SAME},
-        viewers::{CHOICES, MEANS, NOBODY, TITLE, Who},
+        rules::Bar,
+        shown::{AGREES, COMPARE, Reached, Step, digits},
     },
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Seam, Type,
-    action::{Action, action},
-    actions, bar, choice, empty, failed, field, footer, icon, label,
-    paint::{Edges, Paint, Side},
-    panel, prose, ruled, scroll, segments, space, statement, surface, switch,
-    tone,
-    workbench::inspector_seam,
+    Icon, Ink, Kit, Room, Seam, Type, above,
+    action::{self, Action},
+    artwork, bar, cell, decision, ends, failed,
+    focus::{Walk, arrows},
+    height, icon, joined, keyed, label,
+    paint::{Edges, Mark, Paint, Side},
+    panel, picture,
+    press::{Press, Status, press},
+    prose, reaching, ruled, scroll,
+    setting::{Source, origin},
+    space, statement, surface,
+    surface::Surface,
+    switch, tabs, tip, tone,
+    workbench::{companion_seam, inspector_seam, list_seam},
 };
 use iced::{
-    Alignment, Element, Length,
-    widget::{Column, Row, column},
+    Alignment, Element, Length, Padding, Size,
+    advanced::text::{IntoFragment, LineHeight},
+    font::Weight,
+    widget::{Column, Row, Space, column, responsive},
 };
+use std::rc::Rc;
 
+/// The list of both.
+const LIST: Seam = list_seam("sources.list");
+/// What belongs to the open one, such as its connection.
+const ALONG: Seam = companion_seam("sources.along");
+/// A title that it has, or a rule.
 const DETAILS: Seam = inspector_seam("sources.details");
-/// Room for a name, what it has and how it is, as for a library.
-const SHELF: f32 = 104.0;
-/// What stays free above and below them, however many lines they take.
-const MARGIN: f32 = 14.0;
-/// The height of something to choose.
-const TICKED: f32 = 38.0;
+/// From this width on, the middle has two columns. In units, as all of these.
+const WIDE: f32 = 1100.0;
+/// Below this width, controls take only the room that they need.
+const NARROW: f32 = 560.0;
+/// So high is something in a low window that fills the work otherwise.
+const LEAST: f32 = 240.0;
+/// The gap between the parts of a wide page.
+const GAP: f32 = 6.0;
+/// The widest that somebody reads more than a line in.
+const TEXT: f32 = 560.0;
+/// The box of something to choose.
+const BOX: f32 = 18.0;
 
-pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
-    if desk.tab == Tab::Shared {
-        return shared::view(desk, kit);
-    }
-    let sources = &desk.console.sources;
-    let Some(all) = &sources.all else {
-        return match sources.trouble() {
-            Some(why) => {
-                let title = "The sources cannot be shown";
-                let again = Message::Open(Page::Sources);
-                Parts::new(panel(lost(kit, title, why, again)))
-            }
-            None => Parts::waiting(desk, kit),
-        };
-    };
-    let add = action(kit, ADD).icon(Icon::Plus);
-    let join = action(kit, JOIN).icon(Icon::Users);
-    let main: Element<'_, Message> = match desk.tab {
-        _ if all.is_empty() => empty(kit, Icon::Cloud, NONE, INVITES)
-            .action(desk.offer(add.lead(), Message::WriteSource(None)))
-            .action(desk.offer(join, Message::JoinServer))
-            .into(),
-        Tab::Catalogue => return catalogue::view(desk, kit),
-        Tab::Taking => return rules::view(desk, kit),
-        _ => {
-            let both = offered([
-                desk.offer(join, Message::JoinServer),
-                desk.offer(add, Message::WriteSource(None)),
-            ]);
-            let brings = sources.brings().unwrap_or_default();
-            let head = statement(kit, sources.summary())
-                .note(brings, Ink::Dim)
-                .trail(both.map(|both| actions(kit, both)));
-            let rows = all.iter().map(|one| row(desk, kit, one));
-            scroll(kit, Column::new().push(head).extend(rows)).into()
+pub(super) fn view<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    room: Room,
+) -> Parts<'a, Message> {
+    let narrow = room.sheet;
+    let parts = match desk.middle() {
+        Middle::Nothing(None) => return Parts::waiting(desk, kit),
+        Middle::Nothing(Some(why)) => {
+            let title = "The sources cannot be shown";
+            let again = Message::Open(Page::Sources);
+            return Parts::new(panel(lost(kit, title, why, again)));
         }
+        Middle::First => return Parts::new(first(desk, kit)),
+        Middle::Connects(draft) => form::view(desk, kit, draft, narrow),
+        Middle::Source(one) => match desk.tab {
+            _ if one.waits() => waits(desk, kit, one, narrow),
+            Tab::Catalogue => catalogue::view(desk, kit, one),
+            Tab::Taking => rules::view(desk, kit, one, narrow),
+            Tab::Viewers => viewers::view(desk, kit, one, narrow),
+            _ => brings::view(desk, kit, one, narrow),
+        },
+        Middle::Shares(draft) => gives::write(desk, kit, draft, narrow),
+        Middle::Share(one) => sharing::view(desk, kit, one, narrow),
     };
-    let details = match (&desk.source, &desk.subject) {
-        (Some(draft), _) => Some(form(desk, kit, draft)),
-        (None, Some(Subject::Source(id))) => {
-            sources.source(*id).map(|one| explained(desk, kit, one))
-        }
+    parts.list(LIST, list::view(desk, kit))
+}
+
+/// The work in the middle: what it is about, for a width, the work itself, for
+/// the room that it gets, and what somebody can do with all of it. The work
+/// starts at its top when it is something else.
+fn middle<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    top: impl Fn(&Kit, f32) -> Element<'a, Message> + 'a,
+    work: impl Fn(&Kit, Size) -> Element<'a, Message> + 'a,
+    below: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let of = match desk.middle() {
+        Middle::Source(one) => Some(one.id),
+        Middle::Share(one) => Some(one.id),
         _ => None,
     };
-    Parts::new(panel(main)).inspector(DETAILS, details)
+    let page = format!("{:?}:{of:?}", desk.tab);
+    let titles = match desk.tab {
+        Tab::Catalogue => catalogue::titles(desk),
+        _ => String::new(),
+    };
+    let (kit, work) = (*kit, Rc::new(work));
+    let all = responsive(move |size| {
+        let top = top(&kit, size.width);
+        if size.height < kit.px(LOW) {
+            let room = Size::new(size.width, kit.px(LEAST));
+            let all = column![top, work(&kit, room)];
+            return keyed(page.clone(), scroll(&kit, all));
+        }
+        let work = Rc::clone(&work);
+        let work =
+            responsive(move |room| scroll(&kit, work(&kit, room)).into());
+        column![top, keyed(format!("{page}:{titles}"), work)].into()
+    });
+    above(panel(all), below)
 }
 
-fn sign(kind: Kind) -> Icon {
-    match kind {
-        Kind::Peer => Icon::Users,
-        Kind::Xtream | Kind::Unknown => Icon::Cloud,
-    }
+/// Something that stands for all of the work, such as that there is none.
+fn instead<'a>(
+    room: Size,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    surface(Paint::none(), content)
+        .width(Length::Fill)
+        .height(room.height)
+        .into()
 }
 
-/// One source in the list.
-fn row<'a>(
+/// What belongs to it, beside the work: a name, what there is to know, and
+/// what somebody can do about that.
+fn pane<'a>(
+    kit: &Kit,
+    name: impl IntoFragment<'a>,
+    content: impl Into<Element<'a, Message>>,
+    below: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let all = column![bar(kit, name), scroll(kit, content)].push(below);
+    raised(all)
+}
+
+fn raised<'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    surface(Paint::fill(tone::raised()), content).fill().into()
+}
+
+/// The same at the end of the work, where there is no room beside it.
+fn inline<'a>(
+    kit: &Kit,
+    name: impl IntoFragment<'a>,
+    content: impl Into<Element<'a, Message>>,
+    below: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let all = column![bar(kit, name), content.into()].push(below);
+    surface(Paint::none(), all)
+        .width(Length::Fill)
+        .edge(Side::Top, tone::seam_strong())
+        .into()
+}
+
+/// Before there is anything: what there can be, and how to begin.
+fn first<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
+    let (title, words) = FIRST;
+    let head = statement(kit, title).note(words, Ink::Dim).below();
+    let kit = *kit;
+    let starts = responsive(move |size| {
+        let kit = &kit;
+        let (edge, gap) = (kit.px(space::EDGE), kit.px(space::GAP));
+        let room = (size.width - 2.0 * edge).min(kit.px(1_240.0));
+        let many = in_a_line(room, kit.px(300.0), gap).min(3);
+        let wide = (room - gap * (many - 1) as f32) / many as f32;
+        let starts: Vec<_> = desk.starts();
+        let lines = starts.chunks(many).map(|line| {
+            let cards = line.iter().enumerate().flat_map(|(at, one)| {
+                let apart = (at > 0).then(|| Space::new().width(gap).into());
+                let begin = action::action(kit, one.does)
+                    .id(format!("start:{}", one.sign))
+                    .on_press(one.open.clone());
+                let sign = icon(kit, sign(one.sign)).size(26.0).ink(Ink::Live);
+                let words = surface(
+                    Paint::none(),
+                    prose(kit, one.words, Type::Body, Ink::Soft),
+                );
+                let all = column![
+                    sign,
+                    label(kit, one.name).size(Type::Heading).strong().fill(),
+                    // The buttons stand on one line, however much there is to
+                    // say.
+                    words.height(Length::Fill).width(Length::Fill),
+                    surface(Paint::none(), begin)
+                        .padding(Padding::ZERO.top(kit.px(10.0))),
+                ];
+                let edges = Edges::all(tone::seam_strong());
+                let paint = Paint::fill(tone::raised()).edges(edges);
+                let all = all.spacing(kit.px(space::SMALL));
+                let card = surface(paint, all)
+                    .padding(kit.px(22.0))
+                    .width(wide.floor())
+                    .height(Length::Fill);
+                apart.into_iter().chain([card.into()])
+            });
+            joined(cards).into()
+        });
+        let all = Column::with_children(lines).spacing(gap);
+        let all = surface(Paint::none(), all)
+            .width(Length::Fill)
+            .padding(Padding::ZERO.left(edge).right(edge).bottom(edge));
+        scroll(kit, all).into()
+    });
+    panel(column![head, starts]).into()
+}
+
+/// How many things of at least this width stand beside each other, with a gap
+/// between them.
+fn in_a_line(room: f32, least: f32, gap: f32) -> usize {
+    ((room + gap) / (least + gap)).floor().max(1.0) as usize
+}
+
+/// A friend's server whose owner still has to agree. There is nothing to
+/// switch or to look through yet, only digits to compare.
+fn waits<'a>(
     desk: &'a Window,
     kit: &Kit,
     one: &'a Origin,
-) -> Element<'a, Message> {
-    let clock = desk.console.clock();
-    let subject = Subject::Source(one.id);
-    let selected = desk.is_subject(&subject);
-    let kit = &kit.lit(selected);
-    let small =
-        |words: String, ink: Ink| label(kit, words).size(Type::Small).ink(ink);
-    let (status, mood) = one.status(clock);
-    let terms = one.terms(clock);
-    let terms = terms.map(|words| prose(kit, words, Type::Small, Ink::Dim));
-    // What is wrong with it has to be read to its end.
-    let status = Row::new()
-        .push(prose(kit, status, Type::Small, ink(mood)))
-        .push(terms)
-        .spacing(kit.px(space::GAP))
-        .wrap()
-        .vertical_spacing(0.0);
-    let name = label(kit, one.name.as_str()).size(Type::Heading).strong();
-    let words = Column::new()
-        .push(name.fill())
-        .push(prose(kit, one.holds(), Type::Small, Ink::Soft))
-        .push(status)
-        .width(Length::Fill);
-    let connected = !one.waits();
-    let taken = connected.then(|| {
-        column![
-            small(capital(&one.titles.taken()), Ink::Text).strong(),
-            small("in your libraries".into(), Ink::Dim),
-        ]
-        .align_x(Alignment::End)
-    });
-    let looks = looks(desk, kit, one, true).filter(|_| connected);
-    let content = Row::new()
-        .push(icon(kit, sign(one.kind)).size(26.0).ink(Ink::Dim))
-        .push(words)
-        .push(taken)
-        .push(looks)
-        .push(connected.then(|| turned(kit, one)))
-        .spacing(kit.px(space::EDGE))
-        .align_y(Alignment::Center);
-    ruled(kit, content)
-        .measured()
-        .height(SHELF)
-        .padding(kit.pad(MARGIN, space::EDGE))
-        .selected(selected)
-        .id(format!("source:{}", one.id))
-        .on_press(Message::Look(subject))
+    narrow: bool,
+) -> Parts<'a, Message> {
+    let [call, differ] = one.compares();
+    let next = "What happens next";
+    let give_up = leaves(desk, kit, one, "Give it up");
+    let look = looks(desk, kit, one, false);
+    let actions = std::iter::once(give_up).chain(look);
+    let below = decision(kit, AGREES, actions).whole().into();
+    let work = move |kit: &Kit, room: Size| {
+        let words = match &one.code {
+            Some(code) => column![
+                label(kit, COMPARE).strong().fill(),
+                compared(kit, code, room.width),
+                read(kit, call.clone()),
+                read(kit, differ.clone()),
+            ],
+            None => column![read(kit, AGREES)],
+        };
+        let words = apart(kit, words.spacing(kit.px(space::SMALL)));
+        let steps =
+            narrow.then(|| inline(kit, next, steps(kit, &one.steps()), None));
+        column![words].push(steps).into()
+    };
+    let top = move |kit: &Kit, wide| top(desk, kit, one, wide);
+    let main = middle(desk, kit, top, work, Some(below));
+    let along =
+        (!narrow).then(|| pane(kit, next, steps(kit, &one.steps()), None));
+    Parts::new(main).inspector(ALONG, along)
+}
+
+/// A sentence, no wider than somebody reads it with ease.
+fn read<'a>(kit: &Kit, words: impl IntoFragment<'a>) -> Element<'a, Message> {
+    let words = prose(kit, words, Type::Body, Ink::Soft);
+    column![words.width(Length::Fill)]
+        .max_width(kit.px(TEXT))
         .into()
 }
 
-/// The button for its catalogue, a small one in the list.
-fn looks<'a>(
-    desk: &Window,
-    kit: &Kit,
-    one: &Origin,
-    small: bool,
-) -> Option<Action<'a, Message>> {
-    let (word, begins) = one.looks()?;
-    let sign = if begins {
-        Icon::RefreshCw
-    } else {
-        Icon::Square
-    };
-    let button = action(kit, word)
-        .id(format!("look:{}", one.id))
-        .busy(desk.console.is_busy(&format!("look {}", one.id)));
-    let button = if small {
-        button.only_icon(sign)
-    } else {
-        button.icon(sign)
-    };
-    desk.offer(button, Message::LookThrough(one.id, begins))
-}
-
-/// Whether titles play from it.
-fn turned<'a>(kit: &Kit, one: &Origin) -> choice::Switch<'a, Message> {
-    let id = one.id;
-    switch(kit, one.enabled, move |on| Message::SwitchSource(id, on))
-        .id(format!("switch:{id}"))
-}
-
-fn title<'a>(kit: &Kit, words: &'a str) -> Element<'a, Message> {
-    surface(Paint::none(), label(kit, words).strong())
-        .padding(kit.pad(space::GAP, space::EDGE))
-        .width(Length::Fill)
-        .edge(Side::Top, tone::seam())
-        .into()
-}
-
-/// Something that keeps its distance from the sides.
-fn within<'a>(
+/// What stands on its own in the middle, with air around it.
+fn apart<'a>(
     kit: &Kit,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     surface(Paint::none(), content)
-        .padding(iced::Padding {
-            top: 0.0,
-            ..kit.pad(space::EDGE, space::EDGE)
-        })
         .width(Length::Fill)
+        .padding(kit.pad(26.0, space::EDGE))
         .into()
 }
 
-fn explained<'a>(
+/// The name of what is open, how it is, and what somebody can do about that.
+fn head<'a>(
+    kit: &Kit,
+    title: impl IntoFragment<'a>,
+    (note, mood): (impl IntoFragment<'a>, Mood),
+    trail: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let head = statement(kit, title).note(note, ink(mood)).below().wide();
+    match trail {
+        Some(trail) => head.trail(trail).into(),
+        None => head.into(),
+    }
+}
+
+/// The same for a source, with its parts below.
+fn top<'a>(
     desk: &'a Window,
     kit: &Kit,
     one: &'a Origin,
+    wide: f32,
 ) -> Element<'a, Message> {
-    let (status, mood) = one.status(desk.console.clock());
-    let on = if one.enabled { "On" } else { "Off" };
-    let both = (!one.waits()).then(|| {
+    let (note, mood) = one.note(desk.console.clock());
+    // There, a whole panel says what is wrong.
+    let mood = match desk.tab {
+        Tab::Sources => Mood::Quiet,
+        _ => mood,
+    };
+    let id = one.id;
+    let has_parts = !one.waits();
+    let trail = has_parts.then(|| {
+        let turn =
+            turn(kit, one.enabled, move |on| Message::SwitchSource(id, on));
         Row::new()
-            .push(looks(desk, kit, one, false))
-            .push(turned(kit, one).named(on))
+            .push(looks(desk, kit, one, wide < kit.px(460.0)))
+            .push(turn)
             .spacing(kit.px(space::EDGE))
             .align_y(Alignment::Center)
+            .into()
     });
-    let now = Column::new()
-        .push(prose(kit, status, Type::Body, ink(mood)))
-        .push(both)
-        .spacing(kit.px(space::GAP));
-    let now = surface(Paint::none(), now)
-        .padding(kit.px(space::EDGE))
-        .width(Length::Fill);
-    let digits = one.code.as_ref();
-    let digits = digits.map(|digits| shared::compare(kit, digits, SAME));
-    let content = Column::new().push(now).push(digits);
-    let content = if one.waits() {
-        let asks = looks(desk, kit, one, false).map(|one| actions(kit, [one]));
-        let asks = Column::new()
-            .push(prose(kit, AGREES, Type::Small, Ink::Soft))
-            .push(asks)
-            .spacing(kit.px(space::GAP));
-        let asks = surface(Paint::none(), asks)
-            .padding(kit.pad(space::GAP, space::EDGE))
-            .width(Length::Fill)
-            .edge(Side::Top, tone::seam());
-        content.push(asks)
-    } else {
-        connected(desk, kit, one, content)
+    let parts = has_parts.then(|| parts(desk, kit, wide)).flatten();
+    column![head(kit, one.name.as_str(), (note, mood), trail)]
+        .push(parts)
+        .into()
+}
+
+/// The switch of the open one, with what it says in a word.
+fn turn<'a>(
+    kit: &Kit,
+    on: bool,
+    turn: impl Fn(bool) -> Message + 'a,
+) -> Element<'a, Message> {
+    let word = if on { "On" } else { "Off" };
+    switch(kit, on, turn).id("sources:on").named(word).into()
+}
+
+/// Its parts, each with how much is in it.
+fn parts<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    wide: f32,
+) -> Option<Element<'a, Message>> {
+    let parts = desk.parts();
+    let cells = parts.iter().map(|(tab, some)| {
+        let cell = cell(kit, tab.title())
+            .selected(desk.tab == *tab)
+            .on_press(Message::Tab(*tab));
+        match some {
+            Some(some) => cell.note(some.to_string(), Ink::Dim),
+            None => cell,
+        }
+    });
+    (parts.len() > 1).then(|| tabs(kit, cells).within(wide).into())
+}
+
+/// The button that has the server go through its catalogue, or stops that.
+/// One that would do nothing is not there. Where there is little room, it has
+/// only its sign.
+fn looks<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    one: &Origin,
+    is_small: bool,
+) -> Option<Action<'a, Message>> {
+    let (word, begins) = one.looks()?;
+    let sign = match begins {
+        true => Icon::RefreshCw,
+        false => Icon::Square,
     };
+    let look = action::action(kit, word);
+    let look = match is_small {
+        true => look.only_icon(sign),
+        false => look.icon(sign),
+    };
+    let busy = desk.console.is_busy(&format!("look {}", one.id));
+    let look = look.id("source:look").busy(busy);
+    Some(look.on_press(Message::LookThrough(one.id, begins)))
+}
+
+/// The button that disconnects it.
+fn leaves<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    one: &Origin,
+    word: &'static str,
+) -> Action<'a, Message> {
     let end = Question::LeaveSource {
         id: one.id,
         name: one.name.clone(),
         friend: one.kind == Kind::Peer,
     };
-    let ends = action(kit, end.yes())
+    action::action(kit, word)
         .danger()
-        .busy(desk.console.is_busy(&end.about()));
-    let change = Message::WriteSource(Some(one.id));
-    let actions = offered([
-        desk.offer(ends, Message::Ask(end)),
-        desk.offer(action(kit, "Change"), change)
-            .filter(|_| one.can_change()),
-    ]);
-    let all = Column::new()
-        .push(bar(kit, one.name.as_str()))
-        .push(scroll(kit, content))
-        .push(actions.map(|all| footer(kit, all)));
-    surface(Paint::fill(tone::raised()), all).fill().into()
+        .id("source:leave")
+        .busy(desk.console.is_busy(&end.about()))
+        .on_press(Message::Ask(end))
 }
 
-/// Adds what there is to know and to decide about a source that lets titles
-/// play here.
-fn connected<'a>(
-    desk: &'a Window,
+/// Saves or drops what somebody has changed, along the bottom of the page.
+fn unsaved<'a>(
     kit: &Kit,
-    one: &'a Origin,
-    content: Column<'a, Message>,
-) -> Column<'a, Message> {
-    let clock = desk.console.clock();
-    let facts = surface(Paint::none(), known(kit, one.facts(clock)))
-        .padding(kit.pad(space::GAP, space::EDGE))
-        .width(Length::Fill)
-        .edge(Side::Top, tone::seam());
-    let leads = [("Catalogue", Tab::Catalogue), ("Rules", Tab::Taking)];
-    let leads = leads.map(|(word, tab)| {
-        let open = Message::OpenSource(one.id, tab);
-        desk.offer(action(kit, word).id(format!("open:{word}")), open)
-    });
-    let next = one.next();
-    let next = next.map(|words| prose(kit, words, Type::Small, Ink::Soft));
-    let titles = Column::new()
-        .push(next)
-        .push(offered(leads).map(|leads| actions(kit, leads)))
-        .spacing(kit.px(space::GAP));
-    let content = content
-        .push(facts)
-        .push(title(kit, "Its titles"))
-        .push(within(kit, titles))
-        .push(title(kit, TITLE))
-        .push(within(kit, watched_by(desk, kit, one)));
-    let Some(last) = &one.refresh else {
-        return content;
-    };
-    let held = last.held();
-    let held = held.map(|words| prose(kit, words, Type::Small, Ink::Soft));
-    let look = Column::new()
-        .push(known(kit, last.facts(clock)))
-        .push(held)
-        .spacing(kit.px(space::GAP));
-    content
-        .push(title(kit, last.title()))
-        .push(within(kit, look))
-}
-
-/// Who may watch from it.
-fn watched_by<'a>(
-    desk: &'a Window,
-    kit: &Kit,
-    one: &'a Origin,
-) -> Column<'a, Message> {
-    let sources = &desk.console.sources;
-    let id = one.id;
-    let everybody = sources.is_for_everybody(one);
-    let choices = segments(kit, CHOICES, &everybody, move |all| {
-        Message::LetWatch(id, Who::Everybody(all))
-    });
-    let all = sources.viewers(one, desk.console.people.as_ref());
-    let accounts = all.into_iter().map(|(account, name, may)| {
-        let turn = Message::LetWatch(id, Who::Account(account, !may));
-        ticked(kit, &format!("viewer:{account}"), name, None, may, turn)
-    });
-    let accounts: Vec<_> = accounts.collect();
-    let accounts = (!accounts.is_empty()).then(|| {
-        surface(Paint::well(), Column::with_children(accounts))
-            .width(Length::Fill)
-    });
-    let nobody = sources.is_for_nobody(one);
-    let nobody =
-        nobody.then(|| prose(kit, NOBODY, Type::Small, Ink::Attention));
-    Column::new()
-        .push(choices.id("source:viewers"))
-        .push(accounts)
-        .push(nobody)
-        .push(prose(kit, MEANS, Type::Small, Ink::Soft))
-        .spacing(kit.px(space::GAP))
-}
-
-/// Something to choose: a box, its name, and what there is to know about it.
-fn ticked<'a>(
-    kit: &Kit,
-    id: &str,
-    name: String,
-    aside: Option<String>,
-    on: bool,
-    turn: Message,
+    bar: Bar,
+    actions: impl IntoIterator<Item = Action<'a, Message>>,
 ) -> Element<'a, Message> {
-    let sign = on.then(|| icon(kit, Icon::Check).size(13.0).ink(Ink::Live));
-    let line = if on { kit.mark() } else { tone::seam_strong() };
-    let paint = Paint::fill(tone::track()).edges(Edges::all(line));
-    let tick = surface(paint, Row::new().push(sign))
-        .width(kit.px(18.0))
-        .height(kit.px(18.0))
-        .center();
-    let aside =
-        aside.map(|words| label(kit, words).size(Type::Small).ink(Ink::Dim));
-    let line = Row::new()
-        .push(tick)
-        .push(label(kit, name).fill())
-        .push(aside)
-        .spacing(kit.px(space::GAP))
-        .align_y(Alignment::Center);
-    ruled(kit, line)
-        .height(TICKED)
-        .id(id.to_owned())
-        .on_press(turn)
+    let ink = match bar.mood {
+        Mood::Quiet => Ink::Soft,
+        other => ink(other),
+    };
+    decision(kit, bar.note, actions)
+        .summary(bar.title)
+        .ink(ink)
+        .unsaved()
+        .whole()
         .into()
 }
 
-/// Which source a page is about, if there are several.
-fn which<'a>(
-    desk: &'a Window,
-    kit: &Kit,
-    tab: Tab,
-) -> Option<Element<'a, Message>> {
-    let sources = &desk.console.sources;
-    let all = sources.all.as_ref().filter(|all| all.len() > 1)?;
-    let open = sources.open()?.id;
-    let names = all.iter().map(|one| (one.id, one.name.as_str()));
-    let choice = choice(kit, names, Some(&open), move |id| {
-        Message::OpenSource(id, tab)
+/// Digits that two people read to each other. All of them stand on one line,
+/// whose room this is with the air at its sides.
+fn compared<'a>(kit: &Kit, code: &str, room: f32) -> Element<'a, Message> {
+    let all = digits(code);
+    let (half, gap) = (all.len() / 2, kit.px(space::SMALL));
+    // One more gap is in the middle, and another around that.
+    let gaps = gap * (all.len() + 1) as f32;
+    let room = room - 2.0 * kit.px(space::EDGE) - gaps;
+    let wide = (room / all.len().max(1) as f32).floor();
+    let wide = wide.clamp(kit.px(20.0), kit.px(58.0));
+    let size = (wide * 38.0 / 58.0).round();
+    let all = all.into_iter().enumerate().flat_map(|(at, one)| {
+        let apart = (at == half).then(|| Space::new().width(gap).into());
+        let one = iced::widget::text(one.to_string())
+            .size(size)
+            .line_height(LineHeight::Absolute(size.into()))
+            .font(Kit::font(Weight::Semibold))
+            .color(kit.ink(Ink::Text));
+        let edges = Edges::all(tone::seam_strong());
+        let one = surface(Paint::well().edges(edges), one)
+            .width(wide)
+            .height((wide * 74.0 / 58.0).round())
+            .center();
+        apart.into_iter().chain([one.into()])
     });
-    let choice = choice.id("sources:open").width(kit.px(180.0));
-    Some(choice.into())
+    let all = Row::with_children(all).spacing(gap);
+    surface(Paint::none(), all)
+        .padding(kit.pad(10.0, 0.0))
+        .into()
+}
+
+/// What two people do one after the other.
+fn steps<'a>(kit: &Kit, all: &[Step]) -> Element<'a, Message> {
+    let all = all.iter().zip(1..).map(|(one, at)| {
+        let (paint, sign): (_, Element<'a, Message>) = match one.reached {
+            Reached::Done => {
+                let sign = icon(kit, Icon::Check).ink(Ink::Good);
+                (Paint::well(), sign.into())
+            }
+            Reached::Next => {
+                let sign = label(kit, at.to_string()).strong();
+                let lead = Paint::fill(kit.ink(Ink::Lead));
+                (lead, sign.ink(Ink::OnLead).into())
+            }
+            Reached::Later => {
+                let sign = label(kit, at.to_string()).strong();
+                (Paint::well(), sign.ink(Ink::Dim).into())
+            }
+        };
+        let side = kit.px(32.0);
+        let sign = surface(paint, sign).width(side).height(side).center();
+        let note = (!one.note.is_empty())
+            .then(|| prose(kit, one.note, Type::Small, Ink::Soft));
+        let title = label(kit, one.title.clone()).strong().ink(Ink::Text);
+        let words = Column::new()
+            .push(title.lines(3).fill())
+            .push(note)
+            .width(Length::Fill);
+        let line = Row::new()
+            .push(sign)
+            .push(words)
+            .spacing(kit.px(space::EDGE))
+            .align_y(Alignment::Center);
+        surface(Paint::none(), line)
+            .width(Length::Fill)
+            .padding(kit.pad(14.0, space::EDGE))
+            .edge(Side::Bottom, tone::seam())
+            .into()
+    });
+    Column::with_children(all).into()
+}
+
+/// A word that does something small in a line of other words, and that stands
+/// out if it leads on.
+fn word<'a>(
+    kit: &Kit,
+    name: impl Into<String>,
+    sign: Option<Icon>,
+    leads: bool,
+) -> Press<'a, Message> {
+    let (name, copy) = (name.into(), *kit);
+    let word = label(kit, name.clone()).size(Type::Small);
+    let word = if leads { word.strong() } else { word };
+    let words = Row::new()
+        .push(sign.map(|sign| icon(kit, sign).size(14.0)))
+        .push(word)
+        .spacing(kit.px(6.0))
+        .align_y(Alignment::Center);
+    press(kit, words, move |status| coloured(&copy, status, leads)).named(name)
+}
+
+/// The same as a sign alone, where there is no room for the word.
+fn brief<'a>(kit: &Kit, name: &'static str, sign: Icon) -> Press<'a, Message> {
+    let copy = *kit;
+    let sign = tip(kit, icon(kit, sign).size(14.0), name);
+    press(kit, sign, move |status| coloured(&copy, status, false)).named(name)
+}
+
+fn coloured(kit: &Kit, status: Status, leads: bool) -> Paint {
+    let ink = match (status.hovered, leads) {
+        (true, _) => Ink::Text,
+        (_, true) => Ink::Live,
+        (_, false) => Ink::Soft,
+    };
+    Paint::none().text(kit.ink(ink))
+}
+
+/// One of several states that titles can be in, of which somebody sees one at
+/// a time.
+struct State {
+    id: String,
+    name: &'static str,
+    /// How many there are, if somebody knows.
+    some: Option<String>,
+    on: bool,
+    /// Whether that number needs somebody.
+    warns: bool,
+    sign: Option<Icon>,
+    press: Message,
+}
+
+/// All of them in a line, and what stands at its end. Where there is too
+/// little room for all, they go on below.
+fn states<'a>(
+    kit: &Kit,
+    all: impl IntoIterator<Item = State>,
+    trail: Option<Element<'a, Message>>,
+    wide: f32,
+) -> Element<'a, Message> {
+    let tall = kit.px(height::BAR) - 1.0;
+    let gap = if wide < kit.px(NARROW) { 16.0 } else { 22.0 };
+    let all = all.into_iter().map(|one| {
+        let on = one.on;
+        let name = label(kit, one.name).size(Type::Small);
+        let name = if on { name.strong() } else { name };
+        let some = one.some.map(|some| {
+            let some = label(kit, some).size(Type::Small);
+            match one.warns {
+                true => some.strong().ink(Ink::Attention),
+                false => some.ink(Ink::Dim),
+            }
+        });
+        let words = Row::new()
+            .push(name)
+            .push(some)
+            .push(one.sign.map(|sign| icon(kit, sign).size(14.0)))
+            .spacing(kit.px(6.0))
+            .align_y(Alignment::Center);
+        let copy = *kit;
+        let one = press(kit, words, move |status| {
+            let ink = match on || status.hovered {
+                true => Ink::Text,
+                false => Ink::Soft,
+            };
+            let mark = Mark::new(Side::Bottom, copy.px(2.0), copy.mark());
+            Paint::none().text(copy.ink(ink)).mark(on.then_some(mark))
+        })
+        .height(tall)
+        .named(one.name)
+        .id(one.id)
+        .on_press(one.press);
+        surface(Paint::none(), one)
+            .padding(Padding::ZERO.right(kit.px(gap)))
+            .into()
+    });
+    let all = arrows(Walk::Across, Row::with_children(all).wrap());
+    let trail = trail.unwrap_or_else(|| Space::new().into());
+    surface(Paint::none(), ends(all, trail))
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 0.0,
+            right: kit.px(space::EDGE),
+            bottom: 1.0,
+            left: kit.px(space::EDGE),
+        })
+        .edge(Side::Bottom, tone::seam_strong())
+        .into()
+}
+
+/// Something to choose: a box, its name, and what there is to know about it.
+struct Give<'a> {
+    id: String,
+    name: String,
+    note: String,
+    aside: String,
+    /// A sign or a poster before the name.
+    picture: Option<Element<'a, Message>>,
+    on: bool,
+    /// What happens when somebody presses it, if they can.
+    turn: Option<Message>,
+}
+
+fn give<'a>(kit: &Kit, one: Give<'a>) -> Element<'a, Message> {
+    let note = (!one.note.is_empty()).then(|| {
+        let note = label(kit, one.note).size(Type::Small).ink(Ink::Dim);
+        note.lines(4).fill()
+    });
+    let words = Column::new()
+        .push(label(kit, one.name).medium().fill())
+        .push(note)
+        .width(Length::Fill);
+    let aside = (!one.aside.is_empty())
+        .then(|| label(kit, one.aside).size(Type::Small).ink(Ink::Dim));
+    let line = Row::new()
+        .push(boxed(kit, BOX, one.on, false))
+        .push(one.picture)
+        .push(words)
+        .push(aside)
+        .spacing(kit.px(14.0))
+        .align_y(Alignment::Center);
+    ruled(kit, line)
+        .height(54.0)
+        .padding(kit.pad(space::SMALL, space::EDGE))
+        .id(one.id)
+        .on_press_maybe(one.turn)
+        .into()
+}
+
+/// A part of a form below its name, with what is not applied yet about it.
+fn group<'a>(
+    kit: &Kit,
+    name: &'static str,
+    note: Option<&String>,
+    control: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let note = note.cloned();
+    let name = Row::new()
+        .push(
+            label(kit, name)
+                .size(Type::Small)
+                .strong()
+                .ink(Ink::Text)
+                .fill(),
+        )
+        .push(note.map(|note| origin(kit, &Source::Pending, note)))
+        .spacing(kit.px(space::SMALL));
+    column![name, control.into()].spacing(kit.px(6.0)).into()
+}
+
+/// The box of something to choose, ticked or not. The line says whether that
+/// is not applied yet.
+fn boxed<'a>(
+    kit: &Kit,
+    side: f32,
+    on: bool,
+    is_new: bool,
+) -> Element<'a, Message> {
+    let (line, ink) = match (is_new, on) {
+        (true, _) => (kit.ink(Ink::Lead), Ink::Lead),
+        (_, true) => (kit.mark(), Ink::Live),
+        (_, false) => (tone::seam_strong(), Ink::Dim),
+    };
+    let sign = on.then(|| icon(kit, Icon::Check).size(side - 5.0).ink(ink));
+    surface(Paint::well().edges(Edges::all(line)), Row::new().push(sign))
+        .width(kit.px(side))
+        .height(kit.px(side))
+        .center()
+        .into()
+}
+
+/// Parts of a page below each other, as long as there is one column.
+fn stacked<'a>(
+    parts: impl IntoIterator<Item = Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let parts = parts.into_iter().enumerate().map(|(at, one)| {
+        let one = surface(Paint::none(), one).width(Length::Fill);
+        match at {
+            0 => one.into(),
+            _ => one
+                .padding(Padding::ZERO.top(1.0))
+                .edge(Side::Top, tone::seam_strong())
+                .into(),
+        }
+    });
+    Column::with_children(parts).into()
+}
+
+/// A part of a wide page, which has several of them.
+fn tile<'a>(
+    content: impl Into<Element<'a, Message>>,
+    wide: f32,
+) -> Surface<'a, Message> {
+    let edges = Edges::all(tone::seam());
+    let paint = Paint::fill(tone::panel()).edges(edges);
+    surface(paint, content).width(wide).padding(1.0)
+}
+
+/// Such parts beside each other, all of them as high as the highest one.
+fn beside<'a>(
+    kit: &Kit,
+    parts: impl IntoIterator<Item = Surface<'a, Message>>,
+) -> Element<'a, Message> {
+    let parts = parts.into_iter().enumerate();
+    joined(parts.flat_map(|(at, one)| {
+        let gap = (at > 0).then(|| {
+            Space::new().width(kit.px(GAP)).height(Length::Fill).into()
+        });
+        gap.into_iter().chain([one.height(Length::Fill).into()])
+    }))
+    .into()
+}
+
+/// Two such parts below each other, on one side of the page. The lower one
+/// goes on to its end.
+fn piled<'a>(
+    kit: &Kit,
+    upper: Surface<'a, Message>,
+    lower: Surface<'a, Message>,
+    wide: f32,
+) -> Surface<'a, Message> {
+    let gap = Space::new().height(kit.px(GAP));
+    let both = column![upper, gap, lower.height(Length::Fill)];
+    surface(Paint::none(), both).width(wide)
+}
+
+/// Lines of such parts, the last of which reaches down to the end of the page.
+fn lines<'a>(
+    kit: &Kit,
+    height: f32,
+    upper: Option<Element<'a, Message>>,
+    last: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let gap = upper.is_some().then(|| Space::new().height(kit.px(GAP)));
+    let upper = Column::new().push(upper).push(gap);
+    let all = reaching(height, upper, last);
+    surface(Paint::fill(tone::well()), all)
+        .width(Length::Fill)
+        .into()
+}
+
+/// The widths of the two columns of a wide page, or nothing where there is no
+/// room for both.
+fn columns(kit: &Kit, room: f32) -> Option<[f32; 2]> {
+    let both = room - kit.px(GAP);
+    (room >= kit.px(WIDE)).then(|| {
+        let left = (both * 5.0 / 14.0).round().max(kit.px(440.0));
+        [left, both - left]
+    })
+}
+
+/// A line or two that help.
+fn help<'a>(
+    kit: &Kit,
+    words: impl IntoFragment<'a>,
+    ink: Ink,
+) -> Element<'a, Message> {
+    surface(Paint::none(), prose(kit, words, Type::Small, ink))
+        .width(Length::Fill)
+        .padding(Padding {
+            top: kit.px(space::GAP),
+            right: kit.px(space::EDGE),
+            bottom: kit.px(14.0),
+            left: kit.px(space::EDGE),
+        })
+        .into()
+}
+
+/// A heading with a text below it, as one of several.
+fn why<'a>(
+    kit: &Kit,
+    title: impl IntoFragment<'a>,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let title = label(kit, title).size(Type::Small).strong().ink(Ink::Text);
+    let all = column![title.fill(), content.into()];
+    surface(Paint::none(), all.spacing(kit.px(space::TINY)))
+        .width(Length::Fill)
+        .padding(kit.pad(14.0, space::EDGE))
+        .edge(Side::Top, tone::seam())
+        .into()
 }
 
 /// Something could not be read, with a way to ask once more.
 fn lost<'a>(
     kit: &Kit,
-    title: &'a str,
+    title: &'static str,
     why: &str,
     again: Message,
 ) -> Element<'a, Message> {
-    let again = action(kit, "Try again").on_press(again);
-    failed(kit, title, format!("{why}.")).action(again).into()
+    let why = format!("{}.", why.trim_end_matches('.'));
+    let again = action::action(kit, "Try again").on_press(again);
+    failed(kit, title, why).action(again).into()
 }
 
-/// A new source, or one that somebody changes.
-fn form<'a>(
+/// A sign by its name in the Lucide set, which the shared core gives.
+fn sign(name: &str) -> Icon {
+    match name {
+        "users" => Icon::Users,
+        "arrow-up" => Icon::ArrowUp,
+        _ => Icon::Cloud,
+    }
+}
+
+/// The poster of a title, or the sign of its kind where there is none.
+fn poster<'a>(
     desk: &'a Window,
     kit: &Kit,
-    draft: &'a Draft,
+    address: Option<&str>,
+    is_series: bool,
+    size: Size,
 ) -> Element<'a, Message> {
-    let intro = draft.intro();
-    let intro = intro.map(|words| prose(kit, words, Type::Small, Ink::Dim));
-    let asks = draft.asks().iter();
-    let content = Column::new()
-        .push(intro)
-        .extend(asks.map(|one| blank(desk, kit, draft, one)))
-        .spacing(kit.px(space::GAP));
-    let content = surface(Paint::none(), content)
-        .padding(kit.px(space::EDGE))
-        .width(Length::Fill);
-    let trying = draft.can_try().then(|| {
-        action(kit, "Try")
-            .busy(draft.trying)
-            .on_press(Message::TrySource)
-    });
-    let save = action(kit, draft.saves())
-        .lead()
-        .busy(draft.sending)
-        .on_press(Message::SaveSource);
-    let cancel = action(kit, "Cancel").on_press(Message::Close);
-    let actions = std::iter::once(cancel).chain(trying).chain([save]);
-    let all = Column::new()
-        .push(bar(kit, draft.title()))
-        .push(scroll(kit, content))
-        .push(answer(desk, kit, draft))
-        .push(footer(kit, actions));
-    surface(Paint::fill(tone::raised()), all).fill().into()
-}
-
-/// What came of a try, or what is wrong. Both take the same room.
-fn answer<'a>(desk: &Window, kit: &Kit, draft: &Draft) -> Element<'a, Message> {
-    let said: Element<'a, Message> = match &draft.works {
-        Some(account) => {
-            let words = format!("{}.", account.say(desk.console.clock()));
-            let words = prose(kit, words, Type::Small, Ink::Good);
-            Row::new()
-                .push(icon(kit, Icon::Check).size(14.0).ink(Ink::Good))
-                .push(words.width(Length::Fill))
-                .spacing(kit.px(space::SMALL))
-                .height(2.0 * kit.type_size(Type::Small).1)
-                .into()
-        }
-        None => {
-            let wrong = draft.wrong.as_ref();
-            let wrong = wrong.map(|(title, why)| format!("{title}. {why}."));
-            field::guidance(kit, wrong)
-        }
+    if let Some(poster) = desk.picture(address) {
+        return artwork(kit, Some(poster), "", size);
+    }
+    let sign = icon(kit, film(is_series)).ink(Ink::Dim);
+    let sign = match size.width < kit.px(60.0) {
+        true => sign.size(14.0),
+        false => sign,
     };
-    surface(Paint::none(), said)
-        .padding(kit.pad(space::GAP, space::EDGE))
-        .width(Length::Fill)
+    let paint = Paint::well().edges(Edges::all(tone::seam()));
+    surface(paint.round(picture::corner(size)), sign)
+        .width(size.width)
+        .height(size.height)
+        .center()
         .into()
 }
 
-fn blank<'a>(
-    desk: &'a Window,
-    kit: &Kit,
-    draft: &'a Draft,
-    one: &'static Asked,
-) -> Element<'a, Message> {
-    let (blank, id) = (one.blank, one.blank.id());
-    let text = draft.text(blank);
-    let control = if blank.is_secret() {
-        let shown = desk.revealed.as_deref() == Some(id);
-        field::secret(kit, text, shown, Message::Reveal(id.into()))
-    } else {
-        field::text(kit, text)
-    };
-    let control = control
-        .placeholder(draft.example(one))
-        .id(id)
-        .on_input(move |text| Message::EditSource(Edit(blank, text)))
-        .on_submit(Message::SaveSource);
-    asked(kit, one.name, control, one.help)
-}
-
-/// Something to fill in or to choose with its name above it, and below it
-/// what helps with that.
-fn asked<'a>(
-    kit: &Kit,
-    name: &'a str,
-    control: impl Into<Element<'a, Message>>,
-    help: &'a str,
-) -> Element<'a, Message> {
-    let help =
-        (!help.is_empty()).then(|| prose(kit, help, Type::Small, Ink::Dim));
-    let control: Element<'a, Message> = control.into();
-    Column::new()
-        .push(label(kit, name).size(Type::Small).ink(Ink::Dim))
-        .push(control)
-        .push(help)
-        .spacing(kit.px(space::TINY))
-        .into()
+/// The sign of a film, or of a series.
+fn film(is_series: bool) -> Icon {
+    match is_series {
+        true => Icon::Tv,
+        false => Icon::Film,
+    }
 }

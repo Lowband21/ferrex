@@ -28,6 +28,10 @@ use ferrex_player_kit::{
 };
 use iced::{Element, widget::column};
 
+/// Below this height, in units, the work scrolls with everything above it.
+/// What stands still would leave hardly any room for it.
+const LOW: f32 = 420.0;
+
 /// What a page hands to the workbench around it.
 pub(crate) struct Parts<'a, M> {
     /// The work in the middle.
@@ -102,6 +106,8 @@ pub(crate) fn view<'a>(
         return (page.name(), overview::view(desk, kit));
     } else if page == Page::Review {
         return (page.name(), review::view(desk, kit, room));
+    } else if page == Page::Sources {
+        (page.name(), sources::view(desk, kit, room))
     } else {
         (page.name(), with_tabs(page, desk, kit))
     };
@@ -140,7 +146,6 @@ fn of<'a>(page: Page, desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         Page::Playback => playback::view(desk, kit),
         Page::Backups => backups::view(desk, kit),
         Page::Connections => connections::view(desk, kit),
-        Page::Sources => sources::view(desk, kit),
         Page::People if desk.tab == Tab::Accounts => people::view(desk, kit),
         Page::People if desk.tab == Tab::Changes => changes::view(desk, kit),
         Page::Libraries if desk.tab == Tab::Broadcast => {

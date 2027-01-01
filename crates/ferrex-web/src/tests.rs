@@ -19,12 +19,12 @@ use ferrex_console::{
     page::Page,
     question::Question,
     sample::{
-        NOW, answer, changes, coverage, devices, health, history, jobs, key,
-        libraries, new_key, news, offers, only_people, only_reads, origins,
-        people, place, preview, settle, shares,
+        NOW, account, answer, changes, coverage, devices, health, history,
+        jobs, key, libraries, new_key, news, offers, only_people, only_reads,
+        origins, people, place, settle, shares, unclear,
     },
     sharing::draft as share,
-    sources::{catalogue, draft, rules},
+    sources::{catalogue, draft, rules, viewers::Who},
 };
 use ferrex_design::palette::{Palette, Rgb};
 
@@ -244,6 +244,23 @@ fn a_file_is_compared_with_the_titles_it_could_be() {
         &draw(more.to_vec()),
         &["2 files", "Nothing fits well", "Ignore"],
     );
+}
+
+#[test]
+fn a_title_of_a_source_stands_beside_what_it_could_be() {
+    let drawn = draw(vec![Message::Unclear(None, None)]);
+    shows(&drawn, &["From sources", "42 to look at", "At North TV"]);
+    shows(&drawn, &["EN | The Fall 4K", "Use The Fall (2006)"]);
+    shows(&drawn, &["Would add 4K", "TMDB 14784", "Leave it out"]);
+    shows(&drawn, &["The rules take it as soon as you choose."]);
+    shows(&drawn, &["Open North TV", "Look again"]);
+    offers_none(&drawn, &["Copy the path", "Playback markers"]);
+    let other = Message::ChooseTitle(652_004);
+    let drawn = draw(vec![Message::Unclear(None, None), other]);
+    shows(&drawn, &["Use The Fall (2019)", "is not in your libraries"]);
+    let more = Message::Also(unclear()[1].id.to_string());
+    let drawn = draw(vec![Message::Unclear(None, None), more]);
+    shows(&drawn, &["2 titles", "Leave them out"]);
 }
 
 #[test]
@@ -517,185 +534,249 @@ fn a_connection_says_what_is_wrong_and_what_helps() {
 }
 
 #[test]
-fn a_source_says_how_it_is_and_is_connected_with_a_login() {
-    let open = Message::Open(Page::Sources);
-    let list = draw(vec![open.clone()]);
-    shows(
-        &list,
-        &[
-            "They bring 653 films and 3,411 episodes",
-            "Provider with 12,340 films and 1,120 series",
-            "1 of 2 streams in use, access ends on 14 March 2027",
-            "Looking through it, 4,120 titles so far",
-            "It does not accept the user name and password",
-            "Its owner has not agreed yet",
-        ],
-    );
-    let id = origins()[0].id;
-    let look = Message::Look(Subject::Source(id));
-    let drawn = draw(vec![look.clone()]);
+fn a_source_says_what_it_brings_and_what_it_needs() {
+    let id = |at: usize| origins()[at].id;
+    let open = |at| Message::OpenSource(id(at), Tab::Sources);
+    let drawn = draw(vec![Message::Open(Page::Sources)]);
+    // The list tells the most important thing about each of them.
     shows(
         &drawn,
-        &["Looked through 3 hours ago", "http://tv.example.org"],
+        &[
+            "23 to decide",
+            "Looking through it",
+            "Refuses its password",
+            "Compare the digits",
+            "Shared with",
+            "Watching now",
+            "Asks to get in",
+        ],
     );
-    shows(&drawn, &["Look again now", "13,460 titles", "Disconnect"]);
-    shows(&drawn, &["Everybody", "This decides who may play them"]);
-    assert!(!drawn.contains("Clara"), "there is nobody to choose");
-    let some = Message::Look(Subject::Source(origins()[2].id));
-    let drawn = draw(vec![some]);
-    let (_, kept) = drawn.split_once("Who may watch").unwrap();
-    shows(kept, &["Only these accounts", "Anna (you)", "Clara"]);
-    let chosen = kept.matches("aria-checked=\"true\"").count();
-    assert_eq!(chosen, 3, "only some accounts, and these are Anna and Ben");
+    shows(
+        &drawn,
+        &[
+            "Provider, looked through 3 hours ago, next at 04:00",
+            "23 films need a decision",
+            "Two films have this title",
+            "fits its length",
+            "14 today",
+            "New releases",
+            "41 times in 30 days, by 3 people",
+        ],
+    );
+    shows(&drawn, &["1 of 2 streams in use", "Until 14 March 2027"]);
+    shows(
+        &drawn,
+        &["Last look", "14 titles", "aria-label=\"Disconnect\""],
+    );
     let end = Question::LeaveSource {
-        id,
+        id: id(0),
         name: "North TV".into(),
         friend: false,
     };
-    let asked = draw(vec![look, Message::Ask(end)]);
+    let asked = draw(vec![open(0), Message::Ask(end)]);
     shows(
         &asked,
         &["Disconnect North TV?", "What people watched stays"],
     );
 
+    // One that refuses its login asks for another one at once.
+    let drawn = draw(vec![open(2)]);
+    shows(&drawn, &["It refuses the user name and the password"]);
+    shows(&drawn, &["Waits until then", "29 of its 41 films"]);
+    shows(&drawn, &["Try it with the new password", "Try and save"]);
+    offers_none(&drawn, &["Look again"]);
+    // Its address can be another one too.
+    shows(&drawn, &["aria-label=\"Change\""]);
+    assert!(!drawn.contains("Newest from here"), "nothing comes now");
+
+    // Nobody can do anything with one whose owner has not agreed yet.
+    let drawn = draw(vec![open(3)]);
+    shows(&drawn, &["aria-label=\"314 159\"", "What happens next"]);
+    shows(&drawn, &["Ask again now", "Give it up"]);
+    offers_none(&drawn, &["Disconnect", "Change", "Cinema Berg"]);
+    assert!(!drawn.contains("Who may watch"), "that comes later");
+    assert!(!drawn.contains("ferrex://"), "nobody can read that");
+}
+
+#[test]
+fn a_source_is_connected_with_a_login_or_an_invitation() {
     let typed = |blank, text: &str| {
         Message::EditSource(draft::Edit(blank, text.into()))
     };
     let mut form = vec![
-        open.clone(),
         Message::WriteSource(None),
         typed(draft::Blank::Address, "http://tv.example.org:8080"),
         typed(draft::Blank::User, "anna"),
         typed(draft::Blank::Password, "open sesame"),
     ];
     let drawn = draw(form.clone());
-    shows(&drawn, &["Connect a provider", "Or the whole link", "Try"]);
+    shows(&drawn, &["Add a source", "New source", "Or the whole link"]);
+    shows(&drawn, &["Which providers work", "Connect", "Cancel"]);
     assert!(drawn.contains("type=\"password\""), "nobody reads along");
     form.push(Message::TrySource);
-    shows(&draw(form), &["It works. It allows 2 streams at once."]);
-
-    let nothing = Ok((200, answer(&Vec::<()>::new())));
-    let nothing = Message::Answered(Ask::Sources, nothing);
-    let drawn = draw(vec![open, nothing]);
+    let clock = Clock::new(NOW, 60);
+    shows(&draw(form), &[&account().say(&clock)]);
+    let form = draw(vec![Message::JoinServer]);
     shows(
-        &drawn,
-        &["No source is connected", "changes nothing in your"],
+        &form,
+        &["The whole link that they sent you", "Name of this server"],
     );
+    shows(&form, &["Use it", "both of you see six digits"]);
+    offers_none(&form, &["Try it"]);
+
+    // The first thing to do after that is to say what should come in.
+    let new = Message::OpenSource(origins()[1].id, Tab::Sources);
+    let section = rules::Edit::Section("1".into(), true);
+    let section = Message::Taking(rules::Action::Edit(0, section));
+    let drawn = draw(vec![new.clone()]);
+    shows(&drawn, &["4,120 titles so far", "Neu auf Deutsch"]);
+    shows(&drawn, &["Nothing is chosen yet", "Its first rule"]);
+    shows(&draw(vec![new, section]), &["Take them in", "films so far"]);
+
+    // Before there is anything, the page says what there can be.
+    let nothing = || Ok((200, answer(&Vec::<()>::new())));
+    let drawn = draw(vec![
+        Message::Open(Page::Sources),
+        Message::Answered(Ask::Sources, nothing()),
+        Message::Answered(Ask::Shares, nothing()),
+    ]);
+    shows(&drawn, &["Only your own files so far", "Connect it"]);
+    shows(&drawn, &["Use the invitation", "Share with a friend"]);
 }
 
 #[test]
-fn titles_are_taken_from_a_catalogue_by_rules_or_one_by_one() {
+fn only_some_people_watch_from_a_source() {
     let id = origins()[0].id;
-    let open = |tab| Message::OpenSource(id, tab);
-    let list = draw(vec![open(Tab::Catalogue)]);
-    shows(
-        &list,
-        &["Heat (1995)", "4K HDR", "Crime (1,812)", "Film shelf"],
-    );
-    shows(
-        &list,
-        &["You left it out", "On its way into your libraries"],
-    );
-    let all = offers();
-    let look = |at: usize| Message::Look(Subject::Offer(all[at].id));
-    let drawn = draw(vec![open(Tab::Catalogue), look(4)]);
-    shows(&drawn, &["EN - Thief (1981)", "Leave it out", "Take it"]);
-    shows(&drawn, &["It is another title"]);
-    offers_none(&drawn, &["Let the rules decide"]);
-    let drawn = draw(vec![open(Tab::Catalogue), look(3)]);
-    shows(&drawn, &["Several titles fit its name, or none", "Take it"]);
-    shows(&drawn, &["value=\"The Fall (2008)\"", "The Fall (2006)"]);
-    shows(&drawn, &["Tarsem Singh \u{b7} 1:57", "Which title is it?"]);
-    offers_none(&drawn, &["It is another title", "Leave it as it is"]);
+    let open = Message::OpenSource(id, Tab::Viewers);
+    let some = draw(vec![open.clone()]);
+    shows(&some, &["Only these people", "Watches from here now"]);
+    shows(&some, &["Without a tick", "Last watched from here on"]);
+    let chosen = |page: &str| {
+        let boxes = page.matches("role=\"checkbox\" aria-checked=\"true\"");
+        boxes.count()
+    };
+    assert_eq!(chosen(&some), 3, "Guest may not");
+    let guest = people().accounts[3].id;
+    let more = Message::LetWatch(id, Who::Account(guest, true));
+    assert_eq!(chosen(&draw(vec![open, more])), 4);
+}
 
-    let act = Message::Taking;
-    let mut steps = vec![open(Tab::Taking)];
+#[test]
+fn a_catalogue_says_what_becomes_of_every_title() {
+    let id = origins()[0].id;
+    let open = Message::OpenSource(id, Tab::Catalogue);
+    let act = Message::Catalogue;
+    let list = draw(vec![open.clone()]);
+    shows(
+        &list,
+        &["12,340", "To decide", "Your picks", "Newest first"],
+    );
+    shows(&list, &["Beside your own file", "Which film?", "In French"]);
+    shows(&list, &["You left it out", "All sections", "Crime"]);
+    let all = offers(id);
+    let first = all.iter().find(|one| one.title == "Annihilation");
+    let look = Message::Look(Subject::Offer(first.unwrap().id));
+    let drawn = draw(vec![open.clone(), look]);
+    shows(&drawn, &["It is in Films", "takes it.", "Leave it out"]);
+    shows(&drawn, &["Your own file, in Films", "plays first"]);
+    shows(&drawn, &["Another film?", "Compare it", "At North TV"]);
+
+    // Several can be decided about at once.
+    let tick = |one: usize| act(catalogue::Action::Tick(all[one].id, true));
+    let drawn = draw(vec![open.clone(), tick(0), tick(1), tick(2)]);
+    shows(&drawn, &["3 films chosen", "Choose all 12,340"]);
+    shows(&drawn, &["Take 3 films", "Leave out", "Clear"]);
+    let words = act(catalogue::Action::Find("heat".into()));
+    shows(&draw(vec![open, words]), &["value=\"heat\""]);
+}
+
+#[test]
+fn rules_say_what_they_bring_and_what_a_change_does() {
+    let id = origins()[0].id;
+    let edit = |edit| Message::Taking(rules::Action::Edit(0, edit));
+    let mut steps = vec![Message::OpenSource(id, Tab::Taking)];
     let known = draw(steps.clone());
-    shows(&known, &["What is taken from North TV", "Nothing to save"]);
-    shows(&known, &["2 of 5 sections are chosen", "Only what I pick"]);
-    let edit = rules::Edit::Unsure(true);
-    steps.push(act(rules::Action::Edit(0, edit)));
-    let before = draw(steps.clone());
-    assert!(!before.contains(&preview().say()), "nobody has asked");
-    steps.push(act(rules::Action::Preview));
-    let seen = draw(steps);
-    shows(&seen, &[&preview().say(), "what people watched stays"]);
+    shows(
+        &known,
+        &["They bring 691 titles", "New releases and 4K films"],
+    );
+    shows(&known, &["At least 720p, spoken in German or English"]);
+    shows(&known, &["What you chose yourself", "14 left out"]);
+    shows(&known, &["Why the rest stays out", "11,705 films now"]);
+    assert!(!known.contains("not applied yet"), "nobody changed any");
+    offers_none(&known, &["Apply", "Discard"]);
+
+    steps.push(edit(rules::Edit::Section("4".into(), true)));
+    steps.push(edit(rules::Edit::Height(Some(1_080))));
+    let changed = draw(steps.clone());
+    shows(&changed, &["Rule for films", "Drama added", "Was 720p"]);
+    shows(&changed, &["2 changes not applied yet", "Come in", "Leave"]);
+    shows(&changed, &["214 films come in and 31 leave.", "Moonlight"]);
+    shows(
+        &changed,
+        &["aria-label=\"Apply\"", "aria-label=\"Discard\""],
+    );
+
     // Without a library for them, there is a way to one.
     let none = Ok((200, answer(&Libraries::default())));
     let none = Message::Answered(Ask::Libraries, none);
-    let steps = vec![open(Tab::Taking), none, act(rules::Action::Add(false))];
-    shows(&draw(steps), &["Add a library"]);
-    let words = catalogue::Action::Find("heat".into());
-    let found = vec![open(Tab::Catalogue), Message::Catalogue(words)];
-    shows(&draw(found), &["value=\"heat\""]);
+    steps.truncate(1);
+    steps.extend([none, Message::Taking(rules::Action::Add)]);
+    shows(&draw(steps), &["Choose a library"]);
 }
 
 #[test]
 fn friends_share_with_an_invitation_once_both_have_agreed() {
-    let friend = Message::Look(Subject::Source(origins()[3].id));
-    let drawn = draw(vec![friend]);
-    shows(&drawn, &["Its owner has not agreed yet", "314 159"]);
-    shows(&drawn, &["The other owner sees the same ones"]);
-    assert!(!drawn.contains("ferrex://"), "nobody can read that");
-    let change = Message::WriteSource(Some(origins()[3].id));
-    let form = draw(vec![Message::Open(Page::Sources), change]);
-    shows(&form, &["Change Cinema Berg", "Most streams at once"]);
-    offers_none(&form, &["Try", "Address", "Password"]);
-    let form = draw(vec![Message::JoinServer]);
-    shows(
-        &form,
-        &["Use an invitation", "Name of this server", "Use it"],
-    );
-    offers_none(&form, &["Try"]);
-
-    let open = Message::OpenSource(origins()[0].id, Tab::Shared);
-    let list = draw(vec![open]);
-    shows(
-        &list,
-        &[
-            "1 server may play from here",
-            "2 streams at once, for 5 people, up to 1080p",
-            "flat asks to get in",
-            "They ended it 2 days ago",
-        ],
-    );
     let all = shares();
-    let look = |at: usize| Message::Look(Subject::Share(all[at].id));
-    let drawn = draw(vec![look(0)]);
+    let open = |at: usize, tab| Message::OpenShare(all[at].id, tab);
+    let drawn = draw(vec![open(0, Tab::Shared)]);
+    shows(&drawn, &["Mira and family", "called Cinema Hill"]);
+    shows(&drawn, &["Watched most", "Quiet Owl", "On 23 December"]);
+    shows(&drawn, &["Their server makes these names up", "Free"]);
     shows(
         &drawn,
-        &["Paddington 2 (2017)", "Long evenings", "Quiet Owl"],
+        &["2 at once", "31 January 2027", "End it", "Change"],
     );
+    let end = Message::Ask(all[0].end());
     shows(
-        &drawn,
-        &["Blue Fox, 19:10, 4.2 GB", "Free the place", "End it"],
+        &draw(vec![open(0, Tab::Shared), end]),
+        &["role=\"alertdialog\"", "Mira and family"],
     );
-    offers_none(&drawn, &["Let it in"]);
-    let drawn = draw(vec![look(1)]);
-    shows(&drawn, &["271 828", "Refuse", "Let it in"]);
-    let drawn = draw(vec![look(2)]);
-    shows(&drawn, &["It cannot go on", "Invite again"]);
-    offers_none(&drawn, &["End it", "Change"]);
+    let given = draw(vec![open(0, Tab::Given)]);
+    shows(&given, &["What Mira and family see", "Single titles"]);
+    shows(&given, &["1,204", "Add or leave out a title"]);
+    offers_none(&given, &["Save"]);
+    let other = share::Edit::Height(None);
+    let steps = vec![open(0, Tab::Given), Message::EditShare(other)];
+    shows(&draw(steps), &["Save", "Cancel", "Until"]);
 
-    // What is there already is in the form, and an invitation is seen once.
-    let form = draw(vec![look(0), Message::WriteShare(Some(all[0].id))]);
-    shows(&form, &["value=\"2027-01-31\"", "Left out"]);
-    shows(&form, &["For the children", "Whole libraries"]);
+    let asks = draw(vec![open(1, Tab::Shared)]);
+    shows(&asks, &["aria-label=\"271 828\"", "Theo asks to get in"]);
+    shows(&asks, &["Refuse", "They are the same, let Theo in"]);
+    offers_none(&asks, &["End it"]);
+    let invited = draw(vec![open(2, Tab::Shared)]);
+    shows(&invited, &["Make another one", "Take it back"]);
+    let ended = draw(vec![open(3, Tab::Shared)]);
+    shows(&ended, &["They ended it 2 days ago", "Invite again"]);
+    offers_none(&ended, &["End it", "Change"]);
+
+    // An invitation is seen once.
     let write = |blank, text: &str| {
         Message::EditShare(share::Edit::Text(blank, text.into()))
     };
-    let library = libraries().all[1].id;
-    let made = draw(vec![
+    let library = libraries().all[0].id;
+    let mut steps = vec![
         Message::WriteShare(None),
         write(share::Blank::Name, "Dana"),
-        write(share::Blank::OwnName, "Attic"),
         Message::EditShare(share::Edit::Library(library, true)),
-        Message::SaveShare,
-    ]);
-    shows(
-        &made,
-        &["ferrex://share/v1/", "nobody can see it here again"],
-    );
+    ];
+    let form = draw(steps.clone());
+    shows(&form, &["Share with a friend", "What Dana sees"]);
+    shows(&form, &["Next, Dana gets a link", "Make the invitation"]);
+    steps.push(Message::SaveShare);
+    let made = draw(steps);
+    shows(&made, &["ferrex://share/v1/", "Copy the link"]);
+    shows(&made, &["It is shown only now", "Nobody gets in before"]);
 }
 
 #[test]

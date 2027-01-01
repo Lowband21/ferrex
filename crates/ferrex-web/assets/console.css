@@ -448,6 +448,8 @@ button.entry:hover, .setup-link:hover .entry { background: var(--hover); }
 .switch.on i::after { background: var(--amount); transform: translateX(17px); }
 .switch span { color: var(--soft); }
 .switch:disabled { opacity: .6; }
+/* Around its words, which reach its very edge. */
+.switch:focus-visible { outline-offset: 3px; }
 
 /* Settings */
 
@@ -661,6 +663,10 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .amount { flex: none; padding-right: var(--edge); font-size: 13px; }
 .device b { overflow-wrap: anywhere; }
 .form > p.dim { font-size: 13px; margin-top: 6px; }
+/* Live TV. */
+.broadcast > div { display: grid; gap: 14px; max-width: 720px; }
+.broadcast .group { flex-wrap: wrap; gap: 8px; }
+.broadcast .group.turn { flex-wrap: nowrap; justify-content: space-between; gap: 12px; }
 .place { display: grid; gap: 12px; padding: 4px 0; }
 .place .head { display: flex; align-items: center; gap: 8px; }
 .place .head b { overflow-wrap: anywhere; }
@@ -676,51 +682,347 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .turned > div { flex: 1; min-width: 0; }
 .turned p { font-size: 13px; }
 
-/* Sources */
+/* Sources, and shares with friends */
 
-/* What is wrong with a source has to be read to its end. */
-.source .status { flex-wrap: wrap; gap: 0 12px; }
-.source .status > * { white-space: normal; overflow-wrap: anywhere; }
-.shelf .aside { flex: none; display: grid; text-align: right; font-size: 13px; }
-.shelf .aside span { color: var(--dim); }
-.shelf.selected .aside span { color: var(--dim-lit); }
+/* One list: where titles come from, and who gets some of the ones here. */
+.sources > .list .bar:not(:first-child) { border-top: 1px solid var(--seam-strong); }
+.sources > .list .entry { padding: 8px var(--edge); }
+/* Somebody has to read how each of them is, also in a narrow list. */
+.sources > .list .entry .words > span { white-space: normal; }
+.sources > .list .bar + .entry { border-top: 0; }
+.sources > .list .help { padding-bottom: 14px; }
 .both { display: flex; align-items: center; gap: var(--edge); }
+/* These pages use the whole width, and so do their headings. */
+.statement:has(> .both) { padding-right: var(--edge); }
+.statement p.warn { color: var(--attention); }
+.tabs { height: 44px; flex: none; display: flex; background: var(--track); border-bottom: 1px solid var(--seam-strong); }
+.tabs button { min-width: 0; padding: 0 var(--edge); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); border-right: 1px solid var(--seam-strong); }
+.tabs button:hover { background: var(--hover); }
+.tabs button.on { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 0 -2px var(--mark); }
+.tabs button.warn { color: var(--attention); }
+.tabs .sign { width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; }
+.tabs button b { margin-left: 8px; font-size: 13px; font-weight: 400; color: var(--dim); }
+.back { display: none; }
+.ruled { border-top: 1px solid var(--seam-strong); }
+.bar .wait { align-self: center; margin-right: var(--edge); }
+/* What has no room beside a name goes below it, instead of being cut. */
+.sources .bar:not(:has(.action)) { height: auto; min-height: 44px; flex-wrap: wrap; row-gap: 2px; padding: 7px var(--edge) 8px; white-space: normal; }
+.sources .bar:not(:has(.action)) > :is(h2, .note:not(:empty)) { padding-block: 4px; }
+.sources .bar:not(:has(.action)) > .note { flex: 1 1 auto; }
+.sources .bar:not(:has(.action)) > .actions { height: auto; }
+.sources .bar:not(:has(.action)) :is(.segments, .wait) { margin-right: 0; }
 .ways { display: flex; gap: 8px; margin-top: 10px; }
 .ways .action { flex: 1; }
-.look .facts { padding: 8px 0 0; }
-.look p { margin-top: 10px; }
-.problem.works { color: var(--good); }
-.rule { border-bottom: 1px solid var(--seam-strong); }
-.rule > .head { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 var(--rest) 0 var(--edge); }
-.rule > .head .action { border: 0; }
-.setting.plain .words:hover b { color: inherit; }
-.rule > .place { padding: 0 var(--rest) 14px var(--edge); }
-.ticks .inside { height: auto; max-height: 232px; }
+
+/* A title as the libraries show it. */
+.posters { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 18px 12px; padding: 14px var(--edge) 20px; }
+.card { min-width: 0; display: grid; align-content: start; font-size: 13px; line-height: 18px; }
+.card .poster { position: relative; aspect-ratio: 2 / 3; margin-bottom: 7px; border-radius: 4px; overflow: hidden; background: var(--well); box-shadow: inset 0 1px 5px #000; display: grid; place-items: center; color: var(--dim); }
+.card .poster .picture { position: absolute; inset: 0; }
+.card > b, .card > span:not(.poster) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card > b { font-weight: 500; }
+button.card:hover .picture { filter: brightness(1.12); }
+button.card:focus-visible { outline-offset: 2px; }
+/* As many as one line holds. The heading says how many there are. */
+.posters.once, .posters.twice { grid-template-rows: auto; grid-auto-rows: 0; row-gap: 0; overflow: hidden; padding-bottom: 0; margin-bottom: 18px; }
+/* Two lines where other things follow below, and all of them where they have
+   their own side of the page. */
+.posters.some { grid-template-rows: auto auto; grid-auto-rows: 0; row-gap: 0; overflow: hidden; padding-bottom: 0; }
+.posters.some > .card { padding-bottom: 18px; }
+
+/* What a source brings. */
+.brings, .rests { container: brings / inline-size; }
+.brings > .all { display: grid; grid-template-columns: minmax(0, 1fr); }
+.brings .all > section { min-width: 0; background: var(--panel); display: flex; flex-direction: column; }
+.brings .all > section + section { border-top: 1px solid var(--seam-strong); }
+.bar .segments { align-self: center; margin-right: var(--edge); }
+.bar .segments button { height: 28px; padding: 0 10px; font-size: 13px; }
+.brings .help { padding-bottom: 14px; }
+.needs-more { display: none; }
+.part { width: 100%; min-height: 40px; display: grid; grid-template-columns: minmax(110px, 5fr) minmax(90px, 7fr) minmax(104px, auto); align-items: center; gap: 16px; padding: 0 var(--edge); font-size: 13px; }
+.part + .part { border-top: 1px solid var(--seam); }
+.part:hover { background: var(--hover); }
+.part > b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part > :last-child { text-align: right; color: var(--dim); white-space: nowrap; }
+.part > :last-child b { color: var(--text); }
+.part.none > b { color: var(--soft); font-weight: 400; }
+.meter .waits, .legend .waits { background: var(--attention); }
+.meter .out { background: var(--dim); }
+.part .meter { display: flex; gap: 1px; height: 8px; }
+.under { padding: 10px var(--edge) 14px; margin: 0; border-top: 1px solid var(--seam); }
+.under b { font-weight: 400; color: var(--dim); }
+.legend .rest { background: var(--well); box-shadow: inset 0 0 0 1px var(--seam-strong); }
+.used { padding: 14px var(--edge) 4px; }
+.used .days .values { height: 92px; }
+.brings .tiles { height: 220px; flex: none; }
+.tile.free { display: grid; place-items: center; font-size: 13px; color: var(--dim); background: var(--well); }
+.tile.free::after { content: none; }
+@container brings (min-width: 1100px) {
+  .brings > .all:not(.bare) { min-height: 100%; gap: 6px; background: var(--well); grid-template-columns: minmax(440px, 5fr) 9fr; grid-template-rows: auto 1fr; grid-template-areas: "needs new" "parts used"; }
+  .brings > .all.settled { grid-template-areas: "parts new" "parts used"; }
+  .brings .all:not(.bare) > section + section { border-top: 0; }
+  .brings .all:not(.bare) > section { box-shadow: 0 0 0 1px var(--seam); }
+  .all:not(.bare) > .needs { grid-area: needs; }
+  .all:not(.bare) > .new { grid-area: new; }
+  .all:not(.bare) > .parts-of { grid-area: parts; }
+  .all:not(.bare) > .used-by { grid-area: used; }
+  .needs-more { display: block; }
+  .posters { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 22px 16px; }
+  .posters.once, .posters.twice { row-gap: 0; }
+  .posters.twice { grid-template-rows: auto auto; margin-bottom: 0; }
+  .posters.twice > .card { padding-bottom: 20px; }
+  .posters.some { grid-template-rows: none; grid-auto-rows: auto; row-gap: 4px; }
+  .used .days .values { height: 168px; }
+  .brings.friend > .all { grid-template-areas: "needs used" "parts new"; }
+  /* Whatever there is nothing about leaves its place to its neighbour. */
+  .friend .needs:not(:has(~ .parts-of)), .friend .new:not(:has(~ .used-by)), .friend .all:not(:has(> .needs)) > .parts-of { grid-row: 1 / -1; }
+  .brings.friend > .all:not(:has(> .needs, > .parts-of)) { grid-template: "used" auto "new" 1fr / minmax(0, 1fr); }
+}
+
+/* The connection, beside it. */
+.streams { height: 74px; display: flex; gap: 4px; padding: var(--edge) var(--edge) 0; box-sizing: content-box; }
+.streams > div { flex: 1; min-width: 0; background: var(--well); box-shadow: inset 0 1px 3px rgb(0 0 0 / .6); }
+.streams .film { display: grid; align-content: center; padding: 8px 12px; font-size: 13px; background: var(--deep); box-shadow: none; }
+.streams .film > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facts + .why { border-top: 1px solid var(--seam); }
+.why .facts { padding: 8px 0 0; }
+
+/* Its catalogue. */
+.offers { container: offers / inline-size; overflow-x: hidden; }
+/* The last line beside each other would lie on the edge of the page. */
+.offers > .all { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 470px), 1fr)); margin-right: -1px; }
+.filters.one { flex-wrap: nowrap; padding-right: var(--edge); }
+.filters.one .holder { flex: 1; min-width: 150px; }
+.filters.one .choice { flex: 0 1 190px; min-width: 128px; }
+.states { flex: none; display: flex; flex-wrap: wrap; align-items: center; min-height: 44px; padding: 0 var(--edge); gap: 0 22px; border-bottom: 1px solid var(--seam-strong); font-size: 13px; }
+.states button { height: 43px; color: var(--soft); white-space: nowrap; }
+.states button b { margin-left: 2px; font-weight: 400; color: var(--dim); }
+.states button:hover { color: var(--text); }
+.states button.on { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px var(--mark); }
+.states button .warn { color: var(--attention); font-weight: 600; }
+.states .why-out { display: flex; align-items: center; gap: 8px; }
+.states .why-out .sign { width: 14px; height: 14px; }
+/* The order stays in reach while the rest moves along beneath it. */
+.states .last { margin: 0 calc(-1 * var(--edge)) 0 auto; padding: 0 var(--edge) 0 12px; position: sticky; right: calc(-1 * var(--edge)); display: flex; align-items: center; gap: 8px; background: var(--panel); }
+.states .last .sign { width: 14px; height: 14px; }
+.offer { min-width: 0; min-height: 63px; display: flex; border-bottom: 1px solid var(--seam); border-right: 1px solid var(--seam); }
+.offer:hover { background: var(--hover); }
+.offer.selected { background: var(--selected); box-shadow: inset 3px 0 var(--mark); }
+.offer .tick { width: 50px; flex: none; display: grid; place-items: center; }
+.offer > button:last-child { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 7px var(--edge) 7px 0; }
+.offer .words { flex: 1; min-width: 0; display: grid; }
+/* What it is and what becomes of it share a line, so each takes the room it
+   needs. */
+.offer .pair { min-width: 0; display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
+.offer .pair > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.offer .pair > span { font-size: 13px; color: var(--dim); }
+.offer .pair > em { flex: none; font-style: normal; font-size: 13px; }
+.offer .words i { font-style: normal; font-weight: 400; color: var(--dim); }
+.offer.selected .dim, .offer.selected .pair > span, .offer.selected .words i { color: var(--dim-lit); }
+.offer .thumb { display: grid; place-items: center; }
+.offer .thumb .sign { width: 14px; height: 14px; color: var(--dim); }
+.further { padding: 14px var(--edge); }
+.linked { color: var(--live); font-size: 13px; }
+.linked:hover { text-decoration: underline; }
+.changes .linked { font-weight: 600; }
+/* On a line of its own, what follows begins where the first line does. */
+.changes b:has(+ .linked) { margin-right: 10px; }
+.changes > .into { flex: 0 1 200px; padding: 0 12px 0 0; display: grid; align-content: center; }
+
+/* One title: what it is, its editions, and what can play each of them. */
+.named { display: flex; align-items: center; gap: 14px; padding: 14px var(--edge); }
+.named .thumb.tall { width: 54px; height: 81px; }
+.named h2 { font-size: 20px; line-height: 26px; }
+.named p { font-size: 13px; color: var(--soft); }
+.named + .why, .still + .why { border-top: 1px solid var(--seam); }
+.still > div { position: relative; z-index: 1; }
+.why .choice { margin-top: 8px; }
+.ways-in { display: grid; margin-top: 8px; background: var(--well); box-shadow: inset 0 2px 5px rgb(0 0 0 / .45); }
+.ways-in.busy { opacity: .6; }
+.ways-in button { min-height: 40px; display: flex; align-items: center; gap: 12px; padding: 6px 12px; }
+.ways-in button + button { border-top: 1px solid var(--seam); }
+.ways-in button:hover:not(:disabled) { background: var(--hover); }
+.ways-in span { flex: 1; }
+.ways-in .dim { flex: none; }
+.dot { width: 16px; height: 16px; flex: none; border: 1px solid var(--seam-strong); background: var(--well); display: grid; place-items: center; border-radius: 50%; }
+[aria-checked="true"] > .dot { border-color: var(--mark); }
+[aria-checked="true"] > .dot::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--mark); }
+.edition { margin-top: 10px; }
+.edition > b { display: block; font-size: 13px; }
+.edition > div { display: flex; align-items: center; gap: 10px; min-height: 34px; padding-left: 2px; color: var(--soft); border-bottom: 1px solid var(--seam); }
+.edition > div .sign { width: 15px; height: 15px; color: var(--dim); }
+.edition > div span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edition > div em { font-style: normal; color: var(--live); }
+.edition:last-child > div:last-child { border: 0; }
+
+/* What is taken by itself. */
+.rules { container: rules / inline-size; }
+.rules > .all { display: grid; grid-template-columns: minmax(0, 1fr); }
+.rules .all > section { min-width: 0; background: var(--panel); display: flex; flex-direction: column; }
+.law { width: 100%; min-height: 66px; display: flex; align-items: center; gap: var(--edge); padding: 9px var(--edge); border-bottom: 1px solid var(--seam); }
+.law:hover { background: var(--hover); }
+.law.selected { background: var(--selected); box-shadow: inset 3px 0 var(--mark); }
+.law > .sign { width: 22px; height: 22px; color: var(--dim); }
+.law .words { flex: 1; min-width: 0; display: grid; font-size: 13px; }
+.law .words b { font-size: 15px; line-height: 22px; }
+.law .words span { color: var(--soft); }
+.law .words .origin { margin-top: 1px; color: color-mix(in srgb, var(--lead) 82%, #fff); }
+.law .aside { flex: none; display: grid; text-align: right; font-size: 13px; }
+.law .aside span { color: var(--dim); }
+.law.selected .aside span { color: var(--dim-lit); }
+.rules .help { padding-bottom: 14px; }
+.foresees > .bar, .outs > .bar { border-top: 1px solid var(--seam-strong); }
+.law:last-child, .laws > .give:last-child { border-bottom: 0; }
+.foresees .states { padding-right: 0; }
+.foresees:not(.whole) > .footer { display: none; }
+.doing.now { border-bottom: 1px solid var(--seam); }
+@container rules (min-width: 1100px) {
+  .rules > .all { min-height: 100%; grid-template: "laws foresees" auto "outs foresees" 1fr / minmax(440px, 5fr) 9fr; gap: 6px; background: var(--well); }
+  .rules .all > section { box-shadow: 0 0 0 1px var(--seam); }
+  .laws { grid-area: laws; }
+  .foresees { grid-area: foresees; }
+  .outs { grid-area: outs; }
+  .laws:not(:has(~ .outs)) { grid-row: 1 / -1; }
+  .foresees > .bar, .outs > .bar { border-top: 0; }
+  .foresees > .bar .action { display: none; }
+  .foresees:not(.whole) > .footer { display: flex; }
+  .rules .posters { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 22px 16px; }
+  .rules .posters.some { grid-template-rows: none; grid-auto-rows: auto; padding-bottom: 20px; }
+  .rules .posters.some > .card { padding-bottom: 0; }
+}
+.meanwhile { display: none; }
+.form h3:first-child { margin-top: 0; }
+.form .choice, .form .segments, .form .ticks, .form .holder { margin-top: 6px; }
+.form .segments { display: flex; }
+.form .segments button { flex: 1; padding: 0 6px; text-align: center; }
+.form .origin { float: right; font-weight: 400; }
+.form .help { padding: 6px 0 0; }
+.ticks .inside { height: auto; max-height: 190px; }
 .ticks .inside b { font-size: 13px; font-weight: 400; color: var(--dim); }
+.ticks .inside button { height: 34px; font-size: 13px; }
 .ticks .inside .sign { color: inherit; }
-.ticks p { font-size: 13px; }
-.which { padding-bottom: 14px; border-bottom: 1px solid var(--seam); }
-.which h3, .which p { padding: 0 var(--edge); font-size: 13px; }
-.which .another { grid-template-columns: 1fr auto; padding-block: 8px; }
-.which .another > .dim { display: none; }
-.which .thumb { width: 32px; }
-.digits b { display: block; margin: 6px 0; font-size: 28px; line-height: 36px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.before-rows { margin-bottom: 10px; }
-.single b { display: block; margin-bottom: 4px; }
-.singles { margin-right: calc(-1 * var(--edge)); }
-.singles .another { grid-template-columns: 1fr auto; padding: 8px var(--edge) 8px 0; }
-.singles .another > .dim { display: none; }
-.singles .entry { padding-left: 0; }
-.viewers .segments { margin: 10px 0 8px; }
-.viewers .segments button { padding: 0 12px; }
-.foreseen { flex: none; display: flex; gap: 12px; padding: 14px var(--rest) 14px var(--edge); background: var(--raised); border-top: 1px solid var(--seam-strong); }
-.foreseen .sign { margin-top: 2px; }
-.foreseen:not(.warn) .sign { color: var(--live); }
+.box { width: 16px; height: 16px; flex: none; display: grid; place-items: center; background: var(--well); border: 1px solid var(--seam-strong); }
+[aria-checked="true"] > .box { border-color: var(--mark); color: var(--live); }
+.box .sign { width: 11px; height: 11px; stroke-width: 2.5; }
+.draft > .box { border-color: var(--lead); color: color-mix(in srgb, var(--lead) 70%, #fff); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.chips button { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 13px; color: var(--soft); background: var(--well); border: 1px solid var(--seam-strong); }
+.chips button b { font-weight: 400; color: var(--dim); }
+.chips button:hover { background: var(--hover); }
+.chips [aria-checked="true"] { background: var(--pressed); color: var(--text); }
+.chips [aria-checked="true"] b { color: var(--soft); }
+.chips button.draft { border-color: var(--lead); }
+.chips button.more { background: none; border-color: transparent; color: var(--live); }
+.asks { min-height: 44px; display: flex; align-items: center; gap: 12px; margin-top: 10px; font-size: 13px; }
+.asks > :first-child { flex: 1; }
+
+/* What friends get. */
+.gives { container: gives / inline-size; }
+.gives > .all { display: grid; grid-template-columns: minmax(0, 1fr); }
+.gives section { min-width: 0; background: var(--panel); }
+.gives :is(section, .picks) + section > .bar { border-top: 1px solid var(--seam-strong); }
+.give { width: 100%; min-height: 54px; display: flex; align-items: center; gap: 14px; padding: 8px var(--edge); border-bottom: 1px solid var(--seam); }
+.give:hover { background: var(--hover); }
+.give .words { flex: 1; min-width: 0; display: grid; }
+.give .words b { font-weight: 500; }
+.give .words span { font-size: 13px; color: var(--dim); }
+.give > .dim { font-size: 13px; }
+.give > .sign { color: var(--dim); }
+.give .box { width: 18px; height: 18px; }
+.give .box .sign { width: 13px; height: 13px; }
+.find { display: flex; gap: 8px; padding: 12px var(--edge); }
+.help.found { padding: 0 var(--edge) 12px; }
+/* All of it together. Beside other things one line is enough. */
+.sees .posters { grid-template-rows: auto; grid-auto-rows: 0; row-gap: 0; overflow: hidden; padding-bottom: 0; margin-bottom: 18px; }
+.sees > .footer { display: none; }
+@container gives (min-width: 1100px) {
+  .gives > .all { min-height: 100%; grid-template-rows: auto 1fr; gap: 6px; background: var(--well); }
+  /* One beside the other, as wide as the page. */
+  .gives .picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 6px; }
+  .gives .picks:only-child { grid-row: 1 / -1; }
+  .sees .posters { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); grid-auto-rows: auto; gap: 22px 16px; padding-bottom: 20px; margin-bottom: 0; }
+  .sees > .footer { display: flex; }
+  .gives section { box-shadow: 0 0 0 1px var(--seam); }
+  .gives :is(section, .picks) + section > .bar { border-top: 0; }
+}
+.for { display: flex; align-items: center; gap: 14px; padding: 0 var(--rest) 16px var(--edge); }
+.for label { font-size: 13px; color: var(--dim); }
+.for .holder { max-width: 320px; }
+.sum { padding: 14px var(--edge); border-top: 1px solid var(--seam-strong); }
+.sum:empty { display: none; }
+.sum b { display: block; font-size: 17px; line-height: 24px; }
+.sum p { margin-top: 4px; font-size: 13px; color: var(--soft); }
+
+/* Digits that two people read to each other, and an invitation. */
+.apart { padding: 26px var(--rest) 26px var(--edge); }
+.digits { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
+.digits i { width: 58px; height: 74px; display: grid; place-items: center; font: 600 38px/1 Inter, system-ui, sans-serif; background: var(--well); border: 1px solid var(--seam-strong); box-shadow: inset 0 2px 5px rgb(0 0 0 / .45); }
+.digits i:nth-child(4) { margin-left: 16px; }
+.apart p { max-width: 560px; color: var(--soft); }
+.apart p + p { margin-top: 8px; }
+.linkbox { display: flex; max-width: 760px; margin: 16px 0 12px; }
+.linkbox pre { flex: 1; min-width: 0; }
+.begin.flat li { padding-block: 14px; }
+.begin.flat h3 { font-size: 15px; line-height: 22px; }
+
+/* Before there is anything. */
+.starts { container: starts / inline-size; }
+.starts > .all { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); max-width: 1240px; padding: 0 var(--edge) var(--edge); gap: 12px; }
+.start { display: grid; grid-template-rows: auto auto 1fr auto; gap: 8px; padding: 22px; background: var(--raised); border: 1px solid var(--seam-strong); }
+.start > .sign { width: 26px; height: 26px; color: var(--live); }
+.start h2 { font-size: 17px; line-height: 24px; }
+.start p { color: var(--soft); }
+.start .action { justify-self: start; margin-top: 10px; }
+
+/* In the middle, a form has room for its words beside the fields. */
+.fields { container: fields / inline-size; max-width: calc(var(--measure) + var(--edge)); transition: opacity .2s; }
+.fields[aria-busy="true"] { opacity: .6; transition-delay: .3s; }
+.setting.plain { grid-template-columns: minmax(190px, 1fr) minmax(250px, 1.4fr); }
+.setting.plain .words:hover b { color: inherit; }
+@container fields (max-width: 475px) {
+  .setting.plain { grid-template-columns: 1fr; gap: 0; padding: 0 var(--edge); }
+  .setting.plain .words { padding: 13px 0 8px; }
+  .setting.plain .control { padding: 0 0 13px; }
+}
+.kinds { padding: 0 var(--edge) 16px; }
+.tabs + .kinds { padding-top: 16px; }
+.answer { display: flex; align-items: center; gap: 12px; padding: 14px var(--edge); border-top: 1px solid var(--seam); }
+.answer:not(.warn) { color: var(--good); }
 
 .summary { padding: 14px var(--edge) 0; font-size: 17px; line-height: 24px; }
 .difference p { display: flex; gap: 8px; overflow-wrap: anywhere; }
 .difference span { min-width: 0; }
 .difference .sign { width: 14px; height: 14px; margin-top: 3px; color: var(--dim); }
+
+/* The middle is narrow on a phone, and in any window between its lists. */
+.sources > main { container: middle / inline-size; }
+@container middle (max-width: 519px) {
+  /* They move together, and then onto another line, before a name is cut. */
+  .tabs { height: auto; flex-wrap: wrap; gap: 1px 0; padding-bottom: 1px; border: 0; background: repeating-linear-gradient(transparent 0 43px, var(--seam-strong) 43px 44px), var(--track); }
+  .tabs button { flex: none; height: 43px; padding: 0 12px; }
+}
+@container middle (max-width: 475px) {
+  /* The signs are enough here. Their names are still read out. */
+  .statement:has(> .both) { flex-wrap: nowrap; }
+  .statement .both { flex: none; gap: 14px; }
+  .statement .both .action { width: 44px; height: 40px; padding: 0; }
+  .statement .both span { display: none; }
+  .part { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding-block: 9px; }
+  .part .meter { grid-column: 1 / -1; grid-row: 2; }
+  .filters.one { flex-wrap: wrap; }
+  .filters.one .holder { flex-basis: 100%; order: 3; }
+  .filters.one .choice { flex: 1; width: auto; }
+  /* One below the other, so that nothing is cut: the title, how it comes, and
+     what becomes of it. */
+  .offer .words { grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; }
+  .offer .pair { display: contents; }
+  .offer .pair > :first-child { grid-column: 1 / -1; }
+  .offer .pair > span { order: 1; }
+  .offer .pair > em { order: 2; }
+  .digits { gap: 6px; }
+  .digits i { width: 44px; height: 60px; font-size: 30px; }
+  .digits i:nth-child(4) { margin-left: 10px; }
+}
 
 /* Review */
 
@@ -748,6 +1050,7 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .marker-row { align-items: start; }
 .marker-filmstrip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px; max-width: 680px; }
 .marker-frame { display: grid; gap: 4px; color: inherit; border: 1px solid var(--seam); background: transparent; padding: 4px; font-variant-numeric: tabular-nums; cursor: pointer; }
+div.marker-frame { cursor: default; }
 .marker-frame:hover, .marker-frame:focus-visible { outline: 2px solid currentColor; }
 .marker-frame img { width: 100%; height: auto; }
 .marker-actions .action { max-width: 100%; }
@@ -765,13 +1068,16 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .file.selected { background: var(--selected); box-shadow: inset 3px 0 var(--mark); }
 .file .words { flex: 1; min-width: 0; display: grid; }
 .file .words > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file .words > span { font-size: 13px; }
+/* Why it is here goes on below. The name stands whole on its own page. */
+.file .words > span { font-size: 13px; white-space: normal; }
 .file .tick { width: 54px; flex: none; display: grid; place-items: center; }
 .tick i { width: 18px; height: 18px; display: grid; place-items: center; background: var(--well); border: 1px solid var(--seam-strong); }
 .tick:hover i { border-color: var(--dim); }
 .tick[aria-checked="true"] i { border-color: var(--mark); color: var(--live); }
 .tick .sign { width: 13px; height: 13px; stroke-width: 2.5; }
 .thumb.tall { width: 32px; }
+.together .entry { padding-block: 8px; }
+.together .words > * { white-space: normal; overflow-wrap: anywhere; }
 
 .album-evidence { display: grid; min-width: 0; gap: 10px; padding: var(--edge) var(--rest) var(--edge) var(--edge); overflow-wrap: anywhere; }
 .album-evidence + .album-evidence { border-top: 1px solid var(--seam-strong); }
@@ -791,7 +1097,8 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .across td + *, .across th + * { border-left: 1px solid var(--seam); }
 .across tr > :first-child { width: 122px; padding: 0 8px 0 var(--edge); font-weight: 400; color: var(--dim); position: sticky; left: 0; z-index: 1; background: var(--panel); }
 .across thead th { padding: 16px; vertical-align: top; }
-.across thead th > b, .across thead th > span, .across thead button > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+/* All of it is there to be read. Two titles may only differ at their end. */
+.across thead th > b, .across thead th > span, .across thead button > * { display: block; overflow-wrap: anywhere; font-weight: 400; }
 .across thead th > b, .across thead button > b { margin-top: 12px; font-size: 17px; line-height: 24px; font-weight: 600; }
 .across thead button { width: 100%; }
 .across td > span { display: flex; align-items: center; gap: 8px; }
@@ -803,6 +1110,9 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .across thead .chosen { box-shadow: inset 0 3px var(--mark); }
 .across .poster { width: 118px; height: 176px; display: grid; place-items: center; color: var(--dim); background: var(--well); box-shadow: inset 0 1px 5px #000; }
 .across thead th .poster { display: grid; }
+.across .poster .picture { width: 118px; height: 176px; }
+.across tr.told > * { padding-block: 11px; vertical-align: top; line-height: 20px; }
+.across tr.told > td:not(.dim) { color: var(--soft); }
 .another { display: grid; grid-template-columns: 94px 1fr auto; align-items: center; gap: 10px; padding: 14px var(--rest) 14px var(--edge); font-size: 13px; }
 .another .field { font-size: 14px; }
 .inline { display: none; }
@@ -831,12 +1141,6 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 
 /* Activity */
 
-.tabs { height: 44px; flex: none; display: flex; background: var(--track); border-bottom: 1px solid var(--seam-strong); }
-.tabs button { padding: 0 var(--edge); color: var(--soft); border-right: 1px solid var(--seam-strong); }
-.tabs button:hover { background: var(--hover); }
-.tabs button.on { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 0 -2px var(--mark); }
-.tabs button.warn { color: var(--attention); }
-.tabs .sign { width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; }
 .filters { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px var(--rest) 12px var(--edge); border-bottom: 1px solid var(--seam); }
 .filters .choice { width: 180px; }
 .filters .holder { min-width: 180px; }
@@ -957,16 +1261,30 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
   .setting .origin { grid-column: 2; margin-top: -8px; padding-bottom: 12px; }
   /* Something is always picked there, so its details would always lie over
      the work. They follow it instead. */
-  .review > .details { display: none; }
-  .review .inline { display: block; border-top: 1px solid var(--seam-strong); }
+  .review > .details, .work > .details.along { display: none; }
+  .inline { display: block; border-top: 1px solid var(--seam-strong); background: var(--raised); }
+  .states { gap: 0 16px; }
+  .states .last span { display: none; }
+  /* A rule lies over what it does, so it says that itself. */
+  .meanwhile { flex: none; min-height: 58px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 var(--edge); font-size: 13px; background: var(--raised); border-top: 1px solid var(--lead); }
 }
 
-@media (min-width: 560px) {
-  .setting.plain { grid-template-columns: minmax(180px, 1.1fr) minmax(200px, 1fr); }
+/* With little room, what tells two films apart counts more than their
+   covers. */
+@media (max-width: 559px), (max-height: 699px) {
+  .across .poster, .across .poster .picture { width: 74px; height: 111px; }
+}
+
+/* In a window as low as a phone held sideways, whatever is above the work
+   moves along with it. Only what decides about it stays in place. */
+@media (max-height: 519px) {
+  .work:is(.sources, .review) > main { overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 62px; }
+  .work:is(.sources, .review) > main > * { flex-shrink: 0; }
+  .work:is(.sources, .review) > main > .scroll { flex: 1 0 auto; overflow: visible; }
+  .work:is(.sources, .review) > main > .changes { position: sticky; bottom: 0; z-index: 2; }
 }
 
 @media (max-width: 759px) {
-  .shelf .aside { display: none; }
   .bench > .seam { display: none; }
   .rail { width: 56px !important; }
   .rail button { height: 44px; }
@@ -1029,10 +1347,18 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
   .statement .words { flex-basis: 200px; }
   .statement .group { flex: 1 1 100%; }
   .statement .group .action { flex: 1 1 auto; padding-inline: 8px; }
-  /* Whoever opens a source finds the rest there. */
-  .source > .action, .source .switch span { display: none; }
-  .tabs { overflow-x: auto; }
-  .tabs button { flex: none; }
+  .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .tabs button { flex: none; padding: 0 14px; }
+  /* The list first. Whatever is chosen in it takes the page, with a way
+     back. */
+  .work.sources > .list { max-height: none; flex: 1; border: 0; }
+  .work.sources:not(.at-list) > .list { display: none; }
+  .work.sources.at-list > main { display: none; }
+  .work.at-list > .list .entry.selected { background: none; box-shadow: none; }
+  .back { width: 100%; height: 40px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 var(--edge); color: var(--soft); background: var(--track); border-bottom: 1px solid var(--seam-strong); }
+  .back .sign { transform: rotate(180deg); }
+  .states { flex-wrap: nowrap; gap: 18px; overflow-x: auto; scrollbar-width: none; }
+  .changes > .into { flex-basis: 100%; padding: 0 var(--edge) 10px; }
   .entry .due { display: none; }
   .changes > div { flex-basis: 100%; }
   .changes .action { flex: 1; height: 44px; border-width: 1px 0 0; }

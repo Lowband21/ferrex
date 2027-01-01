@@ -18,7 +18,7 @@ use crate::{
     review,
     rights::{self, Held},
     shares,
-    sources::{catalogue, rules},
+    sources::catalogue,
     viewing,
 };
 use ferrex_api_types::api::routes::v1::{
@@ -489,6 +489,7 @@ impl Desk {
             | Message::Brought(_)
             | Message::Yes
             | Message::No
+            | Message::ToList
             | Message::Issues(_)
             | Message::Dismiss(_) => return true,
             Message::Open(page) => return access.opens(*page),
@@ -557,6 +558,7 @@ impl Desk {
                 _ => (Post, shares::SHARES),
             },
             Message::FindToShare => (Get, shares::TITLES),
+            Message::MoreToShare => (Post, shares::PREVIEW),
             Message::Agree(_) => (Post, shares::AGREE),
             Message::PauseShare(..) => (Put, shares::PAUSE),
             Message::FreeViewer(..) => (Delete, shares::VIEWER),
@@ -565,17 +567,28 @@ impl Desk {
             Message::LetWatch(..) => (Put, origins::AUDIENCE),
             Message::LookThrough(_, true) => (Post, origins::REFRESH),
             Message::LookThrough(_, false) => (Delete, origins::REFRESH),
-            Message::OpenSource(_, tab) => (Get, tab.reads()),
+            Message::OpenSource(_, tab) | Message::OpenShare(_, tab) => {
+                (Get, tab.reads())
+            }
+            Message::ShowSeries(_) => (Get, origins::ORIGINS),
+            Message::Unclear(..) => (Get, origins::UNCLEAR),
+            Message::EditLogin(_) | Message::SaveLogin => {
+                (Put, origins::ORIGIN)
+            }
+            Message::Catalogue(catalogue::Action::Decide(..)) => {
+                (Put, origins::OFFER)
+            }
+            // Several are chosen to decide about them.
             Message::Catalogue(
-                catalogue::Action::Decide(..) | catalogue::Action::Is(..),
-            ) => (Put, origins::OFFER),
-            Message::Catalogue(
-                catalogue::Action::Another(..)
-                | catalogue::Action::Words(_)
-                | catalogue::Action::Search,
-            ) => (Get, origins::TITLES),
-            Message::Catalogue(_) => (Get, origins::OFFERS),
-            Message::Taking(rules::Action::Preview) => (Post, origins::PREVIEW),
+                catalogue::Action::Many(_)
+                | catalogue::Action::Tick(..)
+                | catalogue::Action::All
+                | catalogue::Action::Clear
+                | catalogue::Action::Into(_),
+            ) => (Put, origins::OFFERS),
+            Message::Offers(_) | Message::Catalogue(_) => {
+                (Get, origins::OFFERS)
+            }
             Message::Taking(_) => (Put, origins::RULES),
             Message::Scan(..) | Message::ScanAll => (Post, libraries::SCAN),
             Message::Person(_)
@@ -800,9 +813,7 @@ impl Subject {
             Self::Library(_) => libraries::LIBRARIES,
             Self::Change(_) => admin::CHANGES,
             Self::Connection(..) => connections::CONNECTIONS,
-            Self::Source(_) => origins::ORIGINS,
-            Self::Offer(_) => origins::OFFERS,
-            Self::Share(_) => shares::USE,
+            Self::Offer(_) => origins::OFFER,
         }
     }
 }
@@ -818,12 +829,13 @@ mod tests {
         desk::{Download, Effect, Place},
         libraries::{Edit as Change, Kind, Order},
         log::Level,
-        origins::Only,
+        origins::{Asked, Only, Part as Takes},
         review::{Group, Verdict},
         sample,
         sharing::draft::{Blank as Limit, Edit as Shares},
         sources::{
             draft::{Blank as Asks, Edit as Typed},
+            rules,
             viewers::Who,
         },
     };
@@ -975,7 +987,7 @@ mod tests {
         let finder = || known.programs[0].id.clone();
         let phone = || known.targets[0].id.clone();
         let source = sample::origins()[0].id;
-        let title = sample::offers()[0].id;
+        let title = sample::offers(source)[0].id;
         let share = sample::shares().remove(0);
         for subject in [
             Subject::Setting(every()),
@@ -988,7 +1000,6 @@ mod tests {
             Subject::Library(library),
             Subject::Change(ANNA),
             Subject::Connection(Part::Program, finder()),
-            Subject::Source(source),
         ] {
             all.push(Message::Look(subject));
         }
@@ -1079,22 +1090,31 @@ mod tests {
             Message::LetWatch(source, Who::Everybody(false)),
             Message::LookThrough(source, true),
             Message::LookThrough(source, false),
+            Message::EditLogin(Typed(Asks::Password, words())),
+            Message::SaveLogin,
+            Message::OpenSource(source, Tab::Sources),
+            Message::ShowSeries(true),
+            Message::Offers(Asked::default()),
             Message::OpenSource(source, Tab::Catalogue),
             Message::Look(Subject::Offer(title)),
-            Message::Catalogue(catalogue::Action::Series(true)),
             Message::Catalogue(catalogue::Action::Section(Some("1".into()))),
-            Message::Catalogue(catalogue::Action::Only(Some(Only::Doubtful))),
+            Message::Catalogue(catalogue::Action::Only(Some(Only::Taken))),
+            Message::Catalogue(catalogue::Action::Newest(true)),
             Message::Catalogue(catalogue::Action::Find(words())),
             Message::Catalogue(catalogue::Action::More),
-            Message::Catalogue(catalogue::Action::Another(title, true)),
-            Message::Catalogue(catalogue::Action::Words(words())),
-            Message::Catalogue(catalogue::Action::Search),
-            Message::Catalogue(catalogue::Action::Is(title, 949)),
+            Message::Catalogue(catalogue::Action::Tick(title, true)),
+            Message::Catalogue(catalogue::Action::Many(Some(false))),
             Message::Catalogue(catalogue::Action::Decide(title, Some(true))),
             Message::OpenSource(source, Tab::Taking),
+            Message::Taking(rules::Action::Look(Some(1))),
             Message::Taking(rules::Action::Remove(1)),
-            Message::Taking(rules::Action::Preview),
+            Message::Taking(rules::Action::Show(Takes::Leaves)),
             Message::Taking(rules::Action::Save),
+            Message::ToList,
+            Message::OpenSource(source, Tab::Viewers),
+            Message::Unclear(None, None),
+            Message::Unclear(Some(source), Some(title)),
+            Message::Open(Page::Sources),
             Message::JoinServer,
             Message::EditSource(Typed(Asks::Invitation, words())),
             Message::EditSource(Typed(Asks::OwnName, words())),
@@ -1104,11 +1124,13 @@ mod tests {
             Message::EditShare(Shares::Collection(library, true)),
             Message::EditShare(Shares::Find(words())),
             Message::FindToShare,
+            Message::MoreToShare,
             Message::EditShare(Shares::Text(Limit::Name, words())),
             Message::EditShare(Shares::Text(Limit::OwnName, words())),
             Message::SaveShare,
             Message::Close,
-            Message::Look(Subject::Share(share.id)),
+            Message::OpenShare(share.id, Tab::Shared),
+            Message::OpenShare(share.id, Tab::Given),
             Message::WriteShare(Some(share.id)),
             Message::SaveShare,
             Message::InviteAgain(share.id),
@@ -1305,7 +1327,10 @@ mod tests {
             [
                 Message::Open(Page::Sources),
                 Message::Tab(Tab::Taking),
-                Message::Taking(rules::Action::Add(false)),
+                Message::Taking(rules::Action::Edit(
+                    0,
+                    rules::Edit::Adult(true),
+                )),
             ],
             [
                 Message::Open(Page::Sources),

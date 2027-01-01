@@ -3,58 +3,71 @@
 use crate::{
     Facts, Mood,
     clock::{Clock, count, many},
-    libraries::{Libraries, size},
+    machine::scaled,
+    origins::{self, Often, Watched},
     question::Question,
-    shares::{Collection, Limits, Play, Share, Stage, Title, Use},
+    shares::{Limits, Playing, Share, Stage, Title, Use},
+    sources::shown::{Reached, Row, Step, kind, number},
 };
+use chrono::NaiveDate;
 use ferrex_model::playback::names;
-use uuid::Uuid;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// What to say while there is no share.
-pub const NONE: &str = "Nothing is shared";
-/// What one is good for.
-pub const INVITES: &str = "A friend with a Ferrex server can play titles from \
-                           here. You choose which ones, and how many play at \
-                           once. You send an invitation, and agree once they \
-                           have used it.";
-/// The words on the button that makes one.
-pub const ADD: &str = "Share with a friend";
-/// What the digits are good for, before somebody lets a server in.
-pub const SAME: &str = "The owner of the other server sees the same ones. Ask \
-                        them on the phone, for example. If theirs are others, \
-                        somebody stands between you.";
-/// What to do with a new invitation.
-pub const ONCE: &str = "Send it to the other owner privately. It works once, \
-                        within 7 days, and nobody can see it here again. As \
-                        soon as they have used it, you have to agree.";
+/// What to know about an invitation while somebody can see it.
+pub const ONCE: &str =
+    "It is shown only now. If you lose it, make another one.";
+/// What to know about it once nobody can see it any more.
+pub const GONE: &str = "It is shown only once, right after it was made. If \
+                        it got lost, make another one.";
+/// What comes after that.
+pub const AGREES: &str = "Nobody gets in before you agree.";
 /// What becomes of a share that has ended.
-pub const OVER: &str = "It cannot go on. A new invitation to the same server \
-                        takes its place there, with all the rules that its \
-                        owner had made.";
-/// The words above what is in it.
-pub const CONTENT: &str = "What they can play";
-/// The words above what was watched.
-pub const PLAYS: &str = "What was watched";
-/// What to say if that is nothing.
-pub const NO_PLAYS: &str = "Nobody there has watched anything from here yet.";
-/// The words above those who watched, where only so many may.
-pub const VIEWERS: &str = "Who watches there";
-/// What to do about them.
-pub const PLACES: &str = "Each of them takes a place. If somebody does not \
-                          watch any more, free it for somebody else.";
+pub const OVER: &str = "A new invitation takes its place over there, with all \
+                        the rules that they had made.";
+/// What the names are that somebody sees here.
+pub const MADE_UP: &str = "Their server makes these names up. It does not \
+                           tell who they are.";
+/// What to say once nobody new can watch.
+pub const FULL: &str = "Every place is taken. Free one if somebody there no \
+                        longer watches.";
 /// The word on the button for that.
 pub const FREE: &str = "Free the place";
 
-/// So many of the last ones are worth a look.
-const RECENT: usize = 50;
+/// So many days are in the chart of what was watched.
+const DAYS: usize = 30;
+/// In milliseconds.
+const DAY: i64 = 86_400_000;
 
-/// The sizes of pictures to choose from.
-pub(super) const HEIGHTS: [Option<u32>; 4] =
-    [None, Some(720), Some(1080), Some(2160)];
+/// The form of a verb that goes with a name: `gets` for Theo, and `get` for
+/// Mira and family.
+pub(super) fn verb<'a>(name: &str, one: &'a str, several: &'a str) -> &'a str {
+    let name = name.trim().to_lowercase();
+    let and = [" and ", " & ", " + "].iter().any(|and| name.contains(and));
+    let all = ["the ", "my ", "our "]
+        .iter()
+        .any(|all| name.starts_with(all));
+    let are = all && name.ends_with('s') && !name.ends_with("ss");
+    if and || are { several } else { one }
+}
 
-/// `1080p`, or that any will do.
+/// `1080p`, or that everything goes as it is.
 pub(super) fn height(height: Option<u32>) -> String {
-    height.map_or_else(|| "Any".into(), names::size)
+    height.map_or_else(|| "As it is".into(), names::size)
+}
+
+/// Somebody at the other server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guest {
+    /// The name that the other server made up.
+    pub alias: String,
+    /// `Watches now`, or the day when they last did.
+    pub note: String,
+    /// How many times they watched something.
+    pub plays: String,
+    /// Whether they watch at this moment.
+    pub is_here: bool,
+    /// Whether somebody new needs the place that they take.
+    pub can_go: bool,
 }
 
 impl Limits {
@@ -62,19 +75,6 @@ impl Limits {
     fn last_day(&self, clock: &Clock) -> Option<String> {
         let ends = self.ends_at.as_ref()?;
         Some(clock.say_day(clock.day_until(ends)?))
-    }
-
-    /// `2 streams at once, for 5 people, up to 1080p, until 31 January`.
-    pub fn say(&self, clock: &Clock) -> String {
-        let streams = many(self.streams.into(), "stream", "streams");
-        let people = self.viewers.map(|some| {
-            format!("for {}", many(some.into(), "person", "people"))
-        });
-        let picture = self.max_height;
-        let picture = picture.map(|one| format!("up to {}", height(Some(one))));
-        let until = self.last_day(clock).map(|day| format!("until {day}"));
-        let all = [Some(format!("{streams} at once")), people, picture, until];
-        all.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -89,6 +89,12 @@ impl Share {
         self.stage == Stage::Asked
     }
 
+    /// Whether the other server has been let in, so that there is something
+    /// to tell about what it does.
+    pub fn is_agreed(&self) -> bool {
+        !matches!(self.stage, Stage::Invited | Stage::Asked)
+    }
+
     /// Whether titles play from here, as far as somebody can switch that.
     pub fn runs(&self) -> Option<bool> {
         match self.stage {
@@ -98,52 +104,118 @@ impl Share {
         }
     }
 
+    /// Whether something can play from here at the moment, or still does.
+    pub fn plays(&self, used: &Use) -> bool {
+        self.stage == Stage::Active || !used.now.is_empty()
+    }
+
     /// What to ask before it ends for good.
     pub fn end(&self) -> Question {
-        let name = match self.is_asked() {
-            true => self.caller(),
-            false => self.name.as_str(),
-        };
         Question::EndShare {
             id: self.id,
-            name: name.to_owned(),
+            name: self.name.clone(),
             stage: self.stage,
         }
     }
 
-    /// What the other server calls itself, or what it is called here.
-    pub fn caller(&self) -> &str {
-        self.caller_name.as_deref().unwrap_or(&self.name)
+    /// How long somebody can still use the invitation, in milliseconds.
+    fn left(&self, clock: &Clock) -> Option<i64> {
+        let ends = self.invitation_ends.as_ref();
+        let ends = ends.and_then(|ends| clock.read(ends))?;
+        Some(ends.timestamp_millis() - clock.now_ms())
     }
 
-    /// How it is, in a line.
-    pub fn status(&self, clock: &Clock) -> (String, Mood) {
-        let quiet = |words: &str| (words.to_owned(), Mood::Quiet);
-        let is_past = |time: &String| {
-            let at = clock.read(time).map(|at| at.timestamp_millis());
-            at.is_some_and(|at| at <= clock.now_ms())
+    /// Whether nobody has used the invitation in time.
+    pub fn is_late(&self, clock: &Clock) -> bool {
+        let left = self.left(clock);
+        self.stage == Stage::Invited && left.is_some_and(|left| left <= 0)
+    }
+
+    /// What the list says about it.
+    pub fn row(&self, clock: &Clock) -> Row {
+        let is_used = self.streams_in_use > 0;
+        let (words, mood) = match self.stage {
+            Stage::Invited if self.is_late(clock) => {
+                ("Nobody used the link".into(), Mood::Wrong)
+            }
+            Stage::Invited => {
+                let days = self.left(clock).map(|left| (left + DAY - 1) / DAY);
+                let words = match days {
+                    Some(days) => {
+                        let days = many(number(days), "day", "days");
+                        format!("Invited, {days} left")
+                    }
+                    None => "Invited".into(),
+                };
+                (words, Mood::Quiet)
+            }
+            Stage::Asked => ("Asks to get in".into(), Mood::Wrong),
+            Stage::Active if is_used => ("Watching now".into(), Mood::Busy),
+            Stage::Active => ("Nobody watches now".into(), Mood::Quiet),
+            Stage::Paused => ("Switched off".into(), Mood::Quiet),
+            Stage::Ended => ("Ended".into(), Mood::Quiet),
+            Stage::Unknown => ("Newer than this console".into(), Mood::Quiet),
+        };
+        let mut row = Row::new(words, mood);
+        row.aside = is_used.then(|| (self.used(), "streams"));
+        row
+    }
+
+    /// `1 of 2`.
+    fn used(&self) -> String {
+        let used = count(self.streams_in_use.into());
+        format!("{used} of {}", count(self.limits.streams.into()))
+    }
+
+    /// `1 of 2 streams`.
+    pub fn streams(&self) -> String {
+        let all = self.limits.streams;
+        format!(
+            "{} {}",
+            self.used(),
+            if all == 1 { "stream" } else { "streams" }
+        )
+    }
+
+    /// The words above its page.
+    pub fn title(&self) -> String {
+        match self.stage {
+            Stage::Asked => {
+                let asks = verb(&self.name, "asks", "ask");
+                format!("{} {asks} to get in", self.name)
+            }
+            _ => self.name.clone(),
+        }
+    }
+
+    /// The line below them.
+    pub fn note(&self, clock: &Clock) -> (String, Mood) {
+        let server = self.caller_name.as_ref();
+        let quiet = |words: String| (words, Mood::Quiet);
+        let plays = |plays: &str| match server {
+            Some(name) => format!("{plays}. Their server is called {name}"),
+            None => plays.to_owned(),
         };
         match self.stage {
-            Stage::Invited => match &self.invitation_ends {
-                Some(ends) if is_past(ends) => {
-                    let words = "Nobody has used the invitation in time";
-                    (words.into(), Mood::Wrong)
-                }
-                Some(ends) => quiet(&format!(
-                    "Nobody has used the invitation yet. It ends {}",
-                    clock.say_next(ends)
-                )),
-                None => quiet("Nobody has used the invitation yet"),
-            },
-            Stage::Asked => {
-                (format!("{} asks to get in", self.caller()), Mood::Wrong)
+            Stage::Invited if self.is_late(clock) => {
+                let words = "Nobody has used the link in time";
+                (words.into(), Mood::Wrong)
             }
-            Stage::Active if self.streams_in_use > 0 => {
-                (self.streams(" streams"), Mood::Busy)
+            Stage::Invited => {
+                let ends = self.invitation_ends.as_ref();
+                let day = ends.and_then(|ends| clock.read(ends));
+                let day = day.map(|day| clock.say_day(day.date_naive()));
+                let until = day.map(|day| format!(", until {day}"));
+                let until = until.unwrap_or_default();
+                quiet(format!("Invited. The link works once{until}"))
             }
-            Stage::Active => quiet("Nobody there watches from here now"),
+            Stage::Asked => quiet(match server {
+                Some(name) => format!("The server calls itself {name}"),
+                None => "The server does not tell its name".into(),
+            }),
+            Stage::Active => quiet(plays("They play from here")),
             Stage::Paused => {
-                quiet("It is switched off, so nothing plays from here")
+                quiet(plays("Switched off, so nothing plays from here"))
             }
             Stage::Ended => {
                 let by = match self.ended_by_them {
@@ -151,51 +223,96 @@ impl Share {
                     false => "It ended",
                 };
                 let ago = self.ended_at.as_ref().map(|at| clock.ago(at));
-                match ago {
-                    Some(ago) => quiet(&format!("{by} {ago}")),
-                    None => quiet(by),
-                }
+                let ago = ago.map(|ago| format!(" {ago}")).unwrap_or_default();
+                quiet(format!("{by}{ago}"))
             }
-            Stage::Unknown => quiet("A newer server knows how it is"),
+            Stage::Unknown => quiet("A newer server knows how it is".into()),
         }
     }
 
-    /// `1 of 2` streams.
-    fn streams(&self, streams: &str) -> String {
-        let used = count(self.streams_in_use.into());
-        let most = count(self.limits.streams.into());
-        format!("{used} of {most}{streams} in use")
-    }
-
-    /// What there is to know about it.
-    pub fn facts(&self, clock: &Clock) -> Facts {
-        let mut facts = Vec::new();
-        if let Some(name) = &self.caller_name {
-            facts.push(("Calls itself", name.clone()));
-        }
-        let limits = &self.limits;
-        let people = limits.viewers.map_or_else(
-            || "Any number".into(),
-            |some| format!("Up to {}", count(some.into())),
-        );
-        let end = limits.last_day(clock);
-        facts.extend([
-            ("Name there", self.own_name.clone()),
-            ("Streams", self.streams("")),
-            ("People", people),
-            (
-                "Picture",
-                match limits.max_height {
-                    Some(most) => format!("Up to {}", height(Some(most))),
-                    None => height(None),
-                },
+    /// What to ask somebody about the digits, and what to do then.
+    pub fn compares(&self) -> (String, [String; 2]) {
+        let name = &self.name;
+        let help = [
+            format!(
+                "Ask {name}, on the phone for example. If they are the same, \
+                 it is really {name}\u{2019}s server."
             ),
-            ("Last day", end.unwrap_or_else(|| "Without an end".into())),
-        ]);
-        if let Some(at) = &self.agreed_at {
-            facts.push(("Agreed", clock.say(at)));
+            "If they are different, somebody else has got hold of the link. \
+             Then refuse."
+                .into(),
+        ];
+        let does = verb(name, "does", "do");
+        (format!("Which digits {does} {name} see?"), help)
+    }
+
+    /// What comes of letting them in, and the words on the button for that.
+    pub fn lets_in(&self) -> (String, String) {
+        let name = &self.name;
+        (
+            format!("Then {name} can play from here at once."),
+            format!("They are the same, let {name} in"),
+        )
+    }
+
+    /// The words above what an invitation is for.
+    pub fn gets(&self) -> String {
+        format!("What {} {}", self.name, verb(&self.name, "gets", "get"))
+    }
+
+    /// What it allows, and how much is in it.
+    pub fn facts(&self, clock: &Clock, used: Option<&Use>) -> Facts {
+        let limits = &self.limits;
+        let places = used.filter(|_| self.is_agreed()).map(Use::places);
+        let people = match (limits.viewers, places) {
+            (None, _) => "Any number".into(),
+            (Some(most), Some(taken)) => format!("{taken} of {most}"),
+            (Some(most), None) => format!("{most} at most"),
+        };
+        let picture = match limits.max_height {
+            Some(_) => format!("Up to {}", height(limits.max_height)),
+            None => height(None),
+        };
+        let until = limits.last_day(clock);
+        let until = until.unwrap_or_else(|| "You end it".into());
+        let titles = used.and_then(Use::size);
+        let titles = titles.map(|titles| ("Titles", titles));
+        let streams = ("Streams", format!("{} at once", limits.streams));
+        let (people, picture) = (("People", people), ("Picture", picture));
+        let until = ("Until", until);
+        if !self.is_agreed() {
+            let rest = [picture, streams, people, until];
+            return titles.into_iter().chain(rest).collect();
         }
-        facts
+        let since = self.agreed_at.as_ref().and_then(|at| clock.read(at));
+        let since = since.map(|at| clock.say_day(at.date_naive()));
+        let since = since.map(|day| ("Since", day));
+        let first = [streams, people, picture, until];
+        first.into_iter().chain(titles).chain(since).collect()
+    }
+
+    /// What happens after somebody has made an invitation.
+    pub fn steps(&self) -> [Step; 3] {
+        let name = &self.name;
+        [
+            Step::new(
+                format!("Send the link to {name}"),
+                "Privately, as a message for example. Whoever has it can ask \
+                 to get in.",
+                Reached::Next,
+            ),
+            Step::new(
+                format!("{name} {} it", verb(name, "uses", "use")),
+                "In the console of their own server, under Sources, Add, \
+                 Friend\u{2019}s server",
+                Reached::Later,
+            ),
+            Step::new(
+                format!("You compare six digits, and let {name} in"),
+                "This page shows them as soon as the link is used",
+                Reached::Later,
+            ),
+        ]
     }
 }
 
@@ -209,63 +326,134 @@ impl Title {
     }
 }
 
-impl Play {
-    /// `Blue Fox, yesterday 19:30, 4.2 GB`. The name of the viewer is made up.
-    pub fn say(&self, clock: &Clock) -> String {
-        let (began, sent) = (clock.say(&self.began_at), self.bytes);
-        let sent = size(sent.unsigned_abs());
-        format!("{}, {began}, {sent}", self.alias)
+impl Playing {
+    /// `Dark, S01E02`.
+    pub fn named(&self) -> String {
+        match &self.episode {
+            Some(episode) => format!("{}, {episode}", self.title.title),
+            None => self.title.title.clone(),
+        }
+    }
+
+    /// `1080p`, if anybody knows that.
+    pub fn picture(&self) -> Option<String> {
+        self.height.map(names::size)
+    }
+
+    /// `12 Mb/s`: how much the file takes of the connection.
+    pub fn rate(&self) -> Option<String> {
+        let rate = self.bit_rate? as f64;
+        Some(scaled(rate, 1_000.0, "b/s"))
+    }
+
+    /// Where a picture of it is, below the server's address.
+    pub fn still(&self) -> Option<&String> {
+        self.backdrop.as_ref().or(self.title.poster.as_ref())
+    }
+}
+
+/// When somebody was last there: `Today`, or `On 23 December`.
+fn last(at: &str, clock: &Clock) -> String {
+    let Some(day) = clock.read(at).map(|at| at.date_naive()) else {
+        return at.to_owned();
+    };
+    match (clock.today() - day).num_days() {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => format!("On {}", clock.say_day(day)),
     }
 }
 
 impl Use {
-    /// Everybody who has watched something, the last one first.
-    pub fn viewers(&self) -> Vec<&str> {
-        let mut all: Vec<&str> = Vec::new();
+    /// `1,298`, or `1,204 films` if there is nothing else in it. An older
+    /// server does not tell.
+    pub(super) fn size(&self) -> Option<String> {
+        let (films, series) = (self.films?, self.series?);
+        Some(match (films, series) {
+            (_, 0) => kind(films, false),
+            (0, _) => kind(series, true),
+            _ => count(number(films + series)),
+        })
+    }
+
+    /// How many people there take a place.
+    fn places(&self) -> usize {
+        let plays = self.plays.iter().map(|one| one.alias.as_str());
+        let plays = plays.collect::<BTreeSet<_>>().len();
+        self.viewers.len().max(plays)
+    }
+
+    /// Everybody who takes a place, the last one first.
+    pub fn guests(&self, limits: &Limits, clock: &Clock) -> Vec<Guest> {
+        let most = limits.viewers.map(|most| most as usize);
+        let is_full = most.is_some_and(|most| self.places() >= most);
+        let guest = |alias: &str, at: &str, plays: u64, is_here| Guest {
+            alias: alias.to_owned(),
+            note: match is_here {
+                true => "Watches now".into(),
+                false => last(at, clock),
+            },
+            plays: count(plays),
+            is_here,
+            can_go: is_full && !is_here,
+        };
+        if !self.viewers.is_empty() {
+            let all = self.viewers.iter();
+            let all = all.map(|one| {
+                guest(&one.alias, &one.last_at, number(one.plays), one.now)
+            });
+            return all.collect();
+        }
+        // An older server only tells what they watched last.
+        let mut all: Vec<(&str, &str, u64)> = Vec::new();
         for play in &self.plays {
-            if !all.contains(&&*play.alias) {
-                all.push(&play.alias);
+            match all.iter_mut().find(|(alias, ..)| *alias == play.alias) {
+                Some((_, _, plays)) => *plays += 1,
+                None => all.push((&play.alias, &play.last_at, 1)),
             }
         }
-        all
-    }
-
-    /// What was watched last.
-    pub fn recent(&self) -> impl Iterator<Item = &Play> {
-        self.plays.iter().take(RECENT)
-    }
-
-    /// What there is to know about what they can play.
-    pub fn facts(
-        &self,
-        libraries: Option<&Libraries>,
-        collections: &[Collection],
-    ) -> Facts {
-        let of = |ids: &[Uuid], named: &dyn Fn(Uuid) -> Option<String>| {
-            let other = || "one that you may not see".to_owned();
-            let all = ids.iter().map(|id| named(*id).unwrap_or_else(other));
-            all.collect::<Vec<_>>().join(", ")
-        };
-        let library = |id: Uuid| Some(libraries?.library(id)?.name.clone());
-        let collection = |id: Uuid| {
-            let one = collections.iter().find(|one| one.id == id)?;
-            Some(one.title.clone())
-        };
-        let single = |wanted| {
-            let all = self.singles().filter(|(_, is_in)| *is_in == wanted);
-            all.map(|(one, _)| one.named())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let all = [
-            ("Libraries", of(&self.content.libraries, &library)),
-            ("Collections", of(&self.content.collections, &collection)),
-            ("Also", single(true)),
-            ("Without", single(false)),
-        ];
-        all.into_iter()
-            .filter(|(_, what)| !what.is_empty())
+        let all = all.into_iter();
+        all.map(|(alias, at, plays)| guest(alias, at, plays, false))
             .collect()
+    }
+
+    /// What they watched lately. An older server only tells what was last,
+    /// and that is counted here.
+    pub fn lately(&self, clock: &Clock) -> Watched {
+        if let Some(watched) = &self.watched {
+            return watched.clone();
+        }
+        let today: NaiveDate = clock.today();
+        let mut days = vec![0; DAYS];
+        let mut titles: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut people: Vec<&str> = Vec::new();
+        for play in &self.plays {
+            let at = clock.read(&play.began_at);
+            let ago = at.map(|at| (today - at.date_naive()).num_days());
+            let ago = ago.and_then(|ago| usize::try_from(ago).ok());
+            let Some(ago) = ago.filter(|ago| *ago < DAYS) else {
+                continue;
+            };
+            days[DAYS - 1 - ago] += 1;
+            *titles.entry(&play.title).or_default() += 1;
+            if !people.contains(&&*play.alias) {
+                people.push(&play.alias);
+            }
+        }
+        let titles = titles.into_iter().map(|(title, times)| Often {
+            title: origins::Title {
+                title: title.to_owned(),
+                ..origins::Title::default()
+            },
+            times,
+        });
+        let mut titles: Vec<_> = titles.collect();
+        titles.sort_by_key(|one| -one.times);
+        Watched {
+            days,
+            people: people.len() as i64,
+            titles,
+        }
     }
 
     /// Whether a single title is in it, whatever the libraries say. Nothing
@@ -289,48 +477,124 @@ impl Use {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sample;
+    use crate::{sample, shares};
 
-    #[test]
-    fn a_share_says_how_far_it_is() {
-        let clock = Clock::new(sample::NOW, 60);
-        let [mut one, asks, ended]: [Share; 3] =
-            sample::shares().try_into().unwrap();
-        let said = |one: &Share| one.status(&clock);
-        let quiet = |words: &str| (words.to_owned(), Mood::Quiet);
-        let watches = ("1 of 2 streams in use".to_owned(), Mood::Busy);
-        assert_eq!((said(&one), one.runs()), (watches, Some(true)));
-        let limits = "2 streams at once, for 5 people, up to 1080p, until 31 \
-                      January 2027";
-        assert_eq!(one.limits.say(&clock), limits);
-        let words = "Clara's flat asks to get in".to_owned();
-        assert_eq!((said(&asks), asks.runs()), ((words, Mood::Wrong), None));
-        assert_eq!(said(&ended), quiet("They ended it 2 days ago"));
-
-        one.stage = Stage::Invited;
-        one.invitation_ends = Some("2027-01-01T18:58:00Z".into());
-        let yet = "Nobody has used the invitation yet. It ends on 1 January \
-                   2027 at 19:58";
-        assert_eq!(said(&one), quiet(yet));
-        one.invitation_ends = Some("2026-12-25T18:57:00Z".into());
-        assert_eq!(said(&one).1, Mood::Wrong, "it is too late");
+    fn clock() -> Clock {
+        Clock::new(sample::NOW, 60)
     }
 
     #[test]
-    fn whoever_watched_is_named_once() {
-        let used = sample::used();
-        assert_eq!(used.viewers(), ["Blue Fox", "Quiet Owl"]);
-        let clock = Clock::new(sample::NOW, 60);
-        let said = "Blue Fox, 19:10, 4.2 GB";
-        assert_eq!(used.plays[0].say(&clock), said);
+    fn a_share_says_how_far_it_is() {
+        let clock = clock();
+        let all = sample::shares();
+        let of = |stage| all.iter().find(|one| one.stage == stage).unwrap();
+        let said = |one: &Share| {
+            let row = one.row(&clock);
+            (row.words, row.mood, row.aside.map(|(some, _)| some))
+        };
+        let busy = ("Watching now".into(), Mood::Busy, Some("1 of 2".into()));
+        let friend = of(Stage::Active);
+        assert_eq!((said(friend), friend.runs()), (busy, Some(true)));
+        let note = "They play from here. Their server is called Cinema Hill";
+        assert_eq!(friend.note(&clock), (note.into(), Mood::Quiet));
+        let asks = of(Stage::Asked);
+        let words = ("Asks to get in".into(), Mood::Wrong, None);
+        assert_eq!((said(asks), asks.runs()), (words, None));
+        assert_eq!(asks.title(), "Theo asks to get in");
+        let note = "The server calls itself Theo\u{2019}s flat";
+        assert_eq!(asks.note(&clock).0, note);
+        assert_eq!(of(Stage::Ended).note(&clock).0, "They ended it 2 days ago");
+
+        let mut invited = of(Stage::Invited).clone();
+        let words = ("Invited, 6 days left".into(), Mood::Quiet, None);
+        assert_eq!(said(&invited), words);
+        let note = "Invited. The link works once, until 31 December";
+        assert_eq!(invited.note(&clock).0, note);
+        invited.invitation_ends = Some("2026-12-25T18:57:00Z".into());
+        assert!(invited.is_late(&clock));
+        assert_eq!(said(&invited).1, Mood::Wrong);
+    }
+
+    #[test]
+    fn several_people_under_one_name_take_another_verb() {
+        let gets = |name| verb(name, "gets", "get");
+        for one in ["Theo", "Chris Jones", "The boss", "Mikes", "Anderson"] {
+            assert_eq!(gets(one), "gets", "{one}");
+        }
+        for several in ["Mira and family", "Ann & Tom", "My parents"] {
+            assert_eq!(gets(several), "get", "{several}");
+        }
+        let mut asks = sample::shares()[1].clone();
+        asks.name = "Ann & Tom".into();
+        assert_eq!(asks.title(), "Ann & Tom ask to get in");
+        assert_eq!(asks.compares().0, "Which digits do Ann & Tom see?");
+        assert_eq!(asks.gets(), "What Ann & Tom get");
+        assert_eq!(asks.steps()[1].title, "Ann & Tom use it");
+    }
+
+    #[test]
+    fn a_share_says_what_it_allows() {
+        let clock = clock();
+        let (friend, used) = (&sample::shares()[0], sample::used());
         let facts = [
-            ("Libraries", "Films"),
-            ("Collections", "Long evenings"),
-            ("Also", "Dark (2017)"),
-            ("Without", "Paddington 2 (2017)"),
+            ("Streams", "2 at once"),
+            ("People", "3 of 5"),
+            ("Picture", "Up to 1080p"),
+            ("Until", "31 January 2027"),
+            ("Titles", "1,291"),
+            ("Since", "28 November"),
         ];
         let facts = facts.map(|(name, what)| (name, what.to_owned()));
-        let (all, collections) = (sample::libraries(), sample::collections());
-        assert_eq!(used.facts(Some(&all), &collections), facts);
+        assert_eq!(friend.facts(&clock, Some(&used)), facts);
+        let asks = &sample::shares()[1];
+        let facts = asks.facts(&clock, None);
+        let names: Vec<_> = facts.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["Picture", "Streams", "People", "Until"]);
+    }
+
+    #[test]
+    fn whoever_watches_is_named_once() {
+        let clock = clock();
+        let (friend, mut used) = (&sample::shares()[0], sample::used());
+        let said = |used: &Use, limits: &Limits| {
+            let all = used.guests(limits, &clock).into_iter();
+            all.map(|one| (one.alias, one.note, one.plays, one.can_go))
+                .collect::<Vec<_>>()
+        };
+        let all = said(&used, &friend.limits);
+        let owl = ("Quiet Owl", "Watches now", "21", false);
+        let fox = ("Brave Fox", "On 23 December", "12", false);
+        let is = |(alias, note, plays, can_go): (&str, &str, &str, bool)| {
+            (alias.to_owned(), note.to_owned(), plays.to_owned(), can_go)
+        };
+        assert_eq!(all[..2], [is(owl), is(fox)]);
+        // Somebody new needs a place.
+        let few = Limits {
+            viewers: Some(3),
+            ..friend.limits.clone()
+        };
+        assert!(said(&used, &few)[1].3 && !said(&used, &few)[0].3);
+
+        // An older server only tells what was watched last.
+        (used.watched, used.viewers) = (None, Vec::new());
+        let play = |alias: &str, title: &str, day: u32| shares::Play {
+            alias: alias.into(),
+            title: title.into(),
+            began_at: format!("2026-12-{day}T18:10:00Z"),
+            last_at: format!("2026-12-{day}T19:10:00Z"),
+            bytes: 1,
+        };
+        used.plays = vec![
+            play("Owl", "Heat (1995)", 25),
+            play("Fox", "Heat (1995)", 24),
+            play("Owl", "Dark, S01E02", 20),
+        ];
+        let owl = ("Owl", "Today", "2", false);
+        let fox = ("Fox", "Yesterday", "1", false);
+        assert_eq!(said(&used, &friend.limits), [is(owl), is(fox)]);
+        let watched = used.lately(&clock);
+        assert_eq!((watched.times(), watched.people), (3, 2));
+        assert_eq!(watched.titles[0].title.title, "Heat (1995)");
+        assert_eq!((watched.days[29], watched.days[24]), (1, 1));
     }
 }

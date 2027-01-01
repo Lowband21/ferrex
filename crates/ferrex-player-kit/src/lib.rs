@@ -93,7 +93,7 @@ pub use arrange::{ends, joined, keyed, reaching};
 pub use bar::{bar, cell, foot, header, statement, tabs};
 pub use choice::{chips, choice, icon_toggle, segments, switch, toggle};
 pub use dialog::{alone, dialog, over};
-pub use label::{Elide, icon, label, prose};
+pub use label::{Elide, icon, label, prose, prose_height};
 pub use lucide_icons::Icon;
 pub use menu::{item, menu, popup};
 pub use notice::{attention, done, empty, failed, loading, toast, with_toasts};

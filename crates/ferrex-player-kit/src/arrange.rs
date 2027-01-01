@@ -496,8 +496,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Joined<'_, Message> {
         };
         let mut nodes = place(room.height, hugs);
         if hugs {
-            // All cells are as high as the highest one.
-            nodes = place(highest(&nodes), false);
+            // All cells are as high as the highest one, or as what has to be
+            // filled.
+            let least = limits.min().height - 2.0 * lid;
+            nodes = place(highest(&nodes).max(least), false);
         }
         let height = highest(&nodes);
         let mut x = before;
@@ -828,14 +830,16 @@ impl<'a, Message: 'a> From<Flow<'a, Message>> for Element<'a, Message> {
     }
 }
 
+/// Takes the sizes that some things would like to have and the width there is,
+/// and says where each goes. What gets no width is not there.
+pub(crate) type Rule = fn(&Kit, &[Size], f32) -> Vec<Rectangle>;
+
 /// Things whose places follow from how wide each would like to be and from
 /// how much room there is.
 pub(crate) struct Arranged<'a, Message> {
     pub kit: Kit,
     pub children: Vec<Element<'a, Message>>,
-    /// Takes the sizes they would like to have and the width there is, and
-    /// says where each goes. What gets no width is not there.
-    pub rule: fn(&Kit, &[Size], f32) -> Vec<Rectangle>,
+    pub rule: Rule,
     /// The first of the cells at the end. Lines in this color part them from
     /// each other and from what lies above them.
     pub cells: Option<(usize, Color)>,

@@ -6,7 +6,7 @@ use crate::{
     desk::{Desk, Message, Subject},
     libraries::Kind,
     log,
-    page::Page,
+    page::{Page, Tab},
     people, viewing,
 };
 use ferrex_settings::wire::SETTINGS;
@@ -71,7 +71,7 @@ impl Find {
             Self::Connection(part, id, _) => {
                 Message::Look(Subject::Connection(*part, id.clone()))
             }
-            Self::Source(id, _) => Message::Look(Subject::Source(*id)),
+            Self::Source(id, _) => Message::OpenSource(*id, Tab::Sources),
             Self::Watched(words) => Message::FindWatched(words.clone()),
             Self::Lines(words) => Message::FindLines(words.clone()),
         }
@@ -230,7 +230,8 @@ mod tests {
         let [north]: [Find; 1] = desk.found().try_into().unwrap();
         desk.update(north.message());
         assert_eq!((desk.page(), desk.tab), (Page::Sources, Tab::Sources));
-        assert!(desk.is_subject(&Subject::Source(sample::origins()[0].id)));
+        let open = desk.console.sources.open().unwrap();
+        assert_eq!(open.id, sample::origins()[0].id);
     }
 
     #[test]
@@ -238,7 +239,8 @@ mod tests {
         let mut desk = Desk::new(Place::default(), Access::all());
         desk.update(Message::Tick(Clock::new(1_000_000, 0)));
         let effects = desk.update(Message::Search("an".into()));
-        let all = ["people", "connections", "origins"];
+        // The sources are known, because the menu counts their titles.
+        let all = ["people", "connections"];
         let all = all.map(|one| format!("/api/v1/admin/{one}"));
         assert_eq!(paths(&effects), all, "who and what is there");
         assert_eq!(desk.update(Message::Search("ann".into())), []);

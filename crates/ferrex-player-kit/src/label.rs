@@ -172,6 +172,20 @@ impl Label<'_> {
         }
     }
 
+    /// How high it gets in this width, in logical pixels, so that something
+    /// beside it can be as high.
+    #[must_use]
+    pub fn high(&self, width: f32) -> f32 {
+        let look = self.look();
+        let full = Shaped::new(&self.content, &look);
+        let lines = if full.width <= width {
+            1
+        } else {
+            Broken::new(self, &full, &look, width).rows.len()
+        };
+        look.line * lines.max(1) as f32
+    }
+
     fn look(&self) -> Look {
         let font = if self.mono {
             Font {
@@ -623,6 +637,35 @@ pub fn prose<'a>(
         .color(kit.ink(ink))
 }
 
+/// How high [`prose`] gets in this width, in logical pixels, so that something
+/// beside it can be as high.
+pub fn prose_height(kit: &Kit, words: &str, size: Type, width: f32) -> f32 {
+    room_of(kit, words, size, width.max(1.0)).height
+}
+
+/// How wide a [`label`] gets that is neither strong nor cut, in logical
+/// pixels.
+pub(crate) fn label_width(kit: &Kit, words: &str, size: Type) -> f32 {
+    room_of(kit, words, size, f32::INFINITY).width
+}
+
+fn room_of(kit: &Kit, words: &str, size: Type, width: f32) -> Size {
+    let (size, line) = kit.type_size(size);
+    let mut all = text::paragraph::Plain::<shaping::Paragraph>::default();
+    all.update(text::Text {
+        content: words,
+        bounds: Size::new(width, f32::INFINITY),
+        size: size.into(),
+        line_height: text::LineHeight::Absolute(line.into()),
+        font: Kit::font(Weight::Normal),
+        align_x: text::Alignment::Default,
+        align_y: alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: text::Wrapping::WordOrGlyph,
+    });
+    all.min_bounds()
+}
+
 /// A sign from the icon font, in a square of its own.
 pub fn icon(kit: &Kit, icon: Icon) -> Sign {
     Sign {
@@ -750,6 +793,27 @@ mod tests {
         let (shaped, _) = shortened(content, &full, &look, elide, room)?;
         let text = shaped.buffer.lines[0].text().to_owned();
         Some((text, shaped.width))
+    }
+
+    #[test]
+    fn a_label_knows_how_high_it_gets() {
+        crate::typeface::bring();
+        let kit = Kit::new(1.0);
+        let name = "The Lord of the Rings: The Return of the King";
+        let name = label(&kit, name).size(Type::Heading).strong();
+        let (_, line) = kit.type_size(Type::Heading);
+        for (most, room, lines) in [
+            (1, 1000.0, 1.0),
+            (1, 200.0, 1.0),
+            (3, 1000.0, 1.0),
+            (3, 250.0, 2.0),
+            (3, 140.0, 3.0),
+            (3, 60.0, 3.0),
+        ] {
+            let high = name.clone().lines(most).high(room);
+            assert_eq!(high, lines * line, "{most} lines in {room}");
+        }
+        assert_eq!(label(&kit, "").high(0.0), kit.type_size(Type::Body).1);
     }
 
     #[test]
