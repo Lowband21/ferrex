@@ -5,11 +5,11 @@ use std::{
     time::Duration,
 };
 
-#[cfg(all(feature = "ui", target_os = "windows"))]
+#[cfg(ferrex_native_ui)]
 use crate::contract::PresenterEvent;
-#[cfg(not(all(feature = "ui", target_os = "windows")))]
+#[cfg(not(ferrex_native_ui))]
 use crate::contract::embedded_playback_unavailable;
-#[cfg(all(feature = "ui", target_os = "windows"))]
+#[cfg(ferrex_native_ui)]
 use crate::native_presentation::NativePresentation;
 use crate::{
     contract::{
@@ -41,7 +41,7 @@ pub struct PlaybackSession {
 /// A live platform presenter is retained here only on supported UI targets.
 pub(crate) struct MpvPresentationPlan {
     target: PlaybackTarget,
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     presentation: Option<NativePresentation>,
 }
 
@@ -53,7 +53,7 @@ impl MpvPresentationPlan {
 
 struct MpvBackendSession {
     adapter: Box<MpvPlaybackAdapter>,
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     presentation: Option<NativePresentation>,
 }
 
@@ -73,25 +73,29 @@ impl DerefMut for MpvBackendSession {
 
 impl MpvBackendSession {
     fn new(adapter: MpvPlaybackAdapter, plan: MpvPresentationPlan) -> Self {
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         let mut adapter = adapter;
 
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         let presentation = plan.presentation;
 
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if let Some(presentation) = presentation.as_ref() {
+            #[cfg(ferrex_webos)]
+            if let Some(output) = &adapter.output {
+                presentation.set_output(output.clone());
+            }
             adapter.configure_integrated_presentation(
                 &presentation.capabilities(),
             );
         }
 
-        #[cfg(not(all(feature = "ui", target_os = "windows")))]
+        #[cfg(not(ferrex_native_ui))]
         let _ = plan;
 
         Self {
             adapter: Box::new(adapter),
-            #[cfg(all(feature = "ui", target_os = "windows"))]
+            #[cfg(ferrex_native_ui)]
             presentation,
         }
     }
@@ -100,7 +104,7 @@ impl MpvBackendSession {
         &mut self,
         command: PlaybackCommand,
     ) -> Result<(), PlaybackError> {
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         {
             if matches!(
                 &command,
@@ -137,7 +141,7 @@ impl MpvBackendSession {
     }
 
     fn poll_events(&mut self) {
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if self.adapter.snapshot().presenter
             == crate::contract::PresenterState::Failed
         {
@@ -146,19 +150,19 @@ impl MpvBackendSession {
         }
         self.adapter.poll_events();
         if self.adapter.has_film_to_load() {
-            #[cfg(all(feature = "ui", target_os = "windows"))]
+            #[cfg(ferrex_native_ui)]
             if let Some(presentation) = self.presentation.as_ref() {
                 presentation.begin_media_load();
             }
             self.adapter.load_film();
         }
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if let Err(error) = self.synchronize_presenter() {
             log::warn!("Could not synchronize native presenter: {error}");
         }
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     fn synchronize_presenter(&mut self) -> Result<(), PlaybackError> {
         if let Some(presentation) = self.presentation.as_ref() {
             presentation.synchronize_native_output(
@@ -171,7 +175,7 @@ impl MpvBackendSession {
         self.drain_presenter_state()
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     fn drain_presenter_state(&mut self) -> Result<(), PlaybackError> {
         let Some(presentation) = self.presentation.as_ref() else {
             return Ok(());
@@ -207,7 +211,7 @@ impl MpvBackendSession {
         Ok(())
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     fn fail_host_capture(
         &mut self,
         window_id: iced_core::window::Id,
@@ -219,7 +223,7 @@ impl MpvBackendSession {
         }
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     fn refresh_presenter(&mut self) -> Result<(), PlaybackError> {
         if let Some(presentation) = self.presentation.as_ref() {
             presentation.refresh_platform_window();
@@ -227,7 +231,7 @@ impl MpvBackendSession {
         self.drain_presenter_state()
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     fn set_presenter_host_visible(
         &mut self,
         visible: bool,
@@ -265,12 +269,12 @@ impl PlaybackSession {
         target: PlaybackTarget,
         _generation: crate::contract::SessionGeneration,
     ) -> Result<MpvPresentationPlan, PlaybackError> {
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         let presentation = target
             .uses_native_presenter()
             .then(|| NativePresentation::try_new(_generation))
             .transpose()?;
-        #[cfg(not(all(feature = "ui", target_os = "windows")))]
+        #[cfg(not(ferrex_native_ui))]
         if target.uses_native_presenter() {
             return Err(embedded_playback_unavailable(
                 "The integrated presenter is unavailable on this platform.",
@@ -278,7 +282,7 @@ impl PlaybackSession {
         }
         Ok(MpvPresentationPlan {
             target,
-            #[cfg(all(feature = "ui", target_os = "windows"))]
+            #[cfg(ferrex_native_ui)]
             presentation,
         })
     }
@@ -369,6 +373,16 @@ impl PlaybackSession {
         self.backend.probe_driver()
     }
 
+    #[cfg(ferrex_webos)]
+    pub fn tv_status(&self) -> ferrex_player_mpv::webos::Status {
+        self.backend
+            .adapter
+            .output
+            .as_ref()
+            .map(|o| o.status())
+            .unwrap_or_default()
+    }
+
     pub fn snapshot(&self) -> &PlaybackSnapshot {
         self.story_parent.as_ref().map_or_else(
             || self.backend.snapshot(),
@@ -427,7 +441,7 @@ impl PlaybackSession {
         if self.story_parent.is_some() || !self.backend.can_park_film() {
             return false;
         }
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if self.backend.presentation.is_some()
             && self.backend.snapshot().presenter
                 != crate::contract::PresenterState::Attached
@@ -438,7 +452,7 @@ impl PlaybackSession {
         if !self.backend.park_renderer() {
             return false;
         }
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if self.backend.presentation.is_some()
             && !self.set_native_presenter_host_visible(false)
         {
@@ -462,7 +476,7 @@ impl PlaybackSession {
         if !self.backend.resume_renderer() {
             return false;
         }
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if let Some(presentation) = self.backend.presentation.as_ref() {
             presentation.restore_story_host();
         }
@@ -473,7 +487,7 @@ impl PlaybackSession {
     /// Called only after the restored parent passed its generation and
     /// position checks. Keep it paused until the native overlay reattaches.
     pub(crate) fn play_after_story(&mut self) -> bool {
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if self
             .backend
             .presentation
@@ -607,7 +621,7 @@ impl PlaybackSession {
             .companion_revision
             .and_then(|n| n.checked_add(1))
             .ok_or(ReceiverRejection::Unavailable)?;
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if let Some(presentation) = self.backend.presentation.as_ref() {
             presentation.begin_media_load();
         }
@@ -664,7 +678,7 @@ impl PlaybackSession {
             .ok_or(ReceiverRejection::Unavailable)?;
         self.backend
             .submit_companion_pause(correlation, paused, deadline)?;
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if let Some(presentation) = self.backend.presentation.as_ref() {
             presentation.cancel_story_resume();
         }
@@ -993,9 +1007,9 @@ impl PlaybackSession {
         window_id: iced_core::window::Id,
         detail: String,
     ) {
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         self.backend.fail_host_capture(window_id, detail);
-        #[cfg(not(all(feature = "ui", target_os = "windows")))]
+        #[cfg(not(ferrex_native_ui))]
         let _ = (window_id, detail);
     }
 
@@ -1003,7 +1017,7 @@ impl PlaybackSession {
     /// intentionally separate from decoded-frame/event polling because window
     /// movement and occlusion can change without producing an mpv event.
     pub fn refresh_native_presenter(&mut self) {
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if let Err(error) = self.backend.refresh_presenter() {
             log::warn!("Could not refresh native presenter: {error}");
         }
@@ -1013,7 +1027,7 @@ impl PlaybackSession {
     /// native presenter. The presenter attaches while hidden; the shell calls
     /// this only after its retained main window has been hidden.
     pub fn set_native_presenter_host_visible(&mut self, visible: bool) -> bool {
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         {
             match self.backend.set_presenter_host_visible(visible) {
                 Ok(available) => available,
@@ -1025,7 +1039,7 @@ impl PlaybackSession {
                 }
             }
         }
-        #[cfg(not(all(feature = "ui", target_os = "windows")))]
+        #[cfg(not(ferrex_native_ui))]
         {
             let _ = visible;
             false
@@ -1040,7 +1054,7 @@ impl PlaybackSession {
     where
         Theme: 'a,
     {
-        #[cfg(target_os = "windows")]
+        #[cfg(ferrex_native_ui)]
         if let (Some(presentation), Some(window_id)) =
             (self.backend.presentation.as_ref(), _native_host_window)
         {
@@ -1086,7 +1100,7 @@ impl PlaybackSession {
     /// Start app-owned shutdown while leaving the native window event loop
     /// serviceable. The caller must keep polling before releasing its GPU.
     pub fn begin_app_shutdown(&mut self) -> Result<(), PlaybackError> {
-        #[cfg(all(feature = "ui", target_os = "windows"))]
+        #[cfg(ferrex_native_ui)]
         if let Some(presentation) = self.backend.presentation.as_ref() {
             // Preserve the native-view detach performed by the
             // ordinary Shutdown command before starting owner teardown.

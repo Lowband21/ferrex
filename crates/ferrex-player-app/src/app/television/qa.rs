@@ -18,6 +18,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(all(
+    feature = "webos",
+    target_os = "linux",
+    not(feature = "mpv-vulkan-composited")
+))]
+mod decoder;
+
 const PAGES: &[&str] = &[
     "SignIn",
     "TenFootHome",
@@ -49,6 +56,14 @@ pub(super) fn run(program: Television) -> Result<()> {
         "Use scripts/qa/tv-shell with an isolated profile and a loopback server"
     );
     let mut screen = ferrex_tv_shell::Screen::open(&program)?;
+    #[cfg(all(
+        feature = "webos",
+        target_os = "linux",
+        not(feature = "mpv-vulkan-composited")
+    ))]
+    if case == "decoder" {
+        return decoder::run(&mut screen, &root);
+    }
     let single = [case.as_str()];
     let cases = if case == "gallery" { PAGES } else { &single };
     for case in cases {

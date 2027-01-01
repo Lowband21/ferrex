@@ -21,7 +21,7 @@ let
     cpp = '${target}-clang++'
     ar = '${target}-ar'
     strip = '${target}-strip'
-    pkg-config = 'pkg-config'
+    pkg-config = ['pkg-config', '--static']
     [host_machine]
     system = 'linux'
     cpu_family = 'arm'
@@ -29,6 +29,10 @@ let
     endian = 'little'
     [properties]
     needs_exe_wrapper = true
+    [built-in options]
+    b_staticpic = true
+    c_link_args = ['-Wl,--exclude-libs,ALL']
+    cpp_link_args = ['-Wl,--exclude-libs,ALL']
   '';
   pkgDirs = deps: lib.concatMapStringsSep ":" (dep: "${dep}/lib/pkgconfig") deps;
   mesonPackage =
@@ -62,7 +66,9 @@ let
             export PKG_CONFIG_LIBDIR=${lib.escapeShellArg (pkgDirs deps)}
           ''}
           meson setup build --prefix="$out" --libdir=lib --buildtype=release \
-            --default-library=shared --wrap-mode=nodownload -Dauto_features=disabled \
+            --default-library=${
+              if arm && name != "libmpv-packets" then "static" else "shared"
+            } --wrap-mode=nodownload -Dauto_features=disabled \
             ${lib.optionalString arm "--cross-file ${cross} -Dpkg_config_path=${lib.replaceStrings [ ":" ] [ "," ] (pkgDirs deps)}"} \
             ${lib.escapeShellArgs options}
           runHook postConfigure
@@ -92,7 +98,7 @@ let
           inherit (pkgs.zlib) src version;
           configurePhase = ''
             CC=${target}-clang AR=${target}-ar RANLIB=${target}-ranlib \
-              CHOST=${target} ./configure --prefix="$out" --shared
+              CFLAGS="-O3 -fPIC" CHOST=${target} ./configure --prefix="$out" --static
           '';
         }
       );
@@ -110,7 +116,7 @@ let
           configurePhase = ''
             export CC=clang CXX=clang++ AR=ar RANLIB=ranlib
             perl Configure linux-armv4 --prefix="$out" --libdir=lib \
-              --cross-compile-prefix=${target}- shared no-tests no-docs no-apps \
+              --cross-compile-prefix=${target}- no-shared -fPIC no-tests no-docs no-apps \
               no-engine no-module no-asm
           '';
           installTargets = [ "install_sw" ];
@@ -199,10 +205,13 @@ let
           ${lib.optionalString arm ''
             --enable-cross-compile --target-os=linux --arch=arm --cpu=cortex-a15 \
             --cross-prefix=${target}- --cc=${target}-clang --cxx=${target}-clang++ \
-            --as=${target}-clang --host-cc=cc --pkg-config=pkg-config \
+            --as=${target}-clang --host-cc=cc --pkg-config=pkg-config --pkg-config-flags=--static \
             --extra-cflags="-I${tls}/include -I${zlib}/include" \
             --extra-ldflags="-L${tls}/lib -L${zlib}/lib" \
-          ''}--enable-shared --disable-static --disable-doc --disable-debug --disable-programs \
+          ''}${
+            if arm then "--enable-pic --disable-shared --enable-static" else "--enable-shared --disable-static"
+          } \
+          --disable-doc --disable-debug --disable-programs \
           --disable-autodetect --enable-version3 --enable-openssl --enable-zlib \
           --disable-avdevice --disable-encoders --disable-muxers --disable-decoders \
           --enable-decoder=ass,ssa,subrip,srt,webvtt,movtext,text,pgssub,dvdsub,dvbsub \
@@ -221,6 +230,10 @@ let
     }
   );
 
+  # Keep the decoder's system dependencies separate. A bundled HarfBuzz or
+  # FFmpeg with only our feature set must never replace a library needed by
+  # LG's media service. Link private PIC objects into the replaceable mpv
+  # shared object and export only its own API.
   libraries = [
     ffmpeg
     placebo
@@ -249,6 +262,11 @@ mesonPackage {
     "-Dzlib=enabled"
     "-Dtests=false"
     "-Dfuzzers=false"
+  ]
+  # libplacebo uses C++ float conversions. Use the cross-file link options
+  # explicitly here. Host LDFLAGS do not reach Meson's target compiler.
+  ++ lib.optionals arm [
+    "-Dc_link_args=['-Wl,--exclude-libs,ALL','-Wl,-z,defs','-l:libstdc++.a']"
   ];
   extra = {
     postPatch = ''
@@ -261,18 +279,24 @@ mesonPackage {
       mkdir -p "$out/share/licenses/libmpv"
       cp LICENSE.LGPL Copyright "$out/share/licenses/libmpv"
       ${lib.optionalString arm ''
-        for path in ${lib.escapeShellArgs libraries}; do
-          echo "Collecting runtime libraries from $path"
-          for file in "$path"/lib/*.so*; do
-            cp -P --no-preserve=mode "$file" "$out/lib/"
-          done
-        done
-        for file in "$out"/lib/*.so*; do
-          if [[ ! -L "$file" ]]; then
-            ${target}-strip --strip-unneeded "$file"
-            ${target}-readelf -d "$file" | grep -E 'SONAME|NEEDED'
-          fi
-        done
+        ${target}-strip --strip-unneeded "$(readlink -f "$out/lib/libmpv.so.2")"
+        ${target}-readelf -d "$out/lib/libmpv.so.2" > dynamic
+        grep -E 'SONAME|NEEDED' dynamic
+        if grep -Eq 'NEEDED.*lib(av|sw|ass|placebo|z\.|freetype|harfbuzz|fribidi|ssl|crypto)' dynamic; then
+          echo "A private decoder dependency escaped the media library" >&2
+          exit 1
+        fi
+        ${target}-nm -D --defined-only "$out/lib/libmpv.so.2" > public-api
+        ${target}-nm -D --undefined-only "$out/lib/libmpv.so.2" > imports
+        if grep -E ' U _Z' imports; then
+          echo "Unresolved private C++ functions in libmpv" >&2
+          exit 1
+        fi
+        grep -q ' mpv_create$' public-api
+        if grep -Eq ' (hb_|FT_|avcodec_|SSL_|EVP_|fribidi_|ass_|inflate|pl_)' public-api; then
+          echo "Private symbols exposed to the system player" >&2
+          exit 1
+        fi
       ''}
       test -f "$out/lib/libmpv.so.2"
     '';

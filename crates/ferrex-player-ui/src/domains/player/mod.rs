@@ -38,7 +38,7 @@ fn foreground(state: &crate::state::State) -> bool {
     let windows = &state.windows;
     windows.focused.is_some_and(|window| {
         player.playback_snapshot().is_some_and(|s| {
-            if s.target.uses_native_presenter() {
+            if s.target.needs_overlay_window() {
                 windows.is_player_overlay_window(window)
                     && windows.player_overlay_state()
                         == PlayerOverlayWindowState::Active

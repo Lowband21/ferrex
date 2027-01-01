@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Test the C ABI and decoder state machine on the host and ARM, in isolation.
+set -euo pipefail
+: "${FERREX_WEBOS_TARGET:?enter the webos-cross shell}"
+export SQLX_OFFLINE=true TOKIO_WORKER_THREADS=3
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+root=$(realpath "${CARGO_TARGET_DIR:-target}")
+assets=$(cd "$(dirname "$0")/tv-packets.d" && pwd)
+pin=github:NixOS/nixpkgs/9ae611a455b90cf061d8f332b977e387bda8e1ca
+linux=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.webos.packetLinux)
+tv=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.webos.packetTV)
+bridge=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.webos.bridge)
+codec=$(nix build --no-link --print-out-paths "$pin#ffmpeg-full^bin")
+export PATH="$codec/bin:$PATH"
+mkdir -p "$work"/{host,arm}/lib
+dll=libferrex-webos.so
+flags=(-std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared "$assets/standin.c")
+cc "${flags[@]}" -o "$work/host/lib/$dll"
+arm-webos-linux-gnueabi-clang "${flags[@]}" -o "$work/arm/lib/$dll"
+exports() {
+    arm-webos-linux-gnueabi-nm -D --defined-only "$1" | awk '$3 ~ /^fx_/ {print $3}' | sort
+}
+diff -u <(exports "$bridge/lib/$dll") <(exports "$work/arm/lib/$dll")
+args=(--locked -p ferrex-player-mpv --features webos --example webos-decoder)
+PKG_CONFIG_PATH="$linux/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" cargo build "${args[@]}"
+PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabi="$tv/lib/pkgconfig" \
+    PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabi=/ \
+    PKG_CONFIG_PATH_armv7_unknown_linux_gnueabi="$tv/lib/pkgconfig" \
+    cargo build "${args[@]}" --target "$FERREX_WEBOS_TARGET"
+cp "$root/debug/examples/webos-decoder" "$work/host/"
+cp "$root/$FERREX_WEBOS_TARGET/debug/examples/webos-decoder" "$work/arm/"
+clip() {
+    local file=$1 audio=$2
+    shift 2
+    ffmpeg -hide_banner -nostdin -v error \
+        -f lavfi -i testsrc2=size=160x96:rate=24 \
+        -f lavfi -i sine=frequency=700:sample_rate=48000 -t 3 -ac 2 \
+        -c:a "$audio" -b:a 128k -threads:v 2 -g 24 -pix_fmt yuv420p "$@" "$work/$file"
+}
+clip avc.mp4 aac -c:v libx264 -bf 2 -sc_threshold 0
+clip hevc.mkv eac3 -c:v libx265 -x265-params 'pools=none:frame-threads=1:bframes=2:log-level=error:scenecut=0'
+for variant in host arm; do
+    if [[ $variant == host ]]; then
+        invoke=(env LD_LIBRARY_PATH="$linux/lib:${LD_LIBRARY_PATH:-}")
+    else
+        invoke=(webos-run -E LD_LIBRARY_PATH="$tv/lib")
+    fi
+    for mode in normal seek refused lost error full missing no-release; do
+        testfile=avc.mp4
+        if [[ $mode == normal ]]; then testfile=hevc.mkv; fi
+        echo "Checking $variant $mode"
+        TV_TEST=$mode timeout -k 4 25 "${invoke[@]}" "$work/$variant/webos-decoder" "$work/$testfile"
+    done
+done

@@ -20,6 +20,8 @@ pub mod render;
 #[cfg(feature = "vulkan-render")]
 mod render_owner;
 mod session;
+#[cfg(all(feature = "webos", target_os = "linux"))]
+pub mod webos;
 
 pub use ffi::{
     BINDINGS_CLIENT_API, MINIMUM_CLIENT_API, MpvClientApiVersion,

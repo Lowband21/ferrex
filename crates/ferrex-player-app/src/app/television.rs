@@ -21,7 +21,19 @@ pub(super) fn run(config: AppConfig) -> crate::Result {
     #[cfg(feature = "tv-shell-qa")]
     let result = qa::run(program);
     #[cfg(not(feature = "tv-shell-qa"))]
-    let result = ferrex_tv_shell::run(program);
+    let result =
+        ferrex_tv_shell::Screen::open(&program).and_then(|mut screen| {
+            #[cfg(all(
+                feature = "webos",
+                target_os = "linux",
+                not(feature = "mpv-vulkan-composited")
+            ))]
+            let _plane =
+                ferrex_player_playback::webos_presenter::VideoWindow::open(
+                    "org.ferrexmedia.player",
+                )?;
+            screen.run_with(program, &mut ())
+        });
     result.map_err(|e| {
         iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(e)))
     })

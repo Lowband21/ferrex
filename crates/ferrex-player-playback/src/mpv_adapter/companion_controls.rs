@@ -426,6 +426,10 @@ pub(crate) mod tests {
         let source =
             PlaybackSource::new(url::Url::parse("file:///fixture").unwrap());
         MpvPlaybackAdapter {
+            #[cfg(ferrex_webos)]
+            output: None,
+            #[cfg(ferrex_webos)]
+            reported_tv_error: false,
             automatic_tracks: Default::default(),
             audio_output: Default::default(),
             audio_device: None,

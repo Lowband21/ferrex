@@ -478,7 +478,7 @@ pub fn update_player(
         .video_opt
         .as_ref()
         .is_some_and(|session| {
-            session.snapshot().target.uses_native_presenter()
+            session.snapshot().target.needs_overlay_window()
                 && Some(session.snapshot().generation) != previous_generation
         })
         && state

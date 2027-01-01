@@ -331,6 +331,11 @@ impl MpvPlaybackAdapter {
     /// Whether what is on the screen is a picture of the film, and is there to
     /// stay for a moment.
     fn has_cut_frame(&self) -> bool {
+        // TV pictures stay in the hardware plane. mpv holds timing frames.
+        #[cfg(ferrex_webos)]
+        if self.output.is_some() {
+            return false;
+        }
         let settled = match self.snapshot.state {
             PlaybackState::Playing => self.live_copy_available(),
             // Nothing is due, however long it takes.

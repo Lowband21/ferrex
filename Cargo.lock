@@ -3771,8 +3771,10 @@ name = "ferrex-player-mpv"
 version = "0.1.2-alpha"
 dependencies = [
  "ash",
+ "libloading",
  "libmpv2-sys",
  "pkg-config",
+ "serde_json",
  "thiserror 2.0.18",
 ]
 

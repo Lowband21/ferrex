@@ -1,0 +1,456 @@
+//! Hardware playback in the ordinary webOS application sandbox.
+//!
+//! The mpv callbacks copy into bounded queues. A single owner thread invokes
+//! the decoder. UI and mpv callers never wait for a decoder acknowledgement.
+//! Keep the exported [Display] on the SDL thread for the life of the app.
+mod display;
+mod events;
+mod ffi;
+mod wire;
+mod worker;
+
+use crate::packet::{Event, Format, Overlay, Packet, PacketSink, Stream};
+pub use display::Display;
+use std::{
+    collections::VecDeque,
+    fmt,
+    sync::{Arc, Mutex, MutexGuard},
+    thread::{self, Thread},
+    time::{Duration, Instant},
+};
+use wire::{Picture, Sound};
+
+/// A platform error. These messages never include stream, window or service IDs.
+#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
+pub enum Error {
+    /// The matching runtime bridge or system library is unavailable.
+    #[error("TV media library unavailable")]
+    Library,
+    /// The exported video plane could not be created or positioned.
+    #[error("TV video window unavailable")]
+    Window,
+    /// The selected codec or access unit is invalid or unsupported.
+    #[error("Unsupported TV media format")]
+    Format,
+    /// The decoder did not accept a media description.
+    #[error("TV decoder could not open the stream")]
+    Load,
+    /// The device did not accept an access unit.
+    #[error("TV decoder refused a packet")]
+    Feed,
+    /// The decoder failed or was taken by another application.
+    #[error("TV decoder interrupted")]
+    Interrupted,
+    /// A hardware operation or playback stopped making progress.
+    #[error("TV decoder did not respond in time")]
+    Timeout,
+    /// Another decoder still owns the exported plane.
+    #[error("TV decoder is busy")]
+    Busy,
+    /// Bounded queue limits were reached.
+    #[error("TV playback buffer exhausted")]
+    Capacity,
+}
+
+/// Playback status with no service or content identifiers.
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    /// Successfully loaded hardware streams, including seeks.
+    pub loads: u32,
+    /// Confirmed decoder releases.
+    pub releases: u32,
+    /// Pictures fed.
+    pub video: u64,
+    /// Sound packets fed.
+    pub audio: u64,
+    /// Backpressure responses.
+    pub retries: u64,
+    /// Picture metadata reported on the current load.
+    pub picture_seen: bool,
+    /// Sound metadata reported on the current load.
+    pub sound_seen: bool,
+    /// Hardware acknowledged end of stream.
+    pub ended: bool,
+    /// Position on the original media timeline.
+    pub position: Option<f64>,
+    /// The decoder is running.
+    pub playing: bool,
+    /// Current load's reported stalls.
+    pub stalls: u32,
+    /// Current load's dropped frames.
+    pub dropped: u32,
+    /// Maximum compressed bytes retained, including submitted buffers.
+    pub peak_bytes: usize,
+    /// Number of acknowledged hardware drains, across loads.
+    pub drains: u32,
+    /// First failure in this playback.
+    pub error: Option<Error>,
+}
+
+/// The opaque name of an exported video plane. This is the only part of a
+/// display that may be handed to playback workers.
+#[derive(Clone)]
+pub struct Endpoint(String);
+impl fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Video endpoint")
+    }
+}
+
+/// Compressed media output shared between an mpv handle and its presenter.
+pub struct Output {
+    shared: Arc<Shared>,
+    owner: Thread,
+}
+impl fmt::Debug for Output {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Output")
+            .field("status", &self.status())
+            .finish()
+    }
+}
+
+struct Shared {
+    app: String,
+    id: String,
+    queue: Mutex<Queue>,
+}
+impl Shared {
+    fn get(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|x| x.into_inner())
+    }
+    fn fail(&self, error: Error) {
+        self.get().status.error.get_or_insert(error);
+    }
+}
+
+const MAX_BYTES: usize = 24 * 1024 * 1024;
+const MAX_PACKETS: usize = 512;
+const MAX_UNIT: usize = 12 * 1024 * 1024;
+#[derive(Default)]
+struct Queue {
+    picture: Option<Picture>,
+    sound: Option<Sound>,
+    video: Track,
+    audio: Track,
+    epoch: u64,
+    first: Option<Instant>,
+    paused: bool,
+    suspended: bool,
+    closed: bool,
+    // mpv can detach a drained track before the hardware consumes its
+    // tail. Leave that generation live for a bounded final acknowledgement.
+    retiring: Option<Instant>,
+    in_flight: usize,
+    plane: Option<(usize, (u32, u32))>,
+    status: Status,
+    heartbeat: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Track {
+    units: VecDeque<Unit>,
+    bytes: usize,
+    eof: bool,
+    next: Option<f64>,
+}
+struct Unit {
+    bytes: Vec<u8>,
+    stream: Stream,
+    pts: f64,
+    duration: f64,
+    key: bool,
+}
+impl Track {
+    fn pop(&mut self) -> Option<Unit> {
+        let u = self.units.pop_front()?;
+        self.bytes -= u.bytes.len();
+        Some(u)
+    }
+}
+impl Queue {
+    fn track(&mut self, stream: Stream) -> &mut Track {
+        match stream {
+            Stream::Video => &mut self.video,
+            Stream::Audio => &mut self.audio,
+        }
+    }
+    fn used(&self) -> usize {
+        self.in_flight + self.video.bytes + self.audio.bytes
+    }
+    fn stop_requested(&self) -> bool {
+        match self.retiring {
+            Some(since) => {
+                self.status.ended
+                    || self.paused
+                    || self.suspended
+                    || since.elapsed() >= Duration::from_secs(4)
+            }
+            None => self.closed,
+        }
+    }
+    fn reset(&mut self, stream: Stream) {
+        self.retiring = None;
+        // Resets are per stream and can straddle the first new video unit.
+        // Never discard the other stream's newly arrived keyframe here.
+        *self.track(stream) = Track::default();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.first =
+            if self.video.units.is_empty() && self.audio.units.is_empty() {
+                None
+            } else {
+                Some(Instant::now())
+            };
+        self.plane = None;
+        self.status.ended = false;
+        self.status.position = None;
+        self.status.playing = false;
+        self.status.picture_seen = false;
+        self.status.sound_seen = false;
+    }
+
+    fn push(
+        &mut self,
+        stream: Stream,
+        packet: Packet<'_>,
+    ) -> Result<(), Error> {
+        if self.status.error.is_some() || self.closed {
+            return Err(Error::Interrupted);
+        }
+        if packet.data.is_empty()
+            || packet.data.len() > MAX_UNIT
+            || self.used() + packet.data.len() + 7 > MAX_BYTES
+            || self.video.units.len() + self.audio.units.len() >= MAX_PACKETS
+        {
+            return Err(Error::Capacity);
+        }
+        let bytes = match stream {
+            Stream::Video => {
+                self.picture.ok_or(Error::Format)?;
+                packet.data.to_vec()
+            }
+            Stream::Audio => {
+                self.sound.ok_or(Error::Format)?.frame(packet.data)?
+            }
+        };
+        let t = self.track(stream);
+        let pts = packet
+            .pts
+            .or(packet.dts)
+            .or(t.next)
+            .filter(|v| v.is_finite())
+            .ok_or(Error::Format)?;
+        let duration = packet
+            .duration
+            .filter(|v| v.is_finite() && *v > 0. && *v <= 10.)
+            .unwrap_or(0.);
+        t.next = Some(pts + duration);
+        t.bytes += bytes.len();
+        t.units.push_back(Unit {
+            bytes,
+            stream,
+            pts,
+            duration,
+            key: packet.key,
+        });
+        self.first.get_or_insert_with(Instant::now);
+        self.status.peak_bytes = self.status.peak_bytes.max(self.used());
+        Ok(())
+    }
+}
+
+impl Output {
+    /// Start one owner thread. No decoder is reserved until packets arrive.
+    pub fn open(display: &Display, app_id: &str) -> Result<Arc<Self>, Error> {
+        Self::connect(&display.endpoint(), app_id)
+    }
+
+    /// Open from an already exported plane on the playback owner thread.
+    pub fn connect(
+        endpoint: &Endpoint,
+        app_id: &str,
+    ) -> Result<Arc<Self>, Error> {
+        let shared = Arc::new(Shared {
+            app: app_id.to_owned(),
+            id: endpoint.0.clone(),
+            queue: Mutex::default(),
+        });
+        let session = shared.clone();
+        let owner = thread::Builder::new()
+            .name("tv-decoder".into())
+            .spawn(move || worker::run(session))
+            .map_err(|_| Error::Library)?;
+        Ok(Arc::new(Self {
+            shared,
+            owner: owner.thread().clone(),
+        }))
+    }
+    /// Read the last observed position and any asynchronous failure.
+    pub fn status(&self) -> Status {
+        let mut q = self.shared.get();
+        if q.heartbeat
+            .is_some_and(|at| at.elapsed() > Duration::from_secs(6))
+        {
+            q.status.error.get_or_insert(Error::Timeout);
+        }
+        q.status.clone()
+    }
+    fn plane(&self) -> Option<(usize, (u32, u32))> {
+        self.shared.get().plane
+    }
+
+    /// Hide playback with its host, independently of the user's pause state.
+    pub fn set_suspended(&self, suspended: bool) {
+        let mut q = self.shared.get();
+        if q.suspended != suspended {
+            q.suspended = suspended;
+            self.owner.unpark();
+        }
+    }
+
+    /// Stop feeding and request asynchronous decoder release.
+    pub fn close(&self) {
+        self.shared.get().closed = true;
+        self.owner.unpark();
+    }
+}
+impl Drop for Output {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+impl PacketSink for Output {
+    fn configure(&self, stream: Stream, f: Format<'_>) -> bool {
+        let mut q = self.shared.get();
+        if q.closed || q.status.error.is_some() {
+            return false;
+        }
+        if q.retiring.is_some() {
+            q.reset(Stream::Audio);
+            q.reset(Stream::Video);
+            q.picture = None;
+            q.sound = None;
+        }
+        if match stream {
+            Stream::Video => q.picture.is_some(),
+            Stream::Audio => q.sound.is_some(),
+        } {
+            q.reset(stream);
+        }
+        let r = match stream {
+            Stream::Video => Picture::from(f).map(|p| q.picture = Some(p)),
+            Stream::Audio => Sound::from(f).map(|a| q.sound = Some(a)),
+        };
+        if let Err(error) = r {
+            q.status.error = Some(error);
+        }
+        self.owner.unpark();
+        r.is_ok()
+    }
+
+    fn submit(&self, stream: Stream, packet: Packet<'_>) -> bool {
+        let mut q = self.shared.get();
+        let r = q.push(stream, packet);
+        if let Err(error) = r {
+            q.status.error.get_or_insert(error);
+        }
+        self.owner.unpark();
+        r.is_ok()
+    }
+    fn event(&self, stream: Stream, event: Event) {
+        let mut q = self.shared.get();
+        match event {
+            Event::Play => q.paused = false,
+            Event::Pause => q.paused = true,
+            Event::Reset => q.reset(stream),
+            Event::Eof => q.track(stream).eof = true,
+            Event::Stop
+                if (q.picture.is_none() || q.video.eof)
+                    && (q.sound.is_none() || q.audio.eof)
+                    && q.first.is_some() =>
+            {
+                q.retiring.get_or_insert_with(Instant::now);
+            }
+            Event::Stop => {
+                q.reset(stream);
+                match stream {
+                    Stream::Video => q.picture = None,
+                    Stream::Audio => q.sound = None,
+                }
+            }
+            Event::Error => {
+                q.status.error.get_or_insert(Error::Interrupted);
+            }
+        }
+        self.owner.unpark();
+    }
+    fn clock(&self) -> Option<f64> {
+        self.shared.get().status.position
+    }
+    fn overlay(&self, _image: Option<Overlay<'_>>) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn video<'a>(data: &'a [u8], pts: f64) -> Packet<'a> {
+        Packet {
+            data,
+            pts: Some(pts),
+            duration: Some(1. / 24.),
+            dts: None,
+            key: true,
+        }
+    }
+    fn queue() -> Queue {
+        Queue {
+            picture: Some(
+                Picture::from(Format {
+                    codec: "h264",
+                    extra: &[],
+                    size: (1920, 1080),
+                    fps: 24.,
+                    channels: 0,
+                    rate: 0,
+                    primaries: 2,
+                    transfer: 2,
+                    matrix: 2,
+                    vision: (0, 0),
+                })
+                .unwrap(),
+            ),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn resetting_other_track_does_not_eat_new_keyframe() {
+        let mut q = queue();
+        q.push(Stream::Video, video(&[1], 0.)).unwrap();
+        q.reset(Stream::Video);
+        q.push(Stream::Video, video(&[2], 2.)).unwrap();
+        q.reset(Stream::Audio);
+        assert_eq!(q.used(), 1);
+        assert_eq!(q.video.pop().unwrap().pts, 2.);
+        assert_eq!(q.used(), 0);
+    }
+
+    #[test]
+    fn packet_limits_cover_in_flight_bytes_and_input_count() {
+        let mut q = queue();
+        q.in_flight = MAX_BYTES - 3;
+        assert_eq!(
+            q.push(Stream::Video, video(&[1, 2, 3, 4], 0.)),
+            Err(Error::Capacity)
+        );
+        assert_eq!(q.video.units.len(), 0);
+        q.in_flight = 0;
+        for i in 0..MAX_PACKETS {
+            q.push(Stream::Video, video(&[4], i as f64)).unwrap();
+        }
+        assert_eq!(
+            q.push(Stream::Video, video(&[7], 18.)),
+            Err(Error::Capacity)
+        );
+        assert_eq!(q.used(), MAX_PACKETS);
+    }
+}

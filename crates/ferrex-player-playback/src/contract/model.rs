@@ -219,7 +219,10 @@ impl PlaybackSource {
             dialogue: None,
             title: None,
             audio_only: false,
-            #[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+            #[cfg(all(
+                target_os = "linux",
+                feature = "mpv-vulkan-composited"
+            ))]
             silent_probe: false,
             broadcast: false,
             aac_clock: None,
@@ -512,7 +515,9 @@ impl PlaybackTarget {
 
     /// Whether the app's own window is what goes fullscreen, not the backend's.
     pub const fn host_owns_fullscreen(self) -> bool {
-        self.is_mpv_vulkan_composited() || self.is_audio_only()
+        self.is_mpv_vulkan_composited()
+            || self.is_audio_only()
+            || (cfg!(ferrex_webos) && self.uses_native_presenter())
     }
 
     /// Whether this target uses the in-process mpv backend.
@@ -524,6 +529,12 @@ impl PlaybackTarget {
     pub const fn is_mpv_vulkan_composited(self) -> bool {
         matches!(self.backend, BackendKind::Mpv)
             && matches!(self.presentation, PresentationMode::GpuComposited)
+    }
+
+    /// Only native presenters that own a separate root need a second
+    /// controls window. The TV uses a plane behind the main window.
+    pub const fn needs_overlay_window(self) -> bool {
+        self.uses_native_presenter() && !cfg!(ferrex_webos)
     }
 
     /// Whether this target uses the platform native-surface presenter.

@@ -1095,6 +1095,13 @@ fn view_player(
     state: &State,
     native_host_window: Option<iced::window::Id>,
 ) -> Element<'_, DomainMessage> {
+    let native_host_window = if ui::views::tenfoot::NATIVE_TV {
+        state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::Main)
+    } else {
+        native_host_window
+    };
     if state.interface_mode.is_tenfoot() {
         view_tenfoot_player(state, native_host_window)
             .map(DomainMessage::Player)

@@ -23,6 +23,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = []
 # Only the separately built packet library exposes the TV output ABI.
 packet-output = ["linked"]
+webos = ["packet-output", "dep:libloading", "dep:serde_json"]
 # Link the production function table to the libmpv shared library. Keeping this
 # optional preserves backend-disabled builds and display-free unit tests.
 linked = ["dep:libmpv2-sys"]
@@ -32,6 +33,8 @@ linked = ["dep:libmpv2-sys"]
 vulkan-render = ["dep:ash"]
 
 [dependencies]
+libloading = { version = "0.8.9", optional = true }
+serde_json = { workspace = true, optional = true }
 ash = { version = "0.38", default-features = false, features = ["debug"], optional = true }
 libmpv2-sys = { version = "=4.0.1", optional = true }
 thiserror.workspace = true
@@ -44,6 +47,10 @@ libmpv2-sys = { version = "=4.0.1", features = ["use-bindgen"], optional = true 
 [[example]]
 name = "packet-recorder"
 required-features = ["packet-output"]
+
+[[example]]
+name = "webos-decoder"
+required-features = ["webos"]
 
 [build-dependencies]
 pkg-config = "0.3"

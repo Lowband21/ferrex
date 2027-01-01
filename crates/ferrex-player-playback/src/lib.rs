@@ -5,6 +5,8 @@
 //! and view/window side effects while this crate owns the playback state machine,
 //! track selection, diagnostics, and optional UI overlay helpers.
 
+#[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
+pub mod audio_probe;
 mod automatic_tracks;
 /// Explicit channel engine binding and controller command port.
 pub mod channel_mode;
@@ -31,7 +33,7 @@ pub mod messages;
 mod mpv_adapter;
 /// Event-loop-local orchestration between native slots and platform
 /// presenters. It is compiled only where an integrated presenter exists.
-#[cfg(all(feature = "ui", any(target_os = "windows", test)))]
+#[cfg(any(ferrex_native_ui, all(feature = "ui", test)))]
 mod native_presentation;
 /// Renderer-neutral Iced slot and raw host capture for native presentation.
 #[cfg(feature = "ui")]
@@ -53,14 +55,14 @@ pub mod track_selection;
 pub mod update;
 /// Video backend wiring and stream URL handling.
 pub mod video;
-#[cfg(all(target_os = "linux", feature = "mpv-vulkan-composited"))]
-pub mod audio_probe;
 /// Playback overlay views.
 #[cfg(feature = "ui")]
 pub mod view;
 /// Generation-scoped ownership bridge between the Iced GPU host and libmpv.
 #[cfg(feature = "mpv-vulkan-composited")]
 pub mod vulkan_compositor;
+#[cfg(ferrex_webos)]
+pub mod webos_presenter;
 /// Windows native-root/transparent-overlay presenter spike.
 ///
 /// The module is target-gated in normal builds. Unit tests compile its pure

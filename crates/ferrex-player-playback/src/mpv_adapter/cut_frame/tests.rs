@@ -381,7 +381,9 @@ fn a_window_counts_as_visible_while_pictures_come_onto_it() {
 
 /// The real thing, without a window. Like the player's own output, this one
 /// leaves the copy to mpv's core.
-#[cfg(feature = "mpv")]
+// These cases require mpv's decoded images and a windowless null VO.
+// The packet build has neither. Its integrated checks use the SDL plane.
+#[cfg(all(feature = "mpv", not(ferrex_webos)))]
 mod linked {
     use std::path::Path;
 

@@ -80,7 +80,7 @@ pub fn open_player_overlay(state: &mut State) -> DomainUpdateResult {
         .player
         .state
         .playback_snapshot()
-        .is_some_and(|snapshot| snapshot.target.uses_native_presenter())
+        .is_some_and(|snapshot| snapshot.target.needs_overlay_window())
     {
         return DomainUpdateResult::task(Task::none());
     }

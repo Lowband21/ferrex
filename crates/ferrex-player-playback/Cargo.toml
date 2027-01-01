@@ -31,6 +31,7 @@ ui = ["dep:ferrex-design", "dep:iced", "dep:iced_wgpu", "dep:lucide-icons"]
 # Tests can provide observations without a renderer or native library.
 test-support = []
 mpv = ["ferrex-player-mpv/linked"]
+webos = ["ui", "mpv", "ferrex-player-mpv/webos"]
 mpv-vulkan-composited = ["mpv", "dep:ash", "ferrex-player-mpv/vulkan-render"]
 profile-with-puffin = ["dep:profiling", "profiling/profile-with-puffin"]
 profile-with-tracy = ["dep:profiling"]

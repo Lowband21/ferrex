@@ -371,7 +371,16 @@ fn mpv_vulkan_composited_host_unavailability(
     ))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(ferrex_webos)]
+fn packaged_mpv_platform_unavailability(
+    _target: PlaybackTarget,
+) -> Option<&'static str> {
+    // LG accepts sound and video from the same registered application.
+    (!crate::webos_presenter::endpoint_available())
+        .then_some("No SDL video plane has been exported.")
+}
+
+#[cfg(all(target_os = "linux", not(ferrex_webos)))]
 fn packaged_mpv_platform_unavailability(
     target: PlaybackTarget,
 ) -> Option<&'static str> {
@@ -391,7 +400,7 @@ fn packaged_mpv_platform_unavailability(
     None
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(test, not(ferrex_webos))))]
 fn mpv_linux_platform_unavailability(
     target: PlaybackTarget,
     x11_profile: Option<&str>,
@@ -570,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn sound_does_not_ask_for_a_renderer() {
+    fn preflight_checks_the_platform_requirements_for_each_kind_of_source() {
         use crate::{contract::BackendRequest, state::PlayerDomainState};
         let state = PlayerDomainState::default();
         let ready = |audio_only| {
@@ -586,8 +595,17 @@ mod tests {
             super::embedded_playback_ready(&state, BackendRequest::Auto),
             ready(false).is_ok()
         );
-        #[cfg(all(target_os = "linux", feature = "mpv"))]
+        #[cfg(all(target_os = "linux", feature = "mpv", not(ferrex_webos)))]
         assert_eq!(ready(true), Ok(()));
+        #[cfg(ferrex_webos)]
+        for audio_only in [true, false] {
+            assert!(
+                ready(audio_only)
+                    .unwrap_err()
+                    .message
+                    .contains("SDL video plane")
+            );
+        }
         #[cfg(all(target_os = "linux", not(feature = "mpv")))]
         assert!(ready(true).unwrap_err().message.contains("libmpv"));
     }

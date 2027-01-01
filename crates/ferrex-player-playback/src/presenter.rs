@@ -305,7 +305,7 @@ impl PresenterLifecycle {
         self.requested_fullscreen
     }
 
-    #[cfg(all(feature = "ui", any(target_os = "windows", test)))]
+    #[cfg(any(ferrex_native_ui, all(feature = "ui", test)))]
     pub(crate) const fn readiness(&self) -> (bool, bool, bool) {
         (self.host_ready, self.video_output_ready, self.attached)
     }

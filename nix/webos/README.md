@@ -55,6 +55,12 @@ The decoder on the television consumes the compressed streams. The application
 must use the matching library and headers together. The normal desktop
 library and its render tests continue to use the original drivers.
 
+On ARM the replaceable `libmpv.so.2` contains private builds of FFmpeg, the
+subtitle and font libraries, libplacebo, zlib and OpenSSL. Its export table
+hides their symbols. The system player must be able to load the television's
+own dependencies, including features that Ferrex has compiled out of its
+copies. The build checks both the imports and the exported names.
+
 The new mpv drivers are available under LGPL-2.1-or-later. The packet build
-disables GPL options and links shared libraries. FFmpeg enables version 3 for
-OpenSSL. Retain the matching sources, build recipe and notices for distribution.
+disables GPL options. FFmpeg enables version 3 for OpenSSL. Retain the matching
+sources, build recipe and notices for distribution.

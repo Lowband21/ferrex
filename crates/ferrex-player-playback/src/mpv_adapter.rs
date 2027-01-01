@@ -93,6 +93,7 @@ const NO_AUDIO_OUTPUT: i64 = -14;
 /// `MPV_ERROR_NOTHING_TO_PLAY`
 const NOTHING_TO_PLAY: i64 = -16;
 
+#[cfg(not(ferrex_webos))]
 const MPV_CONFIG_POLICY_ENV: &str = "FERREX_MPV_CONFIG_POLICY";
 const MPV_LOG_LEVEL_ENV: &str = "FERREX_MPV_LOG_LEVEL";
 
@@ -381,6 +382,10 @@ pub(crate) struct MpvPlaybackAdapter {
     input_vo_keyboard_enabled: bool,
     event_signal: PlaybackEventSignal,
     startup_diagnostics_active: bool,
+    #[cfg(ferrex_webos)]
+    pub(crate) output: Option<Arc<ferrex_player_mpv::webos::Output>>,
+    #[cfg(ferrex_webos)]
+    reported_tv_error: bool,
 }
 
 impl std::fmt::Debug for MpvPlaybackAdapter {
@@ -620,7 +625,10 @@ impl MpvPlaybackAdapter {
         // test probe. User config and arbitrary
         // scripts remain disabled unless trusted-code mode was explicitly
         // selected through the developer-only policy switch.
+        #[cfg(not(ferrex_webos))]
         let configured_config_policy = configured_mpv_config_policy();
+        #[cfg(ferrex_webos)]
+        let output = crate::webos_presenter::output()?;
         let logging_policy = configured_mpv_logging_policy();
         let native_controls = mpv_native_controls_enabled(target);
         let configure_session = |mut config: MpvSessionConfig| {
@@ -766,6 +774,16 @@ impl MpvPlaybackAdapter {
 
         #[cfg(not(feature = "mpv-vulkan-composited"))]
         let (worker, config_policy) = {
+            #[cfg(ferrex_webos)]
+            let config = {
+                let packets = MpvSessionConfig::packets(output.clone());
+                configure_session(if target.is_audio_only() {
+                    packets.with_option("vid", "no")
+                } else {
+                    packets
+                })
+            };
+            #[cfg(not(ferrex_webos))]
             let config = configure_session(mpv_session_config(
                 target,
                 configured_config_policy,
@@ -870,6 +888,10 @@ impl MpvPlaybackAdapter {
                 event_notifications,
             ),
             startup_diagnostics_active: logging_policy.startup_verbose_capture,
+            #[cfg(ferrex_webos)]
+            output: Some(output),
+            #[cfg(ferrex_webos)]
+            reported_tv_error: false,
         };
         adapter.register_observations()?;
         // Not among the options, where an mpv that does not know the value
@@ -929,7 +951,7 @@ impl MpvPlaybackAdapter {
         }
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     pub(crate) fn configure_integrated_presentation(
         &mut self,
         capabilities: &crate::presenter::PresenterCapabilities,
@@ -942,24 +964,24 @@ impl MpvPlaybackAdapter {
             capabilities.fractional_scaling;
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     pub(crate) fn vo_configured(&self) -> bool {
         self.mapper.vo_configured
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     pub(crate) fn native_window_id(&self) -> Option<i64> {
         self.mapper.native_window_id
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     pub(crate) fn native_video_output_started(&self) -> bool {
         self.mapper.vo_configured
             || self.mapper.native_window_id.is_some()
             || self.mapper.current_vo.is_some()
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
+    #[cfg(ferrex_native_ui)]
     pub(crate) fn record_event(&mut self, event: PlaybackEvent) {
         self.record(event);
     }
@@ -1504,6 +1526,20 @@ impl MpvPlaybackAdapter {
     }
 
     pub(crate) fn poll_events(&mut self) {
+        #[cfg(ferrex_webos)]
+        if !self.reported_tv_error
+            && let Some(error) =
+                self.output.as_ref().and_then(|tv| tv.status().error)
+        {
+            self.reported_tv_error = true;
+            let _ = self.apply_command(PlaybackCommand::Stop);
+            self.record(PlaybackEvent::Error(mpv_error(
+                PlaybackErrorKind::Presenter,
+                error.to_string(),
+                true,
+            )));
+            return;
+        }
         #[cfg(feature = "mpv-vulkan-composited")]
         let presented = self.cut.presented_reply();
         let events = self
@@ -1742,12 +1778,22 @@ impl MpvPlaybackAdapter {
 
     fn submit_seek(&mut self, target: SeekTarget) -> Result<(), PlaybackError> {
         let (seconds, mode) = match target {
-            SeekTarget::Absolute(position) => {
-                (finite_seconds(position)?, "absolute+exact")
-            }
-            SeekTarget::Relative(seconds) => {
-                (seconds.to_string(), "relative+exact")
-            }
+            SeekTarget::Absolute(position) => (
+                finite_seconds(position)?,
+                if cfg!(ferrex_webos) {
+                    "absolute+keyframes"
+                } else {
+                    "absolute+exact"
+                },
+            ),
+            SeekTarget::Relative(seconds) => (
+                seconds.to_string(),
+                if cfg!(ferrex_webos) {
+                    "relative+keyframes"
+                } else {
+                    "relative+exact"
+                },
+            ),
         };
         let request = self.worker()?.command_async([
             "seek".to_string(),
@@ -4350,6 +4396,7 @@ fn mpv_configuration_diagnostics(
     }
 }
 
+#[cfg(not(ferrex_webos))]
 fn mpv_session_config(
     target: PlaybackTarget,
     config_policy: MpvConfigPolicy,
@@ -4433,6 +4480,7 @@ fn configured_mpv_logging_policy() -> MpvLoggingPolicy {
     }
 }
 
+#[cfg(any(not(ferrex_webos), test))]
 fn parse_mpv_config_policy(
     value: Option<&OsStr>,
 ) -> Result<MpvConfigPolicy, ()> {
@@ -4444,6 +4492,7 @@ fn parse_mpv_config_policy(
     }
 }
 
+#[cfg(not(ferrex_webos))]
 fn configured_mpv_config_policy() -> MpvConfigPolicy {
     match parse_mpv_config_policy(
         std::env::var_os(MPV_CONFIG_POLICY_ENV).as_deref(),

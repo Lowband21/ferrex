@@ -128,6 +128,17 @@ impl HasDisplayHandle for CapturedIcedHost {
 pub fn capture_iced_native_host(
     window_id: window::Id,
 ) -> Task<Result<NativeHostPlatform, NativeHostCaptureError>> {
+    #[cfg(ferrex_webos)]
+    if cfg!(ferrex_webos) {
+        return Task::done(if crate::webos_presenter::available() {
+            Ok(NativeHostPlatform::Other)
+        } else {
+            Err(NativeHostCaptureError::HandleUnavailable {
+                kind: "SDL",
+                detail: "No video window".into(),
+            })
+        });
+    }
     window::run(window_id, move |window| {
         capture_iced_native_host_from_window(window_id, window)
     })
@@ -135,6 +146,12 @@ pub fn capture_iced_native_host(
 
 /// Whether the current event-loop thread has a captured host for `window_id`.
 pub fn has_captured_iced_host(window_id: window::Id) -> bool {
+    // SDL has already exported this plane. It deliberately exposes no
+    // winit raw display or window handle.
+    #[cfg(ferrex_webos)]
+    if crate::webos_presenter::available() {
+        return true;
+    }
     ICED_NATIVE_HOSTS.with(|hosts| hosts.borrow().contains_key(&window_id))
 }
 

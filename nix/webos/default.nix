@@ -7,6 +7,7 @@ let
 in
 {
   inherit sysroot toolchain;
+  bridge = import ./bridge.nix { inherit pkgs toolchain; };
   packetLinux = import ./libmpv.nix { inherit pkgs; };
   packetTV = import ./libmpv.nix { inherit pkgs toolchain; };
   shells.webos-cross = pkgs.mkShell {

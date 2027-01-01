@@ -34,7 +34,7 @@ use crate::{
 
 const PRESENTER_READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[cfg(target_os = "windows")]
+#[cfg(ferrex_native_ui)]
 use crate::presenter::NativePresenter;
 
 trait PlatformPresenterDriver {
@@ -335,6 +335,8 @@ pub(crate) struct NativePresentation {
     vo_configured: Cell<bool>,
     native_output_id: Cell<Option<i64>>,
     host_visible: Cell<bool>,
+    #[cfg(ferrex_webos)]
+    output: RefCell<Option<std::sync::Arc<ferrex_player_mpv::webos::Output>>>,
     story_resume_pending: Cell<bool>,
     confirmed_fullscreen: Cell<Option<bool>>,
     fullscreen_request: Rc<Cell<Option<bool>>>,
@@ -389,6 +391,8 @@ impl NativePresentation {
             vo_configured: Cell::new(false),
             native_output_id: Cell::new(None),
             host_visible: Cell::new(false),
+            #[cfg(ferrex_webos)]
+            output: RefCell::new(None),
             story_resume_pending: Cell::new(false),
             confirmed_fullscreen: Cell::new(None),
             fullscreen_request: Rc::new(Cell::new(None)),
@@ -432,6 +436,30 @@ impl NativePresentation {
             windows_presenter_capabilities(build_mode),
             build_mode,
         ))
+    }
+
+    #[cfg(ferrex_webos)]
+    pub(crate) fn try_new(
+        generation: SessionGeneration,
+    ) -> Result<Self, PlaybackError> {
+        if !crate::webos_presenter::available() {
+            return Err(crate::contract::embedded_playback_unavailable(
+                "The TV video plane is unavailable.",
+            ));
+        }
+        Ok(Self::from_capabilities(
+            generation,
+            crate::webos_presenter::capabilities(),
+        ))
+    }
+
+    #[cfg(ferrex_webos)]
+    pub(crate) fn set_output(
+        &self,
+        output: std::sync::Arc<ferrex_player_mpv::webos::Output>,
+    ) {
+        *self.output.borrow_mut() = Some(output);
+        self.host_visible.set(true);
     }
 
     pub(crate) fn capabilities(&self) -> PresenterCapabilities {
@@ -515,7 +543,7 @@ impl NativePresentation {
     ) {
         #[cfg(target_os = "windows")]
         let ready = vo_configured && native_output_id.is_some();
-        #[cfg(all(test, not(target_os = "windows")))]
+        #[cfg(not(target_os = "windows"))]
         let ready = vo_configured;
 
         let previous_vo_configured = self.vo_configured.replace(vo_configured);
@@ -623,7 +651,20 @@ impl NativePresentation {
         }))
     }
 
-    #[cfg(all(test, not(target_os = "windows")))]
+    #[cfg(ferrex_webos)]
+    fn create_platform_driver(
+        &self,
+        _: Option<i64>,
+    ) -> Result<Box<dyn PlatformPresenterDriver>, PlaybackError> {
+        let output = self
+            .output
+            .borrow()
+            .clone()
+            .ok_or_else(|| presenter_error("Missing TV packet output"))?;
+        Ok(Box::new(crate::webos_presenter::Presenter::new(output)))
+    }
+
+    #[cfg(all(test, not(ferrex_native_ui)))]
     fn create_platform_driver(
         &self,
         _native_output_id: Option<i64>,
@@ -705,7 +746,7 @@ impl NativePresentation {
         self.video_output_ready.set(false);
         self.vo_configured.set(false);
         self.native_output_id.set(None);
-        self.host_visible.set(false);
+        self.host_visible.set(cfg!(ferrex_webos));
         self.confirmed_fullscreen.set(None);
         self.inner.borrow_mut().driver = None;
         self.advance_generation();
@@ -852,6 +893,38 @@ impl PlatformPresenterDriver for WindowsPresenterDriver {
             } => self.presenter.set_fullscreen(identity, owner, fullscreen),
             PresenterCommand::Detach { identity } => {
                 self.presenter.detach(identity);
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(ferrex_webos)]
+impl PlatformPresenterDriver for crate::webos_presenter::Presenter {
+    fn execute(
+        &mut self,
+        command: PresenterCommand,
+        _: Option<&CapturedIcedHost>,
+    ) -> Result<(), PlaybackError> {
+        match command {
+            PresenterCommand::Attach { identity } => self.attach(identity, ()),
+            PresenterCommand::Synchronize { identity, geometry } => {
+                self.synchronize(identity, geometry)
+            }
+            PresenterCommand::SetVisible { identity, visible } => {
+                self.set_visible(identity, visible)
+            }
+            PresenterCommand::SetSuspended {
+                identity,
+                suspended,
+            } => self.set_suspended(identity, suspended),
+            PresenterCommand::SetFullscreen {
+                identity,
+                owner,
+                fullscreen,
+            } => self.set_fullscreen(identity, owner, fullscreen),
+            PresenterCommand::Detach { identity } => {
+                self.detach(identity);
                 Ok(())
             }
         }

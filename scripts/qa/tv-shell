@@ -9,7 +9,8 @@ if [[ ${1:-} == --webos ]]; then
 fi
 case ${1:-all} in
     --pages|--service|all) ;;
-    *) echo "usage: $0 [--webos] [--pages|--service]" >&2; exit 2 ;;
+    --decoder) test -n "${FERREX_TV_EXPECT_WEBOS:-}" ;;
+    *) echo "usage: $0 [--webos] [--pages|--service|--decoder]" >&2; exit 2 ;;
 esac
 # Native profiles require persistent storage and explicitly reject /tmp.
 work=$(mktemp -d "$PWD"/.tv-exercise.XXXXXXXX)
@@ -23,6 +24,10 @@ finish() {
 }
 trap finish EXIT
 export SQLX_OFFLINE=true RUST_TEST_THREADS=1 TOKIO_WORKER_THREADS=3 RUST_MIN_STACK=33554432
+if [[ ${1:-} == --decoder ]]; then
+    lib=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.webos.packetLinux)
+    export PKG_CONFIG_PATH="$lib/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+fi
 cargo build --locked -p ferrex-player --no-default-features --features "$features"
 FERREX_TV_CLIENT_BINARY=$(realpath "${CARGO_TARGET_DIR:-target}/debug/ferrex-player")
 export FERREX_TV_CLIENT_BINARY
@@ -42,6 +47,30 @@ export XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/runtime"
 frames="$XDG_DATA_HOME/tv-exercise"
 mkdir -m 700 -p "$XDG_CONFIG_HOME" "$frames" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
 
+if [[ ${1:-} == --decoder ]]; then
+    mkdir -p "$work/lib"
+    cc -std=c11 -O2 -fPIC -shared -Wall -Wextra -Werror \
+        scripts/qa/tv-packets.d/standin.c -o "$work/lib/libferrex-webos.so"
+    cp "$FERREX_TV_CLIENT_BINARY" "$work/player"
+    codec=$(output ffmpeg-full^bin)
+    generate() {
+        local name=$1 audio=$2
+        shift 2
+        "$codec/bin/ffmpeg" -nostdin -v error \
+          -f lavfi -i testsrc2=size=160x96:rate=24 \
+          -f lavfi -i sine=frequency=700:sample_rate=48000 \
+          -t 4 -threads:v 2 -pix_fmt yuv420p -g 24 -ac 2 -c:a "$audio" -b:a 128k \
+          "$@" "$frames/$name"
+    }
+    generate avc.mp4 aac -c:v libx264 -bf 2 -sc_threshold 0
+    generate hevc.mkv eac3 -c:v libx265 -x265-params 'pools=none:frame-threads=1:bframes=2:log-level=error:scenecut=0'
+    FERREX_TV_QA=decoder FERREX_TV_QA_OUTPUT="$frames" FERREX_SERVER_URL=http://127.0.0.1:9 \
+      LD_LIBRARY_PATH="$lib/lib:$LD_LIBRARY_PATH" RUST_LOG=warn,ferrex_player_playback=debug \
+      timeout -k 5s 55s "$work/player" --10ft 2>&1 | tee "$work/decoder.log"
+    if grep -q 'panicked at' "$work/decoder.log"; then exit 1; fi
+    grep -q 'MOVIES finished=2' "$work/decoder.log"
+    exit 0
+fi
 if [[ ${1:-} != --service ]]; then
     FERREX_TV_QA=gallery FERREX_TV_QA_OUTPUT="$frames" FERREX_SERVER_URL=http://127.0.0.1:9 \
       RUST_LOG=error,ferrex_tv_shell=debug timeout -k 5s 135s "$FERREX_TV_CLIENT_BINARY" --10ft 2>&1 | tee "$work/pages.log"

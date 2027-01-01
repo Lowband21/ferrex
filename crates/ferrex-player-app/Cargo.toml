@@ -123,7 +123,10 @@ discovery-diagnostics = ["ferrex-player-ui/discovery-diagnostics"]
 default = ["desktop-integration"]
 desktop-integration = ["ferrex-player-ui/desktop-integration"]
 tv-shell = ["dep:ferrex-tv-shell", "ferrex-player-ui/tv-shell"]
-webos = ["tv-shell", "ferrex-player-ui/webos", "ferrex-tv-shell/scroll-cache"]
+webos = [
+    "tv-shell", "ferrex-player-ui/webos", "ferrex-tv-shell/scroll-cache",
+    "mpv", "dep:url", "ferrex-player-playback/webos",
+]
 tv-shell-qa = ["tv-shell", "dep:anyhow"]
 mpv = ["ferrex-player-ui/mpv"]
 mpv-vulkan-composited = [

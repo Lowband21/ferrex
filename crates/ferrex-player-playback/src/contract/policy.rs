@@ -15,6 +15,9 @@ pub enum BackendRequest {
 /// The desktop renderer is selected independently of linkage. A validation
 /// build without the renderer must report that fact when a load is attempted.
 pub fn default_in_process_mpv_target() -> Option<PlaybackTarget> {
+    if cfg!(ferrex_webos) {
+        return Some(PlaybackTarget::MPV_INTEGRATED);
+    }
     #[cfg(all(target_os = "windows", feature = "mpv", feature = "ui"))]
     if crate::windows_presenter::WindowsPresenterBuildMode::compiled()
         == crate::windows_presenter::WindowsPresenterBuildMode::Spike
