@@ -5,7 +5,9 @@ use super::{State, Television};
 use crate::app::presets::PlayerScenario;
 use anyhow::{Context, Result, bail, ensure};
 use ferrex_player_ui::domains::ui::{
-    home_rows, shell_ui::Scope, types::ViewState,
+    home_rows,
+    shell_ui::{Scope, tenfoot::HeaderTarget},
+    types::ViewState,
     views::tenfoot::home::TenFootFocusId,
 };
 use ferrex_tv_shell::{Command, Driver, Remote};
@@ -16,51 +18,82 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn run(mut program: Television) -> Result<()> {
+const PAGES: &[&str] = &[
+    "SignIn",
+    "TenFootHome",
+    "Browse",
+    "Collections",
+    "Account",
+    "TenFootDetail",
+    "TenFootSeriesDetail",
+    "TenFootEpisodeDetail",
+    "TenFootSeasonDetailScrolled",
+    "TenFootChannelsBrowse",
+    "TenFootChannelsCreate",
+    "TenFootChannelsLineup",
+    "TenFootChannelsTurn",
+];
+
+pub(super) fn run(program: Television) -> Result<()> {
     let Ok(case) = env::var("FERREX_TV_QA") else {
         return ferrex_tv_shell::run(program);
     };
     let root = PathBuf::from(
-        env::var_os("XDG_DATA_HOME").context("Isolated XDG data required")?,
-    )
-    .join("tv-exercise");
+        env::var_os("FERREX_TV_QA_OUTPUT")
+            .context("Isolated TV exercise directory required")?,
+    );
     ensure!(
         root.is_absolute()
             && root.is_dir()
             && program.config.server_url().starts_with("http://127.0.0.1:"),
         "Use scripts/qa/tv-shell with an isolated profile and a loopback server"
     );
-    if case != "service" {
-        let preset = PlayerScenario::parse(&case).context("Unknown TV page")?;
+    let mut screen = ferrex_tv_shell::Screen::open(&program)?;
+    let single = [case.as_str()];
+    let cases = if case == "gallery" { PAGES } else { &single };
+    for case in cases {
+        let target = match *case {
+            "Account" => Some(HeaderTarget::Account),
+            "Browse" => Some(HeaderTarget::Browse),
+            "Collections" => Some(HeaderTarget::Collections),
+            _ => None,
+        };
+        let scenario = match *case {
+            "service" => None,
+            _ if target.is_some() => Some(PlayerScenario::TenFootHome),
+            _ if PAGES.contains(case) => {
+                Some(PlayerScenario::parse(case).context("Unknown TV page")?)
+            }
+            _ => bail!("Unknown TV exercise"),
+        };
+        let page = Television {
+            config: program.config.clone().with_test_stubs(scenario.is_some()),
+            scenario,
+        };
+        let mut exercise = Exercise {
+            root: root.clone(),
+            target,
+            scenario,
+            step: 0,
+            frame: 0,
+            start: Instant::now(),
+            ready: Instant::now(),
+            label: "",
+            finished: false,
+            anchor: None,
+        };
+        screen.run_with(page, &mut exercise)?;
         ensure!(
-            preset.as_str().starts_with("TenFoot")
-                || preset == PlayerScenario::SignIn,
-            "Expected a TV page"
+            exercise.finished,
+            "Player closed during the remote exercise"
         );
-        program.scenario = Some(preset);
-        program.config.use_test_stubs = true;
     }
-    let mut exercise = Exercise {
-        root,
-        scenario: program.scenario,
-        step: 0,
-        frame: 0,
-        start: Instant::now(),
-        ready: Instant::now(),
-        label: "",
-        finished: false,
-        anchor: None,
-    };
-    ferrex_tv_shell::run_with(program, &mut exercise)?;
-    ensure!(
-        exercise.finished,
-        "Player closed during the remote exercise"
-    );
     Ok(())
 }
 
 struct Exercise {
     root: PathBuf,
+    target: Option<HeaderTarget>,
     scenario: Option<PlayerScenario>,
     step: usize,
     frame: usize,
@@ -96,6 +129,42 @@ impl Exercise {
                     && *visit == home_rows::visit(state)
             })
     }
+    fn open_page(
+        &mut self,
+        state: &State,
+        target: HeaderTarget,
+    ) -> Result<Command> {
+        use ferrex_player_ui::domains::ui::views::tenfoot::{self, Route};
+        let header = state.domains.ui.state.tenfoot_shell.header_focus;
+        match self.step {
+            0 => {
+                if header == Some(target) {
+                    self.step = 1;
+                    return Ok(Command::Press(Remote::Enter));
+                }
+                Ok(Command::Press(if header.is_none() {
+                    Remote::Left
+                } else {
+                    Remote::Down
+                }))
+            }
+            1 => {
+                let loaded = matches!(
+                    (target, tenfoot::route(state)),
+                    (HeaderTarget::Account, Some(Route::Settings))
+                        | (HeaderTarget::Browse, Some(Route::Browse(_)))
+                        | (HeaderTarget::Collections, Some(Route::Collections))
+                );
+                if !loaded {
+                    return Ok(Command::Wait);
+                }
+                self.step = 2;
+                Ok(self.shot(target.label()))
+            }
+            _ => Ok(Command::Done),
+        }
+    }
+
     fn home(&mut self, state: &State) -> Result<Command> {
         use Command::{Done, Press, Wait};
         use Remote::*;
@@ -204,14 +273,18 @@ impl Driver<State> for Exercise {
         if self.frame < 5 || Instant::now() < self.ready {
             return Ok(Command::Wait);
         }
-        let command = match self.scenario {
-            Some(PlayerScenario::TenFootHome) => self.home(state)?,
-            Some(preset) if self.step == 0 => {
-                self.step = 1;
-                self.shot(preset.as_str())
+        let command = if let Some(target) = self.target {
+            self.open_page(state, target)?
+        } else {
+            match self.scenario {
+                Some(PlayerScenario::TenFootHome) => self.home(state)?,
+                Some(preset) if self.step == 0 => {
+                    self.step = 1;
+                    self.shot(preset.as_str())
+                }
+                Some(_) => Command::Done,
+                None => self.service(state)?,
             }
-            Some(_) => Command::Done,
-            None => self.service(state)?,
         };
         match command {
             Command::Press(key) => eprintln!("Remote {key:?}"),
@@ -237,6 +310,12 @@ impl Driver<State> for Exercise {
             })
             .count();
         ensure!(lit > 1000, "Blank TV capture for {}", self.label);
+        if cfg!(target_arch = "arm") && self.scenario.is_some() {
+            // On the appliance, report only measurements of the generated
+            // fixtures. Never write screen images to the set's flash.
+            println!("FRAME page={} bright={lit}", self.label);
+            return Ok(());
+        }
         let next = self.root.join("frame.tmp");
         crate::screenshot::write_png(&next, &frame)?;
         fs::rename(next, self.root.join(format!("{}.png", self.label)))?;

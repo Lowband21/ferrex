@@ -613,7 +613,9 @@ fn actions(state: &State) -> Vec<Action> {
         .position(|action| action.key == "quit")
         .map(|index| listed.remove(index));
     actions.extend(listed);
-    actions.extend(desktop);
+    if !super::NATIVE_TV {
+        actions.extend(desktop);
+    }
     actions.extend(quit);
     actions
 }

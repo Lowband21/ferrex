@@ -566,6 +566,12 @@ async fn tv_shell_sign_in_to_a_film(pool: PgPool) -> Result<()> {
     reply.assert_status_ok();
     let review: TvReview =
         serde_json::from_value(reply.json::<Value>()["data"].clone())?;
+    if env::var_os("FERREX_TV_EXPECT_WEBOS").is_some() {
+        ensure!(
+            review.device.platform == Platform::WebOS,
+            "TV reported an unexpected device type"
+        );
+    }
     let id = review.status.challenge_id;
     s.post(&format!("/api/v1/auth/tv/requests/{id}/decision"))
         .add_header("authorization", &full)

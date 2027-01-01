@@ -25,6 +25,9 @@ pub mod update;
 /// App-shell view composition.
 pub mod view;
 
+#[cfg(all(feature = "webos", target_os = "linux"))]
+pub use ferrex_player_auth::webos::initialize as initialize_webos;
+
 pub use app::{
     AppConfig, application, application_with_presets, init_runtime_hooks, run,
     run_with_config,

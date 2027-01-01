@@ -219,7 +219,7 @@ impl Loader {
                 if title.kind == "personal.video"
                     || title.kind == "creator.upload"
                 {
-                    return Ok(image::Handle::from_bytes(data));
+                    return Ok(crate::infra::cache::iced_image_handle::lazy_or_tv_image(data));
                 }
                 let edge =
                     if extra.as_ref().is_some_and(|a| a.slot == "backdrop") {
@@ -289,6 +289,14 @@ fn decode(bytes: Vec<u8>, edge: u32) -> Option<image::Handle> {
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
     let picture = reader.decode().ok()?;
+    if cfg!(all(
+        feature = "tv-shell",
+        not(feature = "desktop-integration")
+    )) {
+        return Some(
+            crate::infra::cache::iced_image_handle::tv_pixels(picture).0,
+        );
+    }
     let scaled = if picture.width() > edge || picture.height() > edge {
         picture.thumbnail(edge, edge)
     } else {

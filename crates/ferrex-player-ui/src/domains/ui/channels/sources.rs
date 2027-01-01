@@ -298,13 +298,15 @@ fn sources<'a>(
             ),
             c.action("Keep draft", Message::Back, true, false),
             c.action("Discard…", Message::AskDiscard(true), can_discard, false),
+        ]
+        .extend((!crate::domains::ui::views::tenfoot::NATIVE_TV).then(|| {
             c.action(
                 "Desktop editor",
                 Message::OpenDesktopEditor,
                 state.limits.is_some(),
-                false
-            ),
-        ]
+                false,
+            )
+        }))
         .spacing(c.scale(10.))
         .wrap()
         .into()

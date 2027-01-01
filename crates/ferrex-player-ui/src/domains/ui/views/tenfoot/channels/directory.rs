@@ -334,7 +334,10 @@ fn creation<'a>(
             ));
         }
     }
-    if !order && let Some(open) = editor(lineup) {
+    if !super::super::NATIVE_TV
+        && !order
+        && let Some(open) = editor(lineup)
+    {
         choices = choices.push(controls::domain_helper(
             c,
             iced::widget::Id::from("tenfoot-lineup-desktop"),

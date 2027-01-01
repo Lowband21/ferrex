@@ -362,7 +362,7 @@ pub(crate) fn view_with_reports<'a>(
     ))
     .width(Length::Fill)
     .style(shade(FRAC_PI_2, [(0.0, 0.88), (0.55, 0.6), (1.0, 0.1)]));
-    let scroll = scrollable(content)
+    let scroll = scrollable(super::super::scroll::layer(content.into()))
         .id(detail.scrollable_id.clone())
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::hidden(),

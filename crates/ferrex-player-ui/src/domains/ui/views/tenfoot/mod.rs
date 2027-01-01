@@ -1,3 +1,24 @@
+/// A packaged TV cannot open a desktop editor or another window.
+pub(crate) const NATIVE_TV: bool = cfg!(all(
+    feature = "webos",
+    target_os = "linux",
+    not(feature = "desktop-integration")
+));
+
+#[cfg(feature = "webos")]
+pub(crate) use ferrex_tv_shell::scroll;
+#[cfg(not(feature = "webos"))]
+pub(crate) mod scroll {
+    pub fn layer<'a, M: 'a>(
+        content: iced::Element<'a, M>,
+    ) -> iced::Element<'a, M> {
+        content
+    }
+    pub fn overscan() -> f32 {
+        0.
+    }
+}
+
 pub mod access;
 pub mod browse;
 pub mod channels;

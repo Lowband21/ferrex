@@ -72,6 +72,21 @@ fn preference(message: PlaybackMessage) -> DomainMessage {
 fn actions(state: &State) -> Vec<Action> {
     let mut actions = Vec::new();
     let mut push = |key, label, message| {
+        if super::NATIVE_TV
+            && matches!(
+                key,
+                "fullscreen"
+                    | "volume-down"
+                    | "volume-up"
+                    | "playback"
+                    | "display"
+                    | "security"
+                    | "console"
+                    | "desktop"
+            )
+        {
+            return;
+        }
         actions.push(Action {
             key,
             label,

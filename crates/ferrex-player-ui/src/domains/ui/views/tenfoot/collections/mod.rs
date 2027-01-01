@@ -592,9 +592,10 @@ fn toolbar_actions(
             false,
         ));
     }
-    if tab
-        .and_then(|t| t.summary(id))
-        .is_some_and(|summary| collections::can_edit_collection(state, summary))
+    if !crate::domains::ui::views::tenfoot::NATIVE_TV
+        && tab.and_then(|t| t.summary(id)).is_some_and(|summary| {
+            collections::can_edit_collection(state, summary)
+        })
     {
         actions.push((
             nav::key("collection-controls", id.to_string(), "edit"),

@@ -65,6 +65,8 @@ impl Graphics {
         instance: &wgpu::Instance,
         win: &Window,
         settings: Settings,
+        #[cfg_attr(not(feature = "scroll-cache"), allow(unused_variables))]
+        retained: bool,
     ) -> Result<Self> {
         // SAFETY: SDL owns this context and keeps it current for this
         // thread throughout Graphics and every wgpu resource created here.
@@ -136,6 +138,23 @@ impl Graphics {
             adapter.get_info().name,
             unsafe { gl.get_parameter_string(glow::VERSION) }
         );
+        #[cfg(feature = "scroll-cache")]
+        if retained {
+            let engine = Engine::new(
+                &adapter,
+                device.clone(),
+                queue.clone(),
+                FORMAT,
+                None,
+                Shell::new(wake.clone()),
+            );
+            let renderer = Renderer::new(
+                engine,
+                settings.default_font,
+                settings.default_text_size,
+            );
+            crate::scroll::install(renderer, &device, FORMAT);
+        }
         Ok(Self {
             renderer,
             view,
@@ -252,6 +271,8 @@ impl Graphics {
 
 impl Drop for Graphics {
     fn drop(&mut self) {
+        #[cfg(feature = "scroll-cache")]
+        crate::scroll::remove();
         // SAFETY: the framebuffer was created on this context in open().
         unsafe { self.gl.delete_framebuffer(self.read) }
     }

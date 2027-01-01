@@ -3132,7 +3132,8 @@ fn view_content(state: &State) -> Element<'_, UiMessage> {
                 .is_some());
                 if !construct_target
                     && (top + height < vertical.start - height
-                        || top > vertical.end + height)
+                        || top
+                            > vertical.end + height + super::scroll::overscan())
                 {
                     rows = rows.push(Space::new().height(height));
                 } else {
@@ -3179,13 +3180,14 @@ fn view_content(state: &State) -> Element<'_, UiMessage> {
             rows =
                 rows.push(label("No Home rows to show.", 26.0 * layout.scale));
         }
-        scrollable(
+        scrollable(super::scroll::layer(
             container(rows)
                 .padding(
                     iced::Padding::ZERO.left(layout.inset).right(layout.inset),
                 )
-                .width(Length::Fill),
-        )
+                .width(Length::Fill)
+                .into(),
+        ))
         .id(home.scrollable_id.clone())
         .on_scroll(|viewport| TenFootHomeMessage::Scrolled(viewport).into())
         .width(Length::Fill)

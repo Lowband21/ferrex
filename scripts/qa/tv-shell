@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # Exercise the actual Linux player on a CPU, without a desktop session.
 set -euo pipefail
+features=tv-shell-qa
+if [[ ${1:-} == --webos ]]; then
+    shift
+    features+=,webos
+    export FERREX_TV_EXPECT_WEBOS=1
+fi
 case ${1:-all} in
     --pages|--service|all) ;;
-    *) echo "usage: $0 [--pages|--service]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--webos] [--pages|--service]" >&2; exit 2 ;;
 esac
-work=$(mktemp -d)
+# Native profiles require persistent storage and explicitly reject /tmp.
+work=$(mktemp -d "$PWD"/.tv-exercise.XXXXXXXX)
 pg=
 finish() {
     if [[ -n $pg ]]; then
@@ -16,7 +23,7 @@ finish() {
 }
 trap finish EXIT
 export SQLX_OFFLINE=true RUST_TEST_THREADS=1 TOKIO_WORKER_THREADS=3 RUST_MIN_STACK=33554432
-cargo build --locked -p ferrex-player --no-default-features --features tv-shell-qa
+cargo build --locked -p ferrex-player --no-default-features --features "$features"
 FERREX_TV_CLIENT_BINARY=$(realpath "${CARGO_TARGET_DIR:-target}/debug/ferrex-player")
 export FERREX_TV_CLIENT_BINARY
 test -x "$FERREX_TV_CLIENT_BINARY"
@@ -36,15 +43,17 @@ frames="$XDG_DATA_HOME/tv-exercise"
 mkdir -m 700 -p "$XDG_CONFIG_HOME" "$frames" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
 
 if [[ ${1:-} != --service ]]; then
-    for page in SignIn TenFootDetail TenFootSeriesDetail TenFootEpisodeDetail \
-                TenFootSeasonDetailScrolled TenFootChannelsBrowse TenFootChannelsCreate \
-                TenFootChannelsLineup TenFootChannelsTurn TenFootHome; do
-        echo "TV exercise $page"
-        FERREX_TV_QA="$page" FERREX_SERVER_URL=http://127.0.0.1:9 \
-          RUST_LOG=error,ferrex_tv_shell=info timeout -k 5s 120s "$FERREX_TV_CLIENT_BINARY" --10ft
+    FERREX_TV_QA=gallery FERREX_TV_QA_OUTPUT="$frames" FERREX_SERVER_URL=http://127.0.0.1:9 \
+      RUST_LOG=error,ferrex_tv_shell=debug timeout -k 5s 135s "$FERREX_TV_CLIENT_BINARY" --10ft 2>&1 | tee "$work/pages.log"
+    if grep -q 'panicked at' "$work/pages.log"; then exit 1; fi
+    if [[ -n ${FERREX_TV_EXPECT_WEBOS:-} ]]; then
+        grep -Eq 'TV scroll cache: [0-9]+ paints and [1-9][0-9]+ translations' "$work/pages.log"
+    fi
+    for page in SignIn TenFootHome HomeScrolled SearchTyped HomeRestored HomeTop Browse Collections Account \
+                TenFootDetail TenFootSeriesDetail TenFootEpisodeDetail TenFootSeasonDetailScrolled \
+                TenFootChannelsBrowse TenFootChannelsCreate TenFootChannelsLineup TenFootChannelsTurn; do
         test -s "$frames/$page.png"
     done
-    for page in HomeScrolled SearchTyped HomeRestored HomeTop; do test -s "$frames/$page.png"; done
     if cmp -s "$frames/HomeScrolled.png" "$frames/SearchTyped.png"; then exit 1; fi
 fi
 if [[ ${1:-} != --pages ]]; then
@@ -57,6 +66,7 @@ if [[ ${1:-} != --pages ]]; then
     export XDG_CACHE_HOME="$work/service-cache" XDG_STATE_HOME="$work/service-state"
     frames="$XDG_DATA_HOME/tv-exercise"
     mkdir -m 700 -p "$frames" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+    export FERREX_TV_QA_OUTPUT="$frames"
     pg=$(mktemp -d /tmp/fx-db.XXXXXXXX)
     export FERREX_SQLX_DB_STATE_DIR="$pg" FERREX_SQLX_DB_ENV_FILE="$pg/env"
     just sqlx-db-migrate

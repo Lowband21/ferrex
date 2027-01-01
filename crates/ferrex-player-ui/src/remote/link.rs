@@ -39,7 +39,11 @@ enum Clock {
 fn clock(state: &State) -> Clock {
     let remote = &state.remote;
     let player = &state.domains.player.state;
-    if state.interface_mode.is_tenfoot()
+    // The native shell handles repeat and focus from SDL events. A still
+    // television should sleep until the next ping. Keep the fast clock for
+    // every active session, pending operation and controller interaction.
+    if (state.interface_mode.is_tenfoot()
+        && !crate::domains::ui::views::tenfoot::NATIVE_TV)
         || player.playback_snapshot().is_some()
         || player.is_loading_video
         || player.is_resolving_stream_url

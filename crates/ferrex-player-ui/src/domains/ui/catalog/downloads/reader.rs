@@ -75,7 +75,8 @@ pub(super) async fn prepare(
             ))
         })
         .await?;
-    let cover = picture.map(iced::widget::image::Handle::from_bytes);
+    let cover =
+        picture.map(crate::infra::cache::iced_image_handle::lazy_or_tv_image);
     let read = store.clone();
     let pin = item.permit.clone();
     let id = key.clone();

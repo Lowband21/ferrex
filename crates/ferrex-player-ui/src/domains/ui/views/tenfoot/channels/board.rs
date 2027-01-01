@@ -164,9 +164,8 @@ fn board_contents<'a>(
             let desktop = editor(EditorTarget::Channel(id));
             content=content.push(row![
             controls::action(c,"Edit here",Message::Edit(id),desktop.is_some(),true),
-            controls::domain_helper(c,iced::widget::Id::from("tenfoot-channel-desktop"),
-                Icon::Monitor,"Edit sources & schedule in Desktop mode",desktop)
-        ].spacing(c.scale(12.)).wrap()).push(c.muted(if board.sources.is_empty(){"Add a series or collection to start a turn."}else{"Each source gets a turn. Select a source to change its progress and playback settings."},22.));
+        ].extend((!super::super::NATIVE_TV).then(|| controls::domain_helper(c,iced::widget::Id::from("tenfoot-channel-desktop"),
+                Icon::Monitor,"Edit sources & schedule in Desktop mode",desktop))).spacing(c.scale(12.)).wrap()).push(c.muted(if board.sources.is_empty(){"Add a series or collection to start a turn."}else{"Each source gets a turn. Select a source to change its progress and playback settings."},22.));
         }
         for (index, source) in board.sources.iter().enumerate() {
             let selected = board
@@ -234,6 +233,8 @@ fn board_contents<'a>(
                         true,
                         true
                     ),
+                ]
+                .extend((!super::super::NATIVE_TV).then(|| {
                     controls::domain_helper(
                         c,
                         iced::widget::Id::from(format!(
@@ -242,8 +243,8 @@ fn board_contents<'a>(
                         Icon::Monitor,
                         "Continue channel draft in Desktop mode",
                         editor(EditorTarget::RetainedChannelDraft),
-                    ),
-                ]
+                    )
+                }))
                 .spacing(c.scale(14.0)),
             );
         }
@@ -274,16 +275,19 @@ fn board_contents<'a>(
             controls::action(c,"Add sources",Message::Edit(id),editor(EditorTarget::Channel(id)).is_some(),true)
         ].spacing(c.scale(16.));
         if let Some(hint) = hint {
-            empty =
-                empty.push(c.muted(hint, 22.)).push(controls::domain_helper(
-                    c,
-                    iced::widget::Id::from(format!(
-                        "tenfoot-channel-retained-draft:{id}"
-                    )),
-                    Icon::Monitor,
-                    "Continue channel draft in Desktop mode",
-                    editor(EditorTarget::RetainedChannelDraft),
-                ));
+            empty = empty.push(c.muted(hint, 22.)).extend(
+                (!super::super::NATIVE_TV).then(|| {
+                    controls::domain_helper(
+                        c,
+                        iced::widget::Id::from(format!(
+                            "tenfoot-channel-retained-draft:{id}"
+                        )),
+                        Icon::Monitor,
+                        "Continue channel draft in Desktop mode",
+                        editor(EditorTarget::RetainedChannelDraft),
+                    )
+                }),
+            );
         }
         let panel = container(empty)
             .padding(c.scale(24.))

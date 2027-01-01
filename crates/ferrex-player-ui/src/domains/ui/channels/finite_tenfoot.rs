@@ -264,6 +264,9 @@ pub fn finite_tenfoot_actions(
             .helps(Icon::Pencil),
         );
     }
+    if crate::domains::ui::views::tenfoot::NATIVE_TV {
+        return actions;
+    }
     actions.push(FiniteAction {
         id: id(s.selected, "editor"),
         title: if s.draft.is_some() {

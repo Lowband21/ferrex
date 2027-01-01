@@ -34,6 +34,24 @@ struct Television {
 }
 
 impl ferrex_tv_shell::TvProgram for Television {
+    fn retained_scroll(&self) -> bool {
+        cfg!(all(
+            feature = "webos",
+            target_os = "linux",
+            not(feature = "desktop-integration")
+        ))
+    }
+    fn system_keyboard(
+        &self,
+        state: &State,
+        cursor: iced::mouse::Cursor,
+    ) -> bool {
+        // Pointer focus asks the platform for its text editor. On the
+        // remote, avoid popping up a second keyboard over Search.
+        cursor.position().is_some()
+            || !state.domains.search.state.tenfoot_keyboard.is_open()
+    }
+
     fn remote(
         &self,
         state: &State,
@@ -77,6 +95,38 @@ impl ferrex_tv_shell::TvProgram for Television {
     }
 }
 
+// The two scrollable documents are stable while their native scroll
+// offsets change. New focus, row measurements, artwork, transitions, or
+// changes to the underlying media or theme must invalidate immediately.
+#[cfg(feature = "webos")]
+fn translation_only(mut message: &DomainMessage) -> bool {
+    use ferrex_player_ui::domains::ui::{
+        messages::UiMessage,
+        views::tenfoot::{
+            detail::TenFootDetailMessage, home::TenFootHomeMessage,
+        },
+    };
+    loop {
+        match message {
+            DomainMessage::EndpointScoped { message: inner, .. }
+            | DomainMessage::ContentScoped { message: inner, .. } => {
+                message = inner
+            }
+            DomainMessage::NoOp
+            // Ping and controller deadlines affect the live overlays. The
+            // tasks they produce still invalidate the document on changes.
+            | DomainMessage::Remote(ferrex_player_ui::remote::Message::Tick)
+            | DomainMessage::Ui(
+                UiMessage::FrameTick(_)
+                | UiMessage::NoOp
+                | UiMessage::TenFootHome(TenFootHomeMessage::Scrolled(_))
+                | UiMessage::TenFootDetail(TenFootDetailMessage::Scrolled(_)),
+            ) => return true,
+            _ => return false,
+        }
+    }
+}
+
 impl Program for Television {
     type State = State;
     type Message = DomainMessage;
@@ -111,6 +161,10 @@ impl Program for Television {
         state: &mut State,
         message: DomainMessage,
     ) -> Task<DomainMessage> {
+        #[cfg(feature = "webos")]
+        if !translation_only(&message) {
+            ferrex_tv_shell::scroll::invalidate();
+        }
         update::update(state, message)
     }
     fn view<'a>(

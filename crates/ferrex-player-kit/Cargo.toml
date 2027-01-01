@@ -13,7 +13,11 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+tv-shell = ["dep:image"]
+
 [dependencies]
+image = {workspace=true,optional=true}
 ferrex-design = { workspace = true }
 # The same fork and features as the player UI, so both build the same Iced.
 iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = [

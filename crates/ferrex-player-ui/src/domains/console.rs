@@ -429,7 +429,13 @@ async fn picture(api: Arc<dyn ApiService>, address: String) -> Option<Handle> {
         let patience = patience(&address);
         let reply = api.send_console_request(request, patience).await?;
         match reply.status {
-            200 => return Some(Handle::from_bytes(reply.body)),
+            200 => {
+                return Some(
+                    crate::infra::cache::iced_image_handle::lazy_or_tv_image(
+                        reply.body,
+                    ),
+                );
+            }
             202 => tokio::time::sleep(Duration::from_secs(pause)).await,
             _ => return None,
         }

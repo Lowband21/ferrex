@@ -22,6 +22,16 @@ pub fn update_shell_ui(
     state: &mut State,
     message: UiShellMessage,
 ) -> DomainUpdateResult {
+    if super::super::views::tenfoot::NATIVE_TV
+        && matches!(
+            message,
+            UiShellMessage::ToggleInterfaceMode
+                | UiShellMessage::OpenDesktopEditor(_)
+                | UiShellMessage::ToggleFullscreen
+        )
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
     if matches!(
         message,
         UiShellMessage::NavigateBack | UiShellMessage::SelectDestination(_)

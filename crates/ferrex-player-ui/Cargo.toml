@@ -44,6 +44,7 @@ ferrex-contracts = { path = "../ferrex-contracts", features = [
 ] }
 ferrex-player-api = { workspace = true }
 ferrex-player-auth = { workspace = true }
+ferrex-tv-shell = { path = "../ferrex-tv-shell", optional = true, features = ["scroll-cache"] }
 ferrex-player-foundation = { workspace = true }
 ferrex-console = { path = "../ferrex-console" }
 ferrex-player-console = { workspace = true }
@@ -213,6 +214,8 @@ zbus = { version = "5", default-features = false, features = ["async-io"], optio
 # Opt-in private diagnostics; never enabled by the normal player package.
 discovery-diagnostics = ["ferrex-player-api/discovery-diagnostics"]
 default = ["desktop-integration"]
+tv-shell = ["ferrex-player-kit/tv-shell"]
+webos = ["tv-shell", "dep:ferrex-tv-shell"]
 # Embedded Linux has neither the desktop portals nor a udev socket.
 desktop-integration = ["dep:rfd", "dep:evdev", "dep:udev", "dep:ashpd", "dep:zbus"]
 mpv = ["ferrex-player-playback/mpv","ferrex-player-console/mpv"]

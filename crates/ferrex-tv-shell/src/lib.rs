@@ -3,6 +3,8 @@
 //! communicate with it over Iced's bounded asynchronous action stream.
 mod graphics;
 mod input;
+#[cfg(feature = "scroll-cache")]
+pub mod scroll;
 mod sdl;
 
 use anyhow::{Result, ensure};
@@ -88,6 +90,16 @@ impl<S> Driver<S> for () {
 /// Remote buttons address the TV controller, including when an editor
 /// has keyboard focus. Ordinary typing and pointer events stay with Iced.
 pub trait TvProgram: Program<Theme = Theme, Renderer = Renderer> {
+    fn retained_scroll(&self) -> bool {
+        false
+    }
+    fn system_keyboard(
+        &self,
+        _state: &Self::State,
+        _cursor: mouse::Cursor,
+    ) -> bool {
+        true
+    }
     fn remote(
         &self,
         state: &Self::State,
@@ -105,121 +117,145 @@ pub fn run_with<P: TvProgram>(
     program: P,
     driver: &mut impl Driver<P::State>,
 ) -> Result<()> {
-    // Create wgpu's instance before SDL makes its own context current.
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::GL,
-        ..Default::default()
-    });
-    let mut win = Window::open()?;
-    let mut graphics = Graphics::open(&instance, &win, program.settings())?;
-    let (sender, incoming) = mpsc::channel(128);
-    let mut rt = Runtime::new(P::Executor::new()?, sender);
-    let (state, boot) = rt.enter(|| program.boot());
-    let mut display = Display::default();
-    if let Some(settings) = program.window() {
-        display.open(window::Id::unique(), settings.exit_on_close_request)?;
-    }
-    schedule(&mut rt, boot);
-    let mut app = Application {
-        incoming,
-        state,
-        program,
-        rt,
-        track: true,
-        messages: Vec::new(),
-    };
-    let mut clock = FrameClock::new(Instant::now());
-    let mut input = Vec::new();
-    loop {
-        let dirty = app.dispatch(&mut display, &mut graphics, &win)?;
-        if display.exiting {
-            break;
-        }
-        let Some(id) = display.id else {
-            std::thread::sleep(Duration::from_millis(2));
-            continue;
-        };
-        if dirty {
-            clock.wake();
-        }
-        win.events(
-            if display.hidden { 40 } else { clock.wait_ms() },
-            &mut input,
-        );
-        for evt in input.drain(..) {
-            display.ingest(evt);
-            clock.wake();
-        }
-        if display.exiting {
-            break;
-        }
-        let now = Instant::now();
-        if display.hidden {
-            // Still notify subscriptions and run outstanding network and quit
-            // work. A hidden app must not submit new frames to the compositor.
-            for event in display.events.drain(..) {
-                app.rt.broadcast(subscription::Event::Interaction {
-                    window: id,
-                    event,
-                    status: event::Status::Ignored,
-                });
-            }
-            continue;
-        }
-        if !clock.due(now) {
-            continue;
-        }
-        let mut capture = false;
-        match driver.next(&app.state)? {
-            Command::Wait => {}
-            Command::Press(key) => {
-                for down in [true, false] {
-                    if let Some(e) =
-                        input::key_event(key.code(), 0, down, false, false)
-                    {
-                        display.ingest(input::Event::Iced(e));
-                    }
-                }
-            }
-            Command::Capture => capture = true,
-            Command::Done => break,
-        }
-        display.events.retain(|event| {
-            let Some((key, pressed, repeat)) = input::remote(event) else {
-                return true;
-            };
-            if pressed {
-                app.messages
-                    .push(app.program.remote(&app.state, id, key, repeat));
-            }
-            false
+    Screen::open(&program)?.run_with(program, driver)
+}
+
+/// One SDL surface. Each run owns a new application and task runtime, so a
+/// QA session can open several isolated examples in the same native window.
+/// Field drop order keeps SDL's context current through the last GPU drop.
+pub struct Screen {
+    graphics: Graphics,
+    win: Window,
+    _instance: wgpu::Instance,
+}
+
+impl Screen {
+    pub fn open(program: &impl TvProgram) -> Result<Self> {
+        // Create wgpu's instance before SDL makes its own context current.
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::GL,
+            ..Default::default()
         });
-        let request = app.frame(
-            id,
-            &mut display,
-            &mut graphics,
-            &mut win,
-            capture,
-            driver,
+        let win = Window::open()?;
+        let graphics = Graphics::open(
+            &instance,
+            &win,
+            program.settings(),
+            program.retained_scroll(),
         )?;
-        clock.schedule(
-            now,
-            request,
-            !app.messages.is_empty() || driver.active(),
-        );
+        Ok(Self {
+            graphics,
+            win,
+            _instance: instance,
+        })
     }
-    if let Some(id) = display.id {
-        app.rt.broadcast(subscription::Event::Interaction {
-            window: id,
-            event: Event::Window(window::Event::Closed),
-            status: event::Status::Ignored,
-        });
+    pub fn run_with<P: TvProgram>(
+        &mut self,
+        program: P,
+        driver: &mut impl Driver<P::State>,
+    ) -> Result<()> {
+        let Self { graphics, win, .. } = self;
+        #[cfg(feature = "scroll-cache")]
+        scroll::invalidate();
+        let (sender, incoming) = mpsc::channel(128);
+        let mut rt = Runtime::new(P::Executor::new()?, sender);
+        let (state, boot) = rt.enter(|| program.boot());
+        let mut display = Display::default();
+        if let Some(settings) = program.window() {
+            display
+                .open(window::Id::unique(), settings.exit_on_close_request)?;
+        }
+        schedule(&mut rt, boot);
+        let mut app = Application {
+            incoming,
+            state,
+            program,
+            rt,
+            track: true,
+            messages: Vec::new(),
+        };
+        let mut clock = FrameClock::new(Instant::now());
+        let mut input = Vec::new();
+        loop {
+            let dirty = app.dispatch(&mut display, graphics, win)?;
+            if display.exiting {
+                break;
+            }
+            let Some(id) = display.id else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            if dirty {
+                clock.wake();
+            }
+            win.events(
+                if display.hidden { 40 } else { clock.wait_ms() },
+                &mut input,
+            );
+            for evt in input.drain(..) {
+                display.ingest(evt);
+                clock.wake();
+            }
+            if display.exiting {
+                break;
+            }
+            let now = Instant::now();
+            if display.hidden {
+                win.keyboard(None);
+                // Still notify subscriptions and run outstanding network and quit
+                // work. A hidden app must not submit new frames to the compositor.
+                for event in display.events.drain(..) {
+                    app.rt.broadcast(subscription::Event::Interaction {
+                        window: id,
+                        event,
+                        status: event::Status::Ignored,
+                    });
+                }
+                continue;
+            }
+            if !clock.due(now) {
+                continue;
+            }
+            let mut capture = false;
+            match driver.next(&app.state)? {
+                Command::Wait => {}
+                Command::Press(key) => win.press(key)?,
+                Command::Capture => capture = true,
+                Command::Done => break,
+            }
+            display.events.retain(|event| {
+                let Some((key, pressed, repeat)) = input::remote(event) else {
+                    return true;
+                };
+                if pressed {
+                    app.messages
+                        .push(app.program.remote(&app.state, id, key, repeat));
+                }
+                false
+            });
+            let request =
+                app.frame(id, &mut display, graphics, win, capture, driver)?;
+            clock.schedule(
+                now,
+                request,
+                !app.messages.is_empty()
+                    || !display.events.is_empty()
+                    || driver.active(),
+            );
+        }
+        if let Some(id) = display.id {
+            app.rt.broadcast(subscription::Event::Interaction {
+                window: id,
+                event: Event::Window(window::Event::Closed),
+                status: event::Status::Ignored,
+            });
+        }
+        // All view resources must leave scope before SDL destroys the context.
+        drop(display);
+        drop(app);
+        win.keyboard(None);
+        Ok(())
     }
-    // All view resources must leave scope before SDL destroys the context.
-    drop(display);
-    drop(app);
-    drop(graphics);
-    Ok(())
 }
 
 // A busy stream of task results must not defeat the 60 Hz cap. Quiet
@@ -288,6 +324,10 @@ impl<P: TvProgram> Application<P> {
         win: &Window,
     ) -> Result<bool> {
         let mut dirty = graphics.notified();
+        #[cfg(feature = "scroll-cache")]
+        if dirty {
+            scroll::invalidate();
+        }
         // A busy download or network subscription must never starve SDL.
         for _ in 0..128 {
             let Ok(action) = self.incoming.try_recv() else {
@@ -412,6 +452,8 @@ impl<P: TvProgram> Application<P> {
             let theme =
                 self.program.theme(&self.state, id).unwrap_or(Theme::Dark);
             let style = self.program.style(&self.state, &theme);
+            #[cfg(feature = "scroll-cache")]
+            scroll::begin_frame();
             ui.draw(
                 &mut graphics.renderer,
                 &theme,
@@ -436,7 +478,20 @@ impl<P: TvProgram> Application<P> {
                 redraw_request,
                 ..
             } => {
-                win.keyboard(input_method.is_enabled());
+                let cursor = match input_method {
+                    iced_program::core::InputMethod::Enabled {
+                        cursor, ..
+                    } if self
+                        .program
+                        .system_keyboard(&self.state, display.cursor) =>
+                    {
+                        Some(cursor)
+                    }
+                    _ => None,
+                };
+                if let Some(event) = win.keyboard(cursor) {
+                    display.events.push(Event::InputMethod(event));
+                }
                 redraw_request
             }
             user_interface::State::Outdated => window::RedrawRequest::NextFrame,
@@ -503,6 +558,9 @@ impl Display {
             input::Event::Visibility(visible) => {
                 if self.hidden == visible {
                     self.hidden = !visible;
+                    self.cursor = mouse::Cursor::Unavailable;
+                    #[cfg(feature = "scroll-cache")]
+                    scroll::invalidate();
                     self.events.push(Event::Window(if visible {
                         window::Event::Focused
                     } else {
@@ -510,8 +568,38 @@ impl Display {
                     }));
                 }
             }
+            input::Event::Button {
+                position,
+                button,
+                pressed,
+            } if !self.hidden => {
+                self.cursor = mouse::Cursor::Available(position);
+                self.events
+                    .push(Event::Mouse(mouse::Event::CursorMoved { position }));
+                self.events.push(Event::Mouse(if pressed {
+                    mouse::Event::ButtonPressed(button)
+                } else {
+                    mouse::Event::ButtonReleased(button)
+                }));
+            }
+            input::Event::Button { .. } => {}
             input::Event::Iced(event) => {
                 match &event {
+                    Event::Mouse(_)
+                    | Event::Keyboard(_)
+                    | Event::InputMethod(_)
+                        if self.hidden =>
+                    {
+                        return;
+                    }
+                    Event::InputMethod(
+                        iced_program::core::input_method::Event::Commit(_),
+                    ) => self.events.push(Event::InputMethod(
+                        iced_program::core::input_method::Event::Preedit(
+                            String::new(),
+                            None,
+                        ),
+                    )),
                     Event::Window(window::Event::CloseRequested)
                         if self.exit_on_close =>
                     {

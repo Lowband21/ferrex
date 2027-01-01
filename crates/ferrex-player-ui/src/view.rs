@@ -459,7 +459,18 @@ fn view_signed_in_or_away<'a>(
         ui::playback_ui::background::compose(state, content_with_header);
 
     // Use ViewState helper methods for cleaner logic
-    let result = if wallpaper::is_behind(&state.domains.ui.state.view) {
+    let result = if ui::views::tenfoot::NATIVE_TV
+        && matches!(
+            state.domains.ui.state.view,
+            ViewState::MovieDetail { .. }
+                | ViewState::SeriesDetail { .. }
+                | ViewState::EpisodeDetail { .. }
+                | ViewState::SeasonDetail { .. }
+        ) {
+        // Keep the page's hero and gradients. A second animated backdrop
+        // beneath the detail page misses the C6H's frame budget.
+        content_with_header
+    } else if wallpaper::is_behind(&state.domains.ui.state.view) {
         Stack::new()
             .push(wallpaper::behind(state))
             .push(content_with_header)

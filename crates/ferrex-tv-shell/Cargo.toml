@@ -7,6 +7,9 @@ repository.workspace = true
 description = "Single-window Iced runner on SDL2 and OpenGL ES"
 publish = false
 
+[features]
+scroll-cache = []
+
 [dependencies]
 anyhow.workspace = true
 glow = "0.16"

@@ -5,8 +5,47 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(all(
+    feature = "webos",
+    target_os = "linux",
+    not(feature = "desktop-integration")
+))]
+fn main() -> ferrex_player_app::Result {
+    use ferrex_player_app::{AppConfig, init_runtime_hooks, run_with_config};
+    let home = match ferrex_player_app::initialize_webos() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("Ferrex could not open its private TV profile: {error}");
+            std::process::exit(1);
+        }
+    };
+    // SAFETY: this is the native process entry, before SDL, the logger,
+    // the runtime or any worker threads. Preserve the Wayland runtime dir.
+    unsafe {
+        std::env::set_var("HOME", home);
+        std::env::set_var("XDG_CONFIG_HOME", home.join("config"));
+        std::env::set_var("XDG_DATA_HOME", home.join("data"));
+        std::env::set_var("XDG_STATE_HOME", home.join("state"));
+        std::env::set_var("XDG_CACHE_HOME", home.join("cache"));
+        std::env::set_var("TOKIO_WORKER_THREADS", "2");
+        std::env::set_var("RAYON_NUM_THREADS", "2");
+    }
+    init_runtime_hooks();
+    run_with_config(AppConfig::from_environment().with_tenfoot_mode(true))
+}
+
+#[cfg(not(all(
+    feature = "webos",
+    target_os = "linux",
+    not(feature = "desktop-integration")
+)))]
 use ferrex_player_app::screenshot::{self, CommandOutcome};
 
+#[cfg(not(all(
+    feature = "webos",
+    target_os = "linux",
+    not(feature = "desktop-integration")
+)))]
 fn main() -> ferrex_player_app::Result {
     match screenshot::run_command_from_args(std::env::args_os()) {
         Ok(CommandOutcome::NotScreenshot) => ferrex_player_app::run(),

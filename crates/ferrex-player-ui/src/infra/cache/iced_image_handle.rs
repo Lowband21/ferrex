@@ -18,6 +18,9 @@ pub fn handle_from_encoded_bytes(
     request: &ImageRequest,
     bytes: Vec<u8>,
 ) -> (Handle, u64) {
+    if SINGLE_CONTEXT {
+        return tv_image(&bytes);
+    }
     let encoded_len = bytes.len();
 
     // Keep backdrops as encoded bytes by default: they can be large enough that
@@ -57,6 +60,84 @@ pub fn handle_from_encoded_bytes(
             );
             (Handle::from_bytes(bytes), encoded_len as u64)
         }
+    }
+}
+
+// SDL owns one context on the event thread. Iced uploads encoded images
+// and RGBA images of 2 MiB or more on a background thread. Do all decoding
+// in our image tasks, then hand Iced a bounded, synchronously uploaded image.
+// A 16:9 background can still use 960 x 540. Portrait covers get 540 x 960.
+const SINGLE_CONTEXT: bool = cfg!(all(
+    feature = "tv-shell",
+    not(feature = "desktop-integration")
+));
+
+pub(crate) fn lazy_or_tv_image(bytes: Vec<u8>) -> Handle {
+    if SINGLE_CONTEXT {
+        return tv_image(&bytes).0;
+    }
+    Handle::from_bytes(bytes)
+}
+
+fn tv_image(bytes: &[u8]) -> (Handle, u64) {
+    use image::{ImageReader, Limits};
+    use std::io::Cursor;
+    let decode = || {
+        let mut reader = ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        reader.decode().ok()
+    };
+    match decode() {
+        Some(image) => tv_pixels(image),
+        None => (Handle::from_rgba(1, 1, vec![0; 4]), 4),
+    }
+}
+
+pub(crate) fn tv_pixels(image: image::DynamicImage) -> (Handle, u64) {
+    let (w, h) = (image.width(), image.height());
+    let image = if u64::from(w) * u64::from(h) < 512 * 1024 {
+        image
+    } else if w >= h {
+        image.thumbnail(960, 540)
+    } else {
+        image.thumbnail(540, 960)
+    };
+    let (w, h) = (image.width(), image.height());
+    let bytes = image.into_rgba8().into_raw();
+    let len = bytes.len() as u64;
+    (Handle::from_rgba(w, h, bytes), len)
+}
+
+#[cfg(test)]
+mod tv_tests {
+    use super::*;
+
+    #[test]
+    fn uploads_stay_on_the_display_thread() {
+        for (w, h) in [
+            (1920, 1080),
+            (800, 1200),
+            (1024, 512),
+            (512, 1024),
+            (185, 278),
+        ] {
+            let (handle, len) = tv_pixels(image::DynamicImage::new_rgba8(w, h));
+            let Handle::Rgba { width, height, .. } = handle else {
+                panic!("must decode before drawing")
+            };
+            assert_eq!(len, u64::from(width) * u64::from(height) * 4);
+            assert!(len < 2 * 1024 * 1024);
+            if w == 185 {
+                assert_eq!((width, height), (w, h));
+            }
+        }
+        assert_eq!(tv_image(b"invalid").1, 4);
     }
 }
 

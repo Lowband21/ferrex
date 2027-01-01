@@ -12,6 +12,15 @@ use std::{
 
 type Ptr = *mut c_void;
 
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+struct TextArea {
+    x: c_int,
+    y: c_int,
+    w: c_int,
+    h: c_int,
+}
+
 macro_rules! api {
     ($($name:ident : ($($arg:ty),*) $(-> $ret:ty)?),* $(,)?) => {
         #[allow(non_snake_case)]
@@ -48,6 +57,8 @@ api! {
     SDL_RaiseWindow:(Ptr),
     SDL_WaitEventTimeout:(*mut RawEvent,c_int)->c_int,
     SDL_PollEvent:(*mut RawEvent)->c_int,
+    SDL_PushEvent:(*mut RawEvent)->c_int,
+    SDL_SetTextInputRect:(*const TextArea),
     SDL_StartTextInput:(),
     SDL_StopTextInput:(),
     SDL_GL_SetAttribute:(c_int,c_int)->c_int,
@@ -65,7 +76,7 @@ pub(crate) struct Window {
     api: Api,
     raw: Ptr,
     gl: Ptr,
-    typing: bool,
+    typing: Option<TextArea>,
     _local: PhantomData<Rc<()>>,
 }
 
@@ -76,7 +87,7 @@ impl Window {
             api,
             raw: ptr::null_mut(),
             gl: ptr::null_mut(),
-            typing: false,
+            typing: None,
             _local: PhantomData,
         };
         win.create()
@@ -188,17 +199,55 @@ impl Window {
     pub fn swap(&self) {
         unsafe { (self.api.SDL_GL_SwapWindow)(self.raw) }
     }
-    pub fn keyboard(&mut self, enabled: bool) {
-        if enabled != self.typing {
-            self.typing = enabled;
-            unsafe {
-                if enabled {
-                    (self.api.SDL_StartTextInput)()
-                } else {
-                    (self.api.SDL_StopTextInput)()
+    pub fn keyboard(
+        &mut self,
+        cursor: Option<iced_program::core::Rectangle>,
+    ) -> Option<iced_program::core::input_method::Event> {
+        use iced_program::core::input_method;
+        let next = cursor.map(|cursor| {
+            let (w, h) = self.dimensions();
+            let x = w.max(1) as f32 / super::SIZE.width;
+            let y = h.max(1) as f32 / super::SIZE.height;
+            TextArea {
+                x: (cursor.x * x).round() as i32,
+                y: (cursor.y * y).round() as i32,
+                w: (cursor.width * x).ceil().max(1.) as i32,
+                h: (cursor.height * y).ceil().max(1.) as i32,
+            }
+        });
+        if self.typing == next {
+            return None;
+        }
+        let old = std::mem::replace(&mut self.typing, next);
+        // SAFETY: SDL copies the logical window rectangle synchronously.
+        // Only the video thread starts and stops text input.
+        unsafe {
+            if let Some(area) = next {
+                (self.api.SDL_SetTextInputRect)(&area);
+                if old.is_none() {
+                    (self.api.SDL_StartTextInput)();
+                    return Some(input_method::Event::Opened);
                 }
+            } else {
+                (self.api.SDL_StopTextInput)();
+                return Some(input_method::Event::Closed);
             }
         }
+        None
+    }
+    /// Put the exercise's key transitions in the actual SDL queue. Every
+    /// press is decoded by the same path that reads a physical remote.
+    pub fn press(&self, key: crate::Remote) -> Result<()> {
+        for pressed in [true, false] {
+            let mut raw = RawEvent::button(self.id(), key, pressed);
+            // SAFETY: SDL synchronously copies the whole SDL2 union.
+            ensure!(
+                unsafe { (self.api.SDL_PushEvent)(&mut raw) } == 1,
+                "Remote exercise failed to enqueue a key: {}",
+                self.error()
+            );
+        }
+        Ok(())
     }
     pub fn events(&self, wait_ms: i32, out: &mut Vec<Event>) {
         let mut raw = RawEvent::default();
@@ -215,7 +264,9 @@ impl Window {
             if present != 1 {
                 break;
             }
-            if let Some(e) = raw.decode(self.dimensions(), self.typing) {
+            if let Some(e) =
+                raw.decode(self.dimensions(), self.typing.is_some())
+            {
                 out.push(e);
             }
         }
@@ -225,6 +276,7 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         // SAFETY: destroy exactly the resources we created, in reverse order.
+        self.keyboard(None);
         unsafe {
             if !self.gl.is_null() {
                 (self.api.SDL_GL_DeleteContext)(self.gl);

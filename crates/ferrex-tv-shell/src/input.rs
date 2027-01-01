@@ -13,6 +13,11 @@ use iced_program::core::{
 pub(crate) enum Event {
     Iced(UiEvent),
     Visibility(bool),
+    Button {
+        position: Point,
+        button: mouse::Button,
+        pressed: bool,
+    },
     Expose,
 }
 
@@ -146,8 +151,36 @@ impl Default for RawEvent {
     }
 }
 impl RawEvent {
+    pub fn button(id: u32, key: crate::Remote, pressed: bool) -> Self {
+        let mut raw = Self::default();
+        let kind = if pressed { 0x300u32 } else { 0x301u32 };
+        let sym = key.code();
+        let scan = match key {
+            crate::Remote::Enter => 40,
+            crate::Remote::Back => 41,
+            _ => sym & !MASK,
+        };
+        raw.0[..4].copy_from_slice(&kind.to_ne_bytes());
+        raw.0[8..12].copy_from_slice(&id.to_ne_bytes());
+        raw.0[12] = u8::from(pressed);
+        raw.0[16..20].copy_from_slice(&scan.to_ne_bytes());
+        raw.0[20..24].copy_from_slice(&sym.to_ne_bytes());
+        raw
+    }
     fn int(&self, at: usize) -> i32 {
         i32::from_ne_bytes(self.0[at..at + 4].try_into().unwrap())
+    }
+
+    fn position(&self, width: i32, height: i32) -> Point {
+        Point::new(
+            self.int(20) as f32 * super::SIZE.width / width as f32,
+            self.int(24) as f32 * super::SIZE.height / height as f32,
+        )
+    }
+
+    fn text(&self) -> Option<&str> {
+        let bytes = self.0[12..44].split(|byte| *byte == 0).next()?;
+        std::str::from_utf8(bytes).ok()
     }
 
     pub fn decode(
@@ -169,6 +202,17 @@ impl RawEvent {
                 14 => UiEvent::Window(window::Event::CloseRequested),
                 _ => return None,
             },
+            // When the keyboard is active, printable input comes from
+            // TEXTINPUT. Key symbols are layout dependent and would also
+            // activate shortcuts underneath the editor.
+            0x300 | 0x301
+                if typing
+                    && (32..=126).contains(&self.int(20))
+                    && u16::from_ne_bytes([self.0[24], self.0[25]]) & 0xfc0
+                        == 0 =>
+            {
+                return None;
+            }
             kind @ (0x300 | 0x301) => key_event(
                 self.int(20),
                 u16::from_ne_bytes([self.0[24], self.0[25]]),
@@ -176,9 +220,25 @@ impl RawEvent {
                 self.0[13] != 0,
                 typing,
             )?,
+            0x302 if typing => {
+                let text = self.text()?;
+                let from = self.int(44);
+                let length = self.int(48);
+                // SDL counts characters and Iced expects UTF-8 byte indices.
+                let at = |n: i32| {
+                    text.char_indices()
+                        .nth(n as usize)
+                        .map_or(text.len(), |(index, _)| index)
+                };
+                let selection = (from >= 0 && length >= 0)
+                    .then(|| at(from)..at(from.saturating_add(length)));
+                UiEvent::InputMethod(input_method::Event::Preedit(
+                    text.to_owned(),
+                    selection,
+                ))
+            }
             0x303 if typing => {
-                let bytes = self.0[12..44].split(|b| *b == 0).next()?;
-                let text = std::str::from_utf8(bytes).ok()?;
+                let text = self.text()?;
                 if text.is_empty() {
                     return None;
                 }
@@ -188,24 +248,21 @@ impl RawEvent {
             }
             0x400 if width > 0 && height > 0 => {
                 UiEvent::Mouse(mouse::Event::CursorMoved {
-                    position: Point::new(
-                        self.int(20) as f32 * 1920.0 / width as f32,
-                        self.int(24) as f32 * 1080.0 / height as f32,
-                    ),
+                    position: self.position(width, height),
                 })
             }
-            kind @ (0x401 | 0x402) => {
+            kind @ (0x401 | 0x402) if width > 0 && height > 0 => {
                 let button = match self.0[16] {
                     1 => mouse::Button::Left,
                     2 => mouse::Button::Middle,
                     3 => mouse::Button::Right,
                     _ => return None,
                 };
-                UiEvent::Mouse(if kind == 0x401 {
-                    mouse::Event::ButtonPressed(button)
-                } else {
-                    mouse::Event::ButtonReleased(button)
-                })
+                return Some(Event::Button {
+                    position: self.position(width, height),
+                    button,
+                    pressed: kind == 0x401,
+                });
             }
             0x403 => {
                 let sign = if self.int(24) == 1 { -1.0 } else { 1.0 };
@@ -225,6 +282,33 @@ impl RawEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn magic_remote_click_without_preceding_motion_uses_logical_coordinates() {
+        let mut raw = RawEvent::default();
+        raw.0[..4].copy_from_slice(&0x401i32.to_ne_bytes());
+        raw.0[16] = 1;
+        raw.0[20..24].copy_from_slice(&1920i32.to_ne_bytes());
+        raw.0[24..28].copy_from_slice(&1080i32.to_ne_bytes());
+        assert!(
+            matches!(raw.decode((3840,2160),false),Some(Event::Button{position,button:mouse::Button::Left,pressed:true}) if position==Point::new(960.,540.))
+        );
+        assert!(raw.decode((0, 0), false).is_none());
+    }
+    #[test]
+    fn composition_uses_whole_characters_and_suppresses_the_physical_key() {
+        let mut raw = RawEvent::default();
+        raw.0[..4].copy_from_slice(&0x302i32.to_ne_bytes());
+        raw.0[12..18].copy_from_slice("한글".as_bytes());
+        raw.0[44..48].copy_from_slice(&1i32.to_ne_bytes());
+        raw.0[48..52].copy_from_slice(&1i32.to_ne_bytes());
+        assert!(
+            matches!(raw.decode((1920,1080),true),Some(Event::Iced(UiEvent::InputMethod(input_method::Event::Preedit(text,Some(range))))) if text=="한글" && range==(3..6))
+        );
+        raw.0[..4].copy_from_slice(&0x300i32.to_ne_bytes());
+        raw.0[20..24].copy_from_slice(&115i32.to_ne_bytes());
+        assert!(raw.decode((1920, 1080), true).is_none());
+        assert!(raw.decode((1920, 1080), false).is_some());
+    }
     #[test]
     fn remote_repeats_and_keyup_remain_distinct() {
         let mut raw = RawEvent::default();

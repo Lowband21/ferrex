@@ -3897,6 +3897,7 @@ dependencies = [
  "ferrex-player-settings",
  "ferrex-presentation",
  "ferrex-remote-core",
+ "ferrex-tv-shell",
  "filesize",
  "fontdue",
  "futures",
