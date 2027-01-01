@@ -27,3 +27,11 @@ mod read_at;
 pub mod story;
 pub mod subtitles;
 pub mod tools;
+
+// Each engine test starts multithreaded FFmpeg processes. Bound their
+// combined load and give hardware trials and stills with real playback
+// deadlines a turn without competing encodes.
+// Stills also share a single picture slot with a 500 ms admission limit.
+#[cfg(test)]
+static TRANSCODING: tokio::sync::RwLock<()> =
+    tokio::sync::RwLock::const_with_max_readers((), 4);

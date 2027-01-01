@@ -428,6 +428,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn the_processor_passes_every_trial() {
+        let _turn = crate::TRANSCODING.write().await;
         let (_directory, bench) = bench().await;
         for task in Task::ALL.into_iter().filter(|one| *one != Task::Hdr) {
             let speed = bench.run(task, &Route::Software).await;
@@ -439,6 +440,7 @@ mod tests {
     /// Faults that real drivers have shown.
     #[tokio::test]
     async fn wrong_pictures_are_noticed() {
+        let _turn = crate::TRANSCODING.write().await;
         let (_directory, bench) = bench().await;
         let cases = [
             (Task::H264, "null", None),

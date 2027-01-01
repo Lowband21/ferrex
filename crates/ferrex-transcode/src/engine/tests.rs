@@ -234,6 +234,7 @@ fn check_times(times: &[(f64, bool)], count: usize, step: f64) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_has_every_frame_once_wherever_it_is_started() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     for (name, picture) in [
         ("h264.mkv", H264),
@@ -297,6 +298,7 @@ async fn samples(piece: &[u8]) -> Vec<Sample> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_film_that_is_elsewhere_gives_the_same_stream() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     for name in ["film.mkv", "film.mp4"] {
         let path = directory.path().join(name);
@@ -366,6 +368,7 @@ fn small(codec: VideoCodec) -> VideoForm {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_conversion_keeps_time_across_runs() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     film(&path, HEVC, AAC);
@@ -427,6 +430,7 @@ fn found_for(playlist: &Path, time: f64) -> f64 {
 /// mpv plays streams with the same reader.
 #[tokio::test(flavor = "multi_thread")]
 async fn ffmpeg_finds_every_place_in_a_stream() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     film(&path, OPEN_H264, AAC);
@@ -477,6 +481,7 @@ async fn ffmpeg_finds_every_place_in_a_stream() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_nobody_watches_stops_and_starts_again() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     film(&path, H264, AAC);
@@ -532,6 +537,7 @@ fn dying(directory: &Path, after: usize) -> Tools {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_look_at_the_beginning_costs_nothing() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     for (name, picture, form) in [
         ("copied", OPEN_H264, VideoForm::Copy),
@@ -594,6 +600,7 @@ async fn a_look_at_the_beginning_costs_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_converter_that_dies_after_a_while_is_replaced() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     let film = Film {
@@ -651,6 +658,7 @@ async fn a_converter_that_dies_after_a_while_is_replaced() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pieces_that_would_not_fit_are_refused() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     film(&path, H264, AAC);
@@ -725,6 +733,7 @@ fn count(pieces: &[Vec<Sample>]) -> usize {
 /// seeks that end between keyframes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recording_starts_where_it_is_told_to() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("long.ts");
     let film = Film {
@@ -758,6 +767,7 @@ async fn a_recording_starts_where_it_is_told_to() {
 /// are kept.
 #[tokio::test(flavor = "multi_thread")]
 async fn odd_rates_and_starts_do_not_move_anything() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let old = ["-c:v", "mpeg4", "-g", "240", "-c:a", "libmp3lame"];
     let late = ["-itsoffset", "0.015"];
@@ -809,6 +819,7 @@ async fn odd_rates_and_starts_do_not_move_anything() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_of_scene_does_not_hide_the_start_of_a_piece() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cuts.mkv");
     let cuts = "negate=enable='between(t,3.5,7.5)+between(t,11.6,19.3)'";
@@ -826,6 +837,7 @@ async fn a_change_of_scene_does_not_hide_the_start_of_a_piece() {
 /// Players of streams stop at a piece with nothing in it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_film_goes_on_without_its_sound_or_its_picture() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let now = now().await;
     let eac3 = ["-c:a", "eac3", "-ac", "2", "-b:a", "192k"];
@@ -898,6 +910,7 @@ async fn a_film_goes_on_without_its_sound_or_its_picture() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hdr_with_labels_missing_can_be_shown_on_any_screen() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     for (transfer, name) in
         [(Transfer::Pq, "smpte2084"), (Transfer::Hlg, "arib-std-b67")]
@@ -976,6 +989,7 @@ fn loudness(file: &Path, channels: usize) -> Vec<[f64; 8]> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_channel_is_heard_where_it_belongs() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     let tones = TONES.map(|tone| format!("0.1*sin(2*PI*{tone}*t)"));
@@ -1025,6 +1039,7 @@ async fn every_channel_is_heard_where_it_belongs() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sound_keeps_time_when_its_channels_change() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let place = |name: &str| directory.path().join(name);
     let part = |layout: &str| {
@@ -1063,6 +1078,7 @@ async fn sound_keeps_time_when_its_channels_change() {
 /// A film longer than one run can cover, and than 32-bit times can express.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_very_long_film_goes_on_from_one_run_to_the_next() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("long.mkv");
     let film = Film {
@@ -1097,6 +1113,7 @@ async fn a_very_long_film_goes_on_from_one_run_to_the_next() {
 /// The header of a damaged file gives a third of its length.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_piece_does_not_take_in_the_rest_of_a_film() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     film(&path, H264, AAC);
@@ -1114,6 +1131,7 @@ async fn a_piece_does_not_take_in_the_rest_of_a_film() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_jump_leaves_nothing_behind() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     film(&path, H264, AAC);
@@ -1137,6 +1155,7 @@ async fn a_jump_leaves_nothing_behind() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn subtitles_travel_in_the_same_pieces_as_the_picture() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     let words = directory.path().join("film.en.srt");
@@ -1266,6 +1285,7 @@ async fn drawing(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn picture_subtitles_are_drawn_where_and_when_they_belong() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let place = |name: &str| directory.path().join(name);
     let lines = [(2000, 4000), (7000, 14_000), (16_000, 17_000)];
@@ -1345,6 +1365,7 @@ async fn picture_subtitles_are_drawn_where_and_when_they_belong() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn drawn_words_are_as_bright_in_hdr_as_a_disc_has_them() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     let brief = Film {
@@ -1377,6 +1398,7 @@ async fn drawn_words_are_as_bright_in_hdr_as_a_disc_has_them() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_playlist_says_what_each_track_needs() {
+    let _turn = crate::TRANSCODING.read().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     film(&path, H264, AC3);

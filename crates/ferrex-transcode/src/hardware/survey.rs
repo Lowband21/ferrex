@@ -649,6 +649,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn what_was_learnt_once_is_not_tried_again() {
+        let _turn = crate::TRANSCODING.write().await;
         let directory = tempfile::tempdir().unwrap();
         let known = directory.path().join("hardware.json");
         let examine = async |keep: fn(&Attempt) -> bool| {

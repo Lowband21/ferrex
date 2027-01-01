@@ -75,11 +75,6 @@ fn routes() -> Routes {
     Routes::new(Tools::new("ffmpeg", "ffprobe"))
 }
 
-/// One picture is made at a time in the whole process, and a request waits
-/// only half a second for its turn. Tests run side by side, so each one that
-/// decodes takes this first. Otherwise a loaded machine makes the other Busy.
-static DECODING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 #[test]
 fn chapters_follow_the_presentation_clock() {
     let rows = b"9.5009\n6.900\nbogus\n7.750\n9.500\n12.0\nNaN\ninf\n";
@@ -92,7 +87,7 @@ fn chapters_follow_the_presentation_clock() {
 
 #[tokio::test]
 async fn admission_precedes_io() {
-    let _turn = DECODING.lock().await;
+    let _turn = crate::TRANSCODING.write().await;
     let routes = routes();
     let source = Source::new("missing".into(), Stamp::default());
     assert_eq!(still(&routes, &source, u64::MAX).await, Err(Error::Invalid));
@@ -159,7 +154,7 @@ async fn pixel(routes: &Routes, path: &Path, image: Bytes) -> [u8; 3] {
 
 #[tokio::test]
 async fn place_stills_follow_the_cut_without_looking_a_frame_ahead() {
-    let _turn = DECODING.lock().await;
+    let _turn = crate::TRANSCODING.write().await;
     let routes = routes();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("film.mkv");
@@ -237,7 +232,7 @@ async fn place_stills_follow_the_cut_without_looking_a_frame_ahead() {
 // fallback. Use a short clip so this runs in the regular suite.
 #[tokio::test]
 async fn indexed_hevc_enters_a_new_sequence_without_full_preroll() {
-    let _turn = DECODING.lock().await;
+    let _turn = crate::TRANSCODING.write().await;
     let routes = routes();
     let dir = tempfile::tempdir().unwrap();
     let part = dir.path().join("part.mkv");
@@ -306,7 +301,7 @@ async fn a_rotated_film_fits_the_same_viewport_and_conversion_limit() {
 #[tokio::test]
 #[ignore = "generates 1080p H.264 and 4K 10-bit HEVC with long GOPs"]
 async fn indexed_preview_latency() {
-    let _turn = DECODING.lock().await;
+    let _turn = crate::TRANSCODING.write().await;
     let routes = routes();
     let dir = tempfile::tempdir().unwrap();
     for (name, size, codec) in [
