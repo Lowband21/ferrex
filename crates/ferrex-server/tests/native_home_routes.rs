@@ -110,27 +110,44 @@ async fn home_continue_uses_authorized_parent_backdrops_without_changing_playbac
         episode(1, 1),
     )
     .await?;
-    let cold = server
-        .get(v1::home::ROOT)
-        .add_header("authorization", bearer.as_str())
-        .await;
-    cold.assert_status_ok();
-    let cold = cold.json::<ApiResponse<HomeResponse>>().data.unwrap();
-    assert_eq!(cold.rows[0].state, HomeRowState::Ready);
-    assert_eq!(cold.rows[0].items.len(), 5);
+    let desktop_continue = || async {
+        let response = server
+            .get("/api/v1/home?include_hidden=true&limit=20&sources_version=2&channel_resume_version=1")
+            .add_header("authorization", bearer.as_str())
+            .await;
+        response.assert_status_ok();
+        let home = response.json::<ApiResponse<HomeResponse>>().data.unwrap();
+        let row = home
+            .rows
+            .into_iter()
+            .find(|row| row.kind == HomeRowKind::ContinueWatching)
+            .unwrap();
+        assert_eq!(row.state, HomeRowState::Ready);
+        assert_eq!(row.items.len(), 5);
+        row.items
+    };
+    // Hold only the optional metadata read. Verified posters and playback
+    // must still make it through on the same request, within the Home budget.
+    let mut lock = pool.begin().await?;
+    sqlx::query("LOCK TABLE media_metadata_snapshots IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await?;
+    let delayed = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        desktop_continue(),
+    )
+    .await;
+    lock.rollback().await?;
+    let delayed = delayed?;
+    assert!(delayed.iter().all(|item| item.backdrop_iid.is_none()));
     assert!(
-        cold.rows[0]
-            .items
+        delayed
             .iter()
-            .any(|item| item.poster_iid == Some(series_poster)),
-        "a cold backdrop index must not discard an authorized poster"
+            .any(|item| item.poster_iid == Some(series_poster))
     );
-    assert!(
-        cold.rows[0]
-            .items
-            .iter()
-            .all(|item| item.backdrop_iid.is_none())
-    );
+
+    // The next read recovers without waiting for Browse to publish its index.
+    let cold = desktop_continue().await;
     home_fixture::refresh(&pool).await?;
     let response = server
         .get(v1::home::ROOT)
@@ -150,6 +167,12 @@ async fn home_continue_uses_authorized_parent_backdrops_without_changing_playbac
     let row = &home.rows[0];
     assert_eq!(row.state, HomeRowState::Ready, "{row:?}");
     assert_eq!(row.items.len(), 5);
+    assert_eq!(cold, row.items, "cold and indexed cards must agree");
+    let mut without_art = cold;
+    for item in &mut without_art {
+        item.backdrop_iid = None;
+    }
+    assert_eq!(delayed, without_art, "only the backdrops may time out");
     assert_eq!(
         row.items
             .iter()
@@ -199,6 +222,23 @@ async fn home_continue_uses_authorized_parent_backdrops_without_changing_playbac
         search["data"]["groups"][0]["card"]["media_id"],
         json!({"Series":id(1)})
     );
+
+    // Change just the series while its same-UUID movie stays in the row.
+    // The snapshot wins, including a null, even with normalized art present.
+    sqlx::query("UPDATE series_metadata SET primary_backdrop_image_id=$2 WHERE series_id=$1")
+        .bind(id(1)).bind(series_art).execute(&pool).await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||'{\"primary_backdrop_iid\":null}'::jsonb WHERE media_kind='series' AND media_id=$1")
+        .bind(id(1)).execute(&pool).await?;
+    let mut changed = row.items.clone();
+    changed
+        .iter_mut()
+        .find(|item| item.media_id == series.media_id)
+        .unwrap()
+        .backdrop_iid = None;
+    assert_eq!(desktop_continue().await, changed);
+    sqlx::query("DELETE FROM media_metadata_snapshots WHERE media_kind='series' AND media_id=$1")
+        .bind(id(1)).execute(&pool).await?;
+    assert_eq!(desktop_continue().await, row.items, "normalized metadata");
     Ok(())
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -434,6 +474,7 @@ async fn home_http_does_not_expose_foreign_library_metadata_or_art(
     let hidden = Uuid::now_v7();
     let hidden_art = Uuid::now_v7();
     let allowed_art = Uuid::now_v7();
+    let allowed_backdrop = Uuid::now_v7();
     for (lib, title) in
         [(permitted, "Allowed title"), (hidden, "PRIVATE TITLE")]
     {
@@ -456,8 +497,13 @@ async fn home_http_does_not_expose_foreign_library_metadata_or_art(
             .bind(art).bind(art_path).bind(movie).execute(&pool).await?;
         sqlx::query("INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,primary_poster_image_id) VALUES($1,$2,1,$3,$4,$5)")
             .bind(movie).bind(lib).bind(if lib==permitted{10_i64}else{20}).bind(title).bind(art).execute(&pool).await?;
-        // Leave the catalog unpublished. Looking up the optional Continue
-        // backdrops must not cost the separate collection its poster.
+        if lib == permitted {
+            sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'backdrop','/allowed-wide.jpg',$2,'movie',1920,1080,0,0)")
+                .bind(allowed_backdrop).bind(movie).execute(&pool).await?;
+            sqlx::query("UPDATE movie_metadata SET primary_backdrop_image_id=$2 WHERE movie_id=$1")
+                .bind(movie).bind(allowed_backdrop).execute(&pool).await?;
+        }
+        // Both rows can share the same permitted art before Browse is ready.
         home_fixture::movie_progress(
             &pool,
             user,
@@ -530,10 +576,12 @@ async fn home_http_does_not_expose_foreign_library_metadata_or_art(
     assert_eq!(typed.rows[0].kind, HomeRowKind::ContinueWatching);
     assert_eq!(typed.rows[0].items.len(), 1);
     assert_eq!(typed.rows[0].items[0].poster_iid, Some(allowed_art));
+    assert_eq!(typed.rows[0].items[0].backdrop_iid, Some(allowed_backdrop));
     assert_eq!(typed.rows[1].state, HomeRowState::Ready, "{typed:?}");
     assert_eq!(typed.rows[1].items.len(), 1);
     assert_eq!(typed.rows[1].items[0].title, "Allowed title");
     assert_eq!(typed.rows[1].items[0].poster_iid, Some(allowed_art));
+    assert_eq!(typed.rows[1].items[0].backdrop_iid, Some(allowed_backdrop));
     Ok(())
 }
 

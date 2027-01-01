@@ -1816,6 +1816,129 @@ async fn desktop_server_rows_retain_carousels_and_skip_home_read_after_details_b
 }
 
 #[tokio::test]
+async fn both_home_layouts_request_a_repeated_wide_backdrop_once_without_a_poster()
+ {
+    use crate::state::InterfaceMode;
+    use ferrex_core::player_prelude::ImageSize;
+
+    let (mut state, server) = desktop_home_pair(vec![]).await;
+    server.join().unwrap();
+    mutate_projection(&mut state, |wire| {
+        let wide = &mut wire.rows[0].items;
+        wide[0].poster_iid = None;
+        wide.push(wide[0].clone());
+        // The ordinary row should request just its poster.
+        wire.rows[1].items[0].backdrop_iid = Some(Uuid::from_u128(12));
+    });
+    let home = snapshot(&state).unwrap();
+    let report = DesktopVisibility {
+        context: desktop_visibility_context(&state).unwrap(),
+        visible: home
+            .wire()
+            .rows
+            .iter()
+            .flat_map(|row| home.occurrences(row).map(|(key, _)| key))
+            .collect(),
+    };
+    install_desktop_visibility(&mut state, report);
+    for mode in [InterfaceMode::Desktop, InterfaceMode::TenFoot] {
+        state.interface_mode = mode;
+        let requests = image_demands(&state);
+        assert_eq!(requests.len(), 2, "{mode:?}: {requests:?}");
+        assert_eq!(requests[0].iid, Uuid::from_u128(9));
+        assert!(matches!(requests[0].size, ImageSize::Backdrop(_)));
+        assert_eq!(requests[1].iid, Uuid::from_u128(8));
+        assert!(matches!(requests[1].size, ImageSize::Poster(_)));
+    }
+}
+
+async fn deliver_home_image_retry(state: &mut State) {
+    let wake =
+        runtime::image_wake(state).expect("failed demand has a deadline");
+    let mut timer = Box::pin(runtime::image_timer(wake));
+    let tick = tokio::time::timeout(Duration::from_secs(3), timer.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Library(
+        crate::domains::ui::library_ui::LibraryUiMessage::HomeRows(message),
+    )) = tick
+    else {
+        panic!("image timer did not target Home");
+    };
+    drop(runtime::update(state, message));
+}
+
+#[tokio::test]
+async fn desktop_home_recovers_the_continue_backdrop_beside_a_loaded_poster() {
+    use crate::domains::{
+        metadata::image_service::ImageFailure,
+        ui::{
+            library_ui::LibraryUiMessage, messages::UiMessage,
+            views::library::view_library,
+        },
+    };
+    use crate::testing::stage::Stage;
+    use iced::widget::image::Handle;
+
+    let (mut state, server) = desktop_home_pair(vec![]).await;
+    server.join().unwrap();
+    state.domains.settings.display.reduce_poster_motion = true;
+    let mut stage =
+        Stage::new(state.window_size.width, state.window_size.height);
+    for message in stage.wait(view_library(&state), 16) {
+        if let UiMessage::Library(LibraryUiMessage::HomeRows(message)) = message
+        {
+            drop(runtime::update(&mut state, message));
+        }
+    }
+    let home = snapshot(&state).unwrap();
+    let (key, item) = home.occurrences(&home.wire().rows[0]).next().unwrap();
+    let slot = stage
+        .find(view_library(&state), desktop_slot_id(&key))
+        .unwrap();
+    let requests = image_demands(&state);
+    let poster = requests
+        .iter()
+        .find(|r| Some(r.iid) == item.poster_iid)
+        .unwrap();
+    let backdrop = requests
+        .iter()
+        .find(|r| Some(r.iid) == item.backdrop_iid)
+        .unwrap();
+    let service = state.image_service.clone();
+    assert!(service.remove_from_queue(poster));
+    service.mark_loading(poster);
+    service.mark_loaded(
+        poster,
+        Handle::from_rgba(4, 6, [255, 0, 0, 255].repeat(24)),
+        96,
+    );
+    assert!(service.remove_from_queue(backdrop));
+    service.mark_loading(backdrop);
+    service.mark_failed(backdrop, ImageFailure::Transient);
+    let before = stage.draw(view_library(&state));
+    deliver_home_image_retry(&mut state).await;
+    assert!(service.is_loaded(poster));
+    assert!(!service.is_queued(poster));
+    assert!(service.remove_from_queue(backdrop));
+    service.mark_loading(backdrop);
+    service.mark_loaded(
+        backdrop,
+        Handle::from_rgba(16, 9, [0, 255, 0, 255].repeat(144)),
+        576,
+    );
+    assert!(runtime::image_wake(&state).is_none());
+    let after = stage.draw(view_library(&state));
+    // Sample inside the wide artwork, away from the inset poster and controls.
+    let x = (slot.x + slot.width / 2.) as usize;
+    let y = (slot.y + 50.) as usize;
+    let i = 4 * (y * stage.size.width as usize + x);
+    assert_ne!(before[i..i + 3], after[i..i + 3]);
+    assert!(after[i + 1] > after[i] && after[i + 1] > after[i + 2]);
+}
+
+#[tokio::test]
 async fn desktop_home_retries_in_place_without_an_input_or_companion_tick() {
     use crate::domains::{
         metadata::image_service::ImageFailure, ui::windows::WindowKind,
@@ -1840,20 +1963,7 @@ async fn desktop_home_retries_in_place_without_an_input_or_companion_tick() {
     let image = service.get_next_request().expect("visible demand");
     service.mark_loading(&image);
     service.mark_failed(&image, ImageFailure::Transient);
-    let wake =
-        runtime::image_wake(&state).expect("failed demand has a deadline");
-    let mut timer = Box::pin(runtime::image_timer(wake));
-    let tick = tokio::time::timeout(Duration::from_secs(3), timer.next())
-        .await
-        .unwrap()
-        .unwrap();
-    let DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Library(
-        crate::domains::ui::library_ui::LibraryUiMessage::HomeRows(message),
-    )) = tick
-    else {
-        panic!("image timer did not target Home");
-    };
-    drop(runtime::update(&mut state, message));
+    deliver_home_image_retry(&mut state).await;
     assert!(service.is_queued(&image));
     assert!(
         runtime::image_wake(&state).is_none(),

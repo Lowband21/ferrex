@@ -144,6 +144,7 @@ async fn first_display_profile(pool: PgPool) -> Result<()> {
             State(state.clone()),
             Extension(c.clone()),
             Extension(catalog.clone()),
+            axum::http::HeaderMap::new(),
             Query(HomeQuery {
                 include_hidden: true,
                 limit: Some(20),

@@ -678,8 +678,8 @@ pub fn install(
     }
 }
 
-/// Current rendered/overscan occurrences supply only their admitted IIDs. Use
-/// the existing image sizing and shared cache, with a finite request budget.
+/// Current rendered/overscan occurrences supply only their admitted IIDs.
+/// Both layouts use the same sizes, order and budget for each card's art.
 pub(crate) fn image_demands(
     state: &State,
 ) -> Vec<ferrex_core::player_prelude::ImageRequest> {
@@ -687,78 +687,16 @@ pub(crate) fn image_demands(
         library_surface::wide_images, tenfoot::home,
     };
     use ferrex_core::player_prelude::{ImageRequest, ImageSize, Priority};
-    if !state.interface_mode.is_tenfoot() {
-        let mut requests = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for key in desktop_visible(state) {
-            let Some((row, item)) = row_item(state, key) else {
-                continue;
-            };
-            let mode = desktop_media_mode(row.kind);
-            if let Some(iid) = item.poster_iid {
-                let size = if mode == ViewMode::Wide {
-                    wide_images::poster_size(
-                        state,
-                        Some(iid),
-                        state.domains.ui.state.size_provider.scale,
-                    )
-                } else {
-                    state.domains.settings.display.library_poster_quality
-                };
-                let request = ImageRequest::new(iid, ImageSize::Poster(size))
-                    .with_priority(Priority::Visible);
-                if seen.insert(request.clone())
-                    && state
-                        .image_service
-                        .get_with_load_time(&request)
-                        .is_none()
-                {
-                    requests.push(request);
-                }
-            }
-            if mode == ViewMode::Wide
-                && let Some(iid) = item.backdrop_iid
-            {
-                let geometry =
-                    super::super::view::layout_card_geometry(state, mode);
-                let request = ImageRequest::new(
-                    iid,
-                    ImageSize::Backdrop(wide_images::backdrop_size(
-                        state,
-                        iid,
-                        geometry.card_width,
-                    )),
-                )
-                .with_priority(Priority::Visible);
-                if seen.insert(request.clone())
-                    && state
-                        .image_service
-                        .get_with_load_time(&request)
-                        .is_none()
-                {
-                    requests.push(request);
-                }
-            }
-            if requests.len() >= 48 {
-                requests.truncate(48);
-                break;
-            }
-        }
-        return requests;
-    }
-    let mut demands = home::layout_demands(state);
-    demands.sort_by_key(|d| d.priority != Priority::Visible);
-    let mut requests = vec![];
+    const WINDOW: usize = 48;
+
+    let tenfoot = state.interface_mode.is_tenfoot();
+    let mut requests = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for demand in demands {
-        if demand.visit != visit(state) {
-            continue;
-        }
-        let Some(item) = occurrence(state, &demand.occurrence) else {
-            continue;
-        };
-        if let Some(iid) = item.poster_iid {
-            let size = if demand.wide {
+    let mut add_card = |item: &DiscoveryItem,
+                        wide_width: Option<f32>,
+                        priority| {
+        let poster = item.poster_iid.map(|iid| {
+            let size = if wide_width.is_some() {
                 wide_images::poster_size(
                     state,
                     Some(iid),
@@ -767,29 +705,55 @@ pub(crate) fn image_demands(
             } else {
                 state.domains.settings.display.library_poster_quality
             };
-            let request = ImageRequest::new(iid, ImageSize::Poster(size))
-                .with_priority(demand.priority);
-            if seen.insert(request.clone()) {
+            ImageRequest::new(iid, ImageSize::Poster(size))
+        });
+        let backdrop = wide_width.zip(item.backdrop_iid).map(|(width, iid)| {
+            let size = wide_images::backdrop_size(state, iid, width);
+            ImageRequest::new(iid, ImageSize::Backdrop(size))
+        });
+        for image in poster.into_iter().chain(backdrop) {
+            let request = image.with_priority(priority);
+            // Desktop spends its window on cache misses. Ten-foot keeps
+            // its visible and overscan window in layout priority order.
+            if seen.insert(request.clone())
+                && (tenfoot || !state.image_service.is_loaded(&request))
+            {
                 requests.push(request);
+                if requests.len() == WINDOW {
+                    return true;
+                }
             }
         }
-        if demand.wide
-            && let Some(iid) = item.backdrop_iid
-        {
-            let size = wide_images::backdrop_size(
-                state,
-                iid,
-                demand.geometry.card_width,
-            );
-            let request = ImageRequest::new(iid, ImageSize::Backdrop(size))
-                .with_priority(demand.priority);
-            if seen.insert(request.clone()) {
-                requests.push(request);
+        false
+    };
+
+    if tenfoot {
+        let mut demands = home::layout_demands(state);
+        demands.sort_by_key(|d| d.priority != Priority::Visible);
+        for demand in demands {
+            if demand.visit != visit(state) {
+                continue;
+            }
+            let Some(item) = occurrence(state, &demand.occurrence) else {
+                continue;
+            };
+            let width = demand.wide.then_some(demand.geometry.card_width);
+            if add_card(item, width, demand.priority) {
+                break;
             }
         }
-        if requests.len() >= 48 {
-            requests.truncate(48);
-            break;
+    } else {
+        for key in desktop_visible(state) {
+            let Some((row, item)) = row_item(state, key) else {
+                continue;
+            };
+            let mode = desktop_media_mode(row.kind);
+            let width = (mode == ViewMode::Wide).then(|| {
+                super::super::view::layout_card_geometry(state, mode).card_width
+            });
+            if add_card(item, width, Priority::Visible) {
+                break;
+            }
         }
     }
     requests

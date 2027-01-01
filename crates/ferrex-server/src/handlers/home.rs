@@ -14,17 +14,12 @@ use ferrex_core::{
         ApiResponse,
         routes::v1,
         types::{
-            catalog_indices::CATALOG_INDEX_PREPARING,
             collections::CollectionMember,
             discovery::{
                 DiscoveryItem, DiscoveryRatingSummary,
                 discovery_item_from_continue_watching, release_year_from_date,
             },
             home::*,
-            media_cards::{
-                MEDIA_CARDS_VERSION, ResolveMediaCardsRequest,
-                ResolveMediaCardsResponse,
-            },
         },
     },
     database::repositories::home::{
@@ -44,7 +39,6 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use uuid::Uuid;
 
 mod collection_media;
 mod rows;
@@ -214,59 +208,105 @@ async fn project(
     Ok(items)
 }
 
-/// Verify the art already on the cards before looking up optional Continue
-/// backdrops. A slow catalog must not consume the budget for every poster.
+/// A Continue card uses its Movie or Series identity even when playback
+/// targets an Episode. Copy any parent already projected on Home, including
+/// an explicit null, before prioritizing image checks in display order.
+fn reuse_continue_backdrops(rows: &mut [HomeRow]) -> Vec<MediaID> {
+    let Some(index) = rows.iter().position(|row| {
+        row.kind == HomeRowKind::ContinueWatching && !row.items.is_empty()
+    }) else {
+        return Vec::new();
+    };
+    let projected: HashMap<_, _> = rows
+        .iter()
+        .filter(|row| row.kind == HomeRowKind::Collection)
+        .flat_map(|row| &row.items)
+        .map(|item| (item.media_id, item.backdrop_iid))
+        .collect();
+    let mut missing = Vec::new();
+    for item in &mut rows[index].items {
+        if let Some(backdrop) = projected.get(&item.media_id) {
+            item.backdrop_iid = *backdrop;
+        } else {
+            missing.push(item.media_id);
+        }
+    }
+    missing
+}
+
+/// Check known art and resolve Continue Watching backdrops concurrently. Both
+/// share the original deadline, but neither can discard the other's progress.
 async fn authorize_home_art(
     state: &AppState,
+    repo: &HomeRepository,
     c: &AuthorizedCorpus,
     rows: &mut [HomeRow],
     deadline: tokio::time::Instant,
 ) -> AppResult<()> {
+    let missing = reuse_continue_backdrops(rows);
+    let mut seen = HashSet::new();
+    let iids: Vec<_> = rows
+        .iter()
+        .flat_map(|row| &row.items)
+        .flat_map(|item| [item.poster_iid, item.backdrop_iid])
+        .flatten()
+        .filter(|iid| seen.insert(*iid))
+        .collect();
+    let uow = state.unit_of_work();
     let mut allowed = HashSet::new();
-    let lookup = async {
-        let mut seen = HashSet::new();
-        let iids: Vec<_> = rows
-            .iter()
-            .flat_map(|row| &row.items)
-            .flat_map(|item| [item.poster_iid, item.backdrop_iid])
-            .flatten()
-            .filter(|iid| seen.insert(*iid))
-            .collect();
-        let uow = state.unit_of_work();
-        // Keep completed checks in display order if a large Home runs out
-        // of time. Even the largest row fits in a single batch.
+    let known = async {
+        // Keep completed checks in display order on large Homes.
         for batch in iids.chunks(128) {
             allowed.extend(
                 uow.content_access.ensure_images_access(c, batch).await?,
             );
         }
-        if let Some(row) = rows
+        Ok::<_, AppError>(())
+    };
+    let mut extra = HashSet::new();
+    let backdrops = async {
+        if missing.is_empty() {
+            return Ok(());
+        }
+        // The same typed, access-checked batch as collection rows works
+        // before Browse is indexed. A malformed parent affects only its art.
+        let cards = MemberFields::read(state, repo, c, &missing).await?.cards?;
+        let mut new = Vec::new();
+        for item in rows
             .iter_mut()
-            .find(|r| r.kind == HomeRowKind::ContinueWatching)
+            .filter(|row| row.kind == HomeRowKind::ContinueWatching)
+            .flat_map(|row| &mut row.items)
         {
-            project_continue_backdrops(state, c, &mut row.items).await?;
-            let extra: Vec<_> = row
-                .items
-                .iter()
-                .filter_map(|item| item.backdrop_iid)
-                .filter(|iid| seen.insert(*iid))
-                .collect();
-            if !extra.is_empty() {
-                allowed.extend(
-                    uow.content_access.ensure_images_access(c, &extra).await?,
-                );
+            if let Some(Ok(card)) = cards.get(&item.media_id)
+                && c.permits_library(card.library_id)
+                && let Some(iid) = card.backdrop_iid
+            {
+                item.backdrop_iid = Some(iid);
+                if seen.insert(iid) {
+                    new.push(iid);
+                }
             }
+        }
+        if !new.is_empty() {
+            extra = uow.content_access.ensure_images_access(c, &new).await?;
         }
         Ok::<_, AppError>(())
     };
-    match tokio::time::timeout_at(deadline, lookup).await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) if error.status == StatusCode::CONFLICT => {
-            return Err(error);
+    let (known, backdrops) = tokio::join!(
+        tokio::time::timeout_at(deadline, known),
+        tokio::time::timeout_at(deadline, backdrops),
+    );
+    for (stage, result) in [("cards", known), ("backdrops", backdrops)] {
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) if error.status == StatusCode::CONFLICT => {
+                return Err(error);
+            }
+            Ok(Err(_)) => tracing::debug!(stage, "Home artwork unavailable"),
+            Err(_) => tracing::debug!(stage, "Home artwork timed out"),
         }
-        Ok(Err(_)) => tracing::debug!("Some Home media artwork unavailable"),
-        Err(_) => tracing::debug!("Home media artwork timed out"),
     }
+    allowed.extend(extra);
     for item in rows.iter_mut().flat_map(|row| &mut row.items) {
         item.poster_iid = item.poster_iid.filter(|iid| allowed.contains(iid));
         item.backdrop_iid =
@@ -275,63 +315,6 @@ async fn authorize_home_art(
     Ok(())
 }
 
-async fn project_continue_backdrops(
-    state: &AppState,
-    c: &AuthorizedCorpus,
-    items: &mut [DiscoveryItem],
-) -> AppResult<()> {
-    if items.is_empty() {
-        return Ok(());
-    }
-    // Continue cards use Movie/Series parent identities, even when playback
-    // targets an Episode. Reuse one bounded authorized summary batch rather
-    // than hydrating full Media or fetching images for individual cards.
-    let mut media_ids = Vec::with_capacity(items.len());
-    for item in items.iter() {
-        if !media_ids.contains(&item.media_id) {
-            media_ids.push(item.media_id);
-        }
-    }
-    let bytes = match state
-        .unit_of_work()
-        .indices
-        .prepare_media_cards_authorized(
-            c,
-            ResolveMediaCardsRequest {
-                schema_version: MEDIA_CARDS_VERSION,
-                request_id: Uuid::now_v7(),
-                media_ids,
-                expected: None,
-            },
-        )
-        .await
-    {
-        Ok(bytes) => bytes,
-        // Optional art must not make operational Continue depend on a cold
-        // presentation index. A later Home read fills the ready summary.
-        Err(MediaError::Conflict(reason))
-            if reason == CATALOG_INDEX_PREPARING =>
-        {
-            return Ok(());
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let cards: ApiResponse<ResolveMediaCardsResponse> =
-        serde_json::from_slice(&bytes)
-            .map_err(|_| AppError::internal("home_card_projection_invalid"))?;
-    let cards = cards.data.ok_or_else(|| {
-        AppError::internal("home_card_projection_unavailable")
-    })?;
-    let backdrops: HashMap<_, _> = cards
-        .items
-        .into_iter()
-        .filter_map(|card| Some((card.media_id, card.summary?.backdrop_iid?)))
-        .collect();
-    for item in items.iter_mut() {
-        item.backdrop_iid = backdrops.get(&item.media_id).copied();
-    }
-    Ok(())
-}
 /// The media are already ranked by the watch repository. Merge once, before
 /// limiting, with the same stable ID tie-break. Clients keep ordinary playback
 /// targets in their native list and use the returned positions for presentation.
@@ -736,7 +719,7 @@ pub async fn read(
         }
     };
     let (media_art, ()) = tokio::join!(
-        authorize_home_art(&state, &c, &mut rows, art_deadline),
+        authorize_home_art(&state, &repo, &c, &mut rows, art_deadline),
         channel_art,
     );
     media_art?;
