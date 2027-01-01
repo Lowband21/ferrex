@@ -1,5 +1,7 @@
 //! Sign-in presentation. Credentials and validation stay in the auth owner.
 mod native_focus;
+/// TV setup and phone authorization.
+pub mod phone;
 
 use crate::{
     common::{
@@ -104,6 +106,8 @@ impl Field {
 
 #[derive(Debug)]
 pub struct StateData {
+    // Allocate the invite and approval state only while the TV is pairing.
+    phone: Option<Box<phone::Session>>,
     server: Option<ServerDraft>,
     pub focus: SemanticFocusState,
     pub keyboard: Option<Field>,
@@ -119,6 +123,7 @@ pub struct StateData {
 impl Default for StateData {
     fn default() -> Self {
         Self {
+            phone: None,
             server: None,
             focus: Default::default(),
             keyboard: None,
@@ -197,6 +202,7 @@ pub(crate) fn keyboard_visit(state: &State) -> Option<uuid::Uuid> {
 
 #[derive(Clone)]
 pub enum Message {
+    Phone(phone::Message),
     OpenServer,
     CloseServer,
     /// Connect to the editor's address.
@@ -255,6 +261,7 @@ pub enum Message {
 impl std::fmt::Debug for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Phone(_) => "Access::Phone",
             Self::OpenServer => "Access::OpenServer",
             Self::CloseServer => "Access::CloseServer",
             Self::ConnectServer => "Access::ConnectServer",
@@ -322,6 +329,9 @@ fn field_value(state: &State, field: Field) -> Option<&str> {
     }
 }
 fn fields(state: &State) -> Vec<Field> {
+    if state.domains.ui.state.tenfoot_shell.access.phone.is_some() {
+        return vec![];
+    }
     if server_editing(state) {
         return vec![Field::Server];
     }
@@ -397,6 +407,9 @@ fn lifecycle_actions(state: &State) -> Vec<Action> {
     actions
 }
 fn actions(state: &State) -> Vec<Action> {
+    if let Some(phone) = &state.domains.ui.state.tenfoot_shell.access.phone {
+        return phone.action().into_iter().collect();
+    }
     let mut actions = Vec::new();
     let mut push = |key: String, label: String, message| {
         actions.push(Action {
@@ -416,6 +429,13 @@ fn actions(state: &State) -> Vec<Action> {
             "Cancel".into(),
             message(Message::CloseServer),
         );
+        if !state.is_authenticated && server_lookup(state).is_none() {
+            push(
+                "phone-setup".into(),
+                "Connect with phone".into(),
+                message(Message::Phone(phone::Message::SetUp)),
+            );
+        }
         if state
             .domains
             .ui
@@ -572,6 +592,14 @@ fn actions(state: &State) -> Vec<Action> {
         }
         _ => {}
     }
+    if phone::allowed(state) {
+        push("phone-sign-in".into(), "Sign in with phone".into(),
+             message(Message::Phone(phone::Message::SignIn)));
+    } else if lifecycle_screen(state) && !state.is_authenticated
+        && state.connection.offers(ferrex_presentation::connection_lifecycle::ConnectionActionKind::ChangeServer) {
+        push("phone-setup".into(), "Connect with phone".into(),
+             message(Message::Phone(phone::Message::SetUp)));
+    }
     push(
         "desktop".into(),
         "Desktop mode".into(),
@@ -593,6 +621,9 @@ fn action_key(action: &Action) -> SemanticFocusKey {
     SemanticFocusKey::new("access-actions", &action.key, "activate")
 }
 fn scene(state: &State) -> String {
+    if let Some(phone) = &state.domains.ui.state.tenfoot_shell.access.phone {
+        return format!("phone:{}", phone.visit);
+    }
     if let Some(visit) = server_visit(state) {
         return format!("server-selection:{visit}");
     }
@@ -620,6 +651,7 @@ pub fn synchronize(state: &mut State) {
     if retained.scene != scene {
         *retained = StateData {
             server: retained.server.take(),
+            phone: retained.phone.take(),
             scene: scene.clone(),
             ..Default::default()
         };
@@ -767,7 +799,29 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
         return DomainUpdateResult::task(Task::none());
     }
     synchronize(state);
+    // A phone screen owns input. Late keyboard edits and lookup callbacks
+    // from the underlying form do not belong to this visit.
+    if state.domains.ui.state.tenfoot_shell.access.phone.is_some()
+        && !matches!(
+            &input,
+            Message::Phone(_)
+                | Message::Input(_)
+                | Message::ActivateAction { .. }
+                | Message::Scrolled(_)
+                | Message::Revealed { .. }
+                | Message::CloseKeyboard
+                | Message::CloseServer
+        )
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
     match input {
+        Message::Phone(event) => {
+            let result = phone::update(state, event);
+            synchronize(state);
+            input_focus::synchronize(state);
+            result
+        }
         Message::OpenServer => {
             let mut picker = DomainUpdateResult::task(Task::none());
             if !server_editing(state) {
@@ -1331,6 +1385,21 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                 )
             }
             SpatialAction::Back => {
+                if let Some(visit) = state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .phone
+                    .as_ref()
+                    .map(|session| session.visit)
+                {
+                    return update(
+                        state,
+                        Message::Phone(phone::Message::Cancel(visit)),
+                    );
+                }
                 if state
                     .domains
                     .ui
@@ -1367,7 +1436,8 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let short =
         sizes.viewport(bounds.width, bounds.height).design_height < 360.0;
-    if !server_editing(state)
+    if state.domains.ui.state.tenfoot_shell.access.phone.is_none()
+        && !server_editing(state)
         && !lifecycle_screen(state)
         && matches!(
             state.domains.auth.state.auth_flow,
@@ -1457,7 +1527,9 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let lifecycle = (!server_editing(state) && lifecycle_screen(state))
         .then(|| state.connection.view())
         .flatten();
-    let title = if server_editing(state) {
+    let title = if let Some(phone) = &retained.phone {
+        phone.title().to_owned()
+    } else if server_editing(state) {
         "Server".to_owned()
     } else if let Some(view) = lifecycle {
         view.status.short.clone()
@@ -1496,7 +1568,9 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     };
     let mut form =
         column![text(title).size(sizes.scale_font(38.0))].spacing(16.0 * scale);
-    if !server_editing(state) {
+    if let Some(phone) = &retained.phone {
+        form = form.push(phone.body(scale));
+    } else if !server_editing(state) {
         form = form
             .push(text(state.connection_label()).size(sizes.scale_font(22.0)));
         if let Some(view) = lifecycle {
@@ -1511,7 +1585,8 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         }
     }
     let mut credential = Field::Credential.name();
-    if !server_editing(state)
+    if retained.phone.is_none()
+        && !server_editing(state)
         && lifecycle.is_none()
         && let AuthenticationFlow::SignInCode { kind, .. } =
             &state.domains.auth.state.auth_flow
@@ -1530,7 +1605,9 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         };
         form = form.push(text(hint).size(sizes.scale_font(22.0)));
     }
-    let error = if server_editing(state) {
+    let error = if retained.phone.is_some() {
+        None
+    } else if server_editing(state) {
         state.endpoint.error.as_deref()
     } else {
         match &state.domains.auth.state.auth_flow {
@@ -1793,6 +1870,202 @@ mod tests {
             loading: false,
         };
         state
+    }
+
+    fn signed_out_for_phone() -> State {
+        let mut state = fixture();
+        let flow = state.domains.auth.state.auth_flow.clone();
+        crate::connection::testing::signed_out(&mut state);
+        state.domains.auth.state.auth_flow = flow;
+        state
+    }
+
+    fn check_phone_screen(state: &State, label: &'static str) {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            Size::new(1920.0, 1080.0),
+            view(state),
+        );
+        let content = ui.find(label).unwrap().visible_bounds().unwrap();
+        let cancel = ui.find("Cancel").unwrap().visible_bounds().unwrap();
+        assert!(content.y + content.height <= cancel.y);
+        assert!(cancel.y + cancel.height <= 1080.0);
+        assert!(ui.find("Keyboard").is_err());
+    }
+
+    fn phone_visit(state: &State) -> Option<uuid::Uuid> {
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .access
+            .phone
+            .as_ref()
+            .map(|session| session.visit)
+    }
+
+    #[tokio::test]
+    async fn back_from_phone_sign_in_keeps_the_form_and_invalidates_late_approval()
+     {
+        use ferrex_player_auth::manager::television::{Failure, Progress};
+        let mut state = signed_out_for_phone();
+        assert!(actions(&state).iter().any(|a| a.key == "phone-sign-in"));
+        drop(update(&mut state, Message::Phone(phone::Message::SignIn)));
+        let first = phone_visit(&state).unwrap();
+        assert!(fields(&state).is_empty());
+        assert_eq!(actions(&state)[0].key, "cancel-phone");
+        let code = "1P75FQA0";
+        let message = Message::Phone(phone::Message::Status(
+            first,
+            Progress::Code {
+                code: code.to_owned(),
+                server: uuid::Uuid::new_v4(),
+            },
+        ));
+        assert!(!format!("{message:?}").contains(code));
+        drop(update(&mut state, message.clone()));
+        assert!(
+            !format!("{:?}", state.domains.ui.state.tenfoot_shell.access)
+                .contains(code)
+        );
+        check_phone_screen(&state, "1P75  FQA0");
+        drop(update(&mut state, Message::Input(SpatialAction::Back)));
+        assert!(phone_visit(&state).is_none());
+        assert_eq!(
+            field_value(&state, Field::Credential),
+            Some("retained-password")
+        );
+        drop(update(&mut state, Message::Phone(phone::Message::SignIn)));
+        let next = phone_visit(&state).unwrap();
+        assert_ne!(next, first);
+        drop(update(&mut state, message));
+        drop(update(
+            &mut state,
+            Message::Phone(phone::Message::Complete(
+                first,
+                Box::new(Err(Failure::Expired)),
+            )),
+        ));
+        drop(update(
+            &mut state,
+            Message::Phone(phone::Message::Cancel(first)),
+        ));
+        assert_eq!(phone_visit(&state), Some(next));
+        assert_eq!(actions(&state)[0].label, "Cancel");
+        drop(update(
+            &mut state,
+            Message::Phone(phone::Message::Complete(
+                next,
+                Box::new(Err(Failure::Declined)),
+            )),
+        ));
+        assert_eq!(actions(&state)[0].label, "Back");
+        drop(update(&mut state, Message::Input(SpatialAction::Back)));
+        assert!(phone_visit(&state).is_none());
+    }
+
+    #[tokio::test]
+    async fn invite_belongs_to_the_picker_and_a_login_cannot_follow_a_new_server()
+     {
+        let mut state = signed_out_for_phone();
+        drop(update(&mut state, Message::OpenServer));
+        let picker = state.connection.picker_token().unwrap();
+        assert!(actions(&state).iter().any(|a| a.key == "phone-setup"));
+        drop(update(&mut state, Message::Phone(phone::Message::SetUp)));
+        let visit = phone_visit(&state).unwrap();
+        let invite = "ferrex://tv-setup/v1/example";
+        let display =
+            Message::Phone(phone::Message::Invite(visit, invite.into()));
+        assert!(!format!("{display:?}").contains(invite));
+        drop(update(&mut state, display.clone()));
+        check_phone_screen(&state, "Connect with your phone");
+        drop(update(&mut state, Message::Input(SpatialAction::Back)));
+        assert_eq!(state.connection.picker_token(), Some(picker));
+        assert!(server_editing(&state));
+        drop(update(&mut state, display));
+        assert!(phone_visit(&state).is_none());
+        drop(update(&mut state, Message::CloseServer));
+        drop(update(&mut state, Message::Phone(phone::Message::SignIn)));
+        assert!(phone_visit(&state).is_some());
+        let mut replacement = signed_out_for_phone();
+        phone::transfer(
+            &mut state,
+            &mut replacement,
+            "https://another.invalid",
+        );
+        assert!(phone_visit(&state).is_none());
+        assert!(phone_visit(&replacement).is_none());
+    }
+
+    #[tokio::test]
+    async fn first_run_phone_setup_closes_its_own_picker_on_back() {
+        let mut state = fixture();
+        crate::connection::testing::no_server(&mut state);
+        assert!(actions(&state).iter().any(|a| a.key == "phone-setup"));
+        assert!(!actions(&state).iter().any(|a| a.key == "phone-sign-in"));
+        drop(update(&mut state, Message::Phone(phone::Message::SetUp)));
+        let visit = phone_visit(&state).expect("phone setup from no server");
+        assert!(state.connection.picker_token().is_some());
+        drop(update(
+            &mut state,
+            Message::Phone(phone::Message::Failed(
+                visit,
+                "The invite expired.",
+            )),
+        ));
+        assert_eq!(actions(&state)[0].label, "Back");
+        drop(update(&mut state, Message::Input(SpatialAction::Back)));
+        assert!(phone_visit(&state).is_none());
+        assert!(!server_editing(&state));
+        assert!(state.connection.picker_token().is_none());
+        assert!(actions(&state).iter().any(|a| a.key == "phone-setup"));
+    }
+
+    #[tokio::test]
+    async fn approved_phone_goes_through_existing_pin_enrollment_before_browsing()
+     {
+        let mut account = fixture();
+        crate::connection::testing::sign_in(&mut account);
+        let AuthenticationFlow::Authenticated { mut user, .. } =
+            account.domains.auth.state.auth_flow.clone()
+        else {
+            panic!("fixture user");
+        };
+        // Admission sets this only after persisting the device sign-in.
+        user.preferences.auto_login_enabled = true;
+        let approved = ferrex_player_api::auth::PlayerAuthResult {
+            user,
+            permissions: Default::default(),
+            device_has_pin: false,
+            pin_enrollment: Some(EnrollmentPurpose::VerifyExisting),
+        };
+        let mut state = signed_out_for_phone();
+        drop(update(&mut state, Message::Phone(phone::Message::SignIn)));
+        let visit = phone_visit(&state).unwrap();
+        drop(update(
+            &mut state,
+            Message::Phone(phone::Message::Complete(
+                visit,
+                Box::new(Ok(approved)),
+            )),
+        ));
+        assert!(phone_visit(&state).is_none());
+        assert!(!state.is_authenticated);
+        assert!(!state.domains.auth.state.is_authenticated);
+        assert!(matches!(
+            state.domains.auth.state.auth_flow,
+            AuthenticationFlow::SettingUpPin {
+                purpose: Some(EnrollmentPurpose::VerifyExisting),
+                ..
+            }
+        ));
+        assert!(
+            crate::domains::library::startup::SessionScope::capture(&state)
+                .is_none()
+        );
+        assert!(actions(&state).iter().any(|a| a.label == "Verify PIN"));
+        assert!(!actions(&state).iter().any(|a| a.key == "phone-sign-in"));
     }
 
     #[tokio::test]

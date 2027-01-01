@@ -110,6 +110,7 @@ reqwest.workspace = true
 reqwest-eventsource = "0.6"
 eventsource-stream = "0.2"
 futures.workspace = true
+qrcode = { version = "=0.14.1", default-features = false }
 
 # URL handling
 url = "2"

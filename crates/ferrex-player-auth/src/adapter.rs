@@ -44,6 +44,14 @@ impl AuthService for AuthManagerAdapter {
         Some(self.manager.auth_state().subscribe())
     }
 
+    async fn sign_in_with_phone(
+        &self,
+        name: String,
+        request: crate::manager::television::Login,
+    ) -> Result<PlayerAuthResult, crate::manager::television::Failure> {
+        self.manager.sign_in_with_phone(name, request).await
+    }
+
     async fn login(
         &self,
         username: String,

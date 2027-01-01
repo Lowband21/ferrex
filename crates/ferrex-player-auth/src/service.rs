@@ -167,6 +167,16 @@ pub trait AuthService: Send + Sync {
     /// Disable admin PIN unlock
     async fn disable_admin_pin_unlock(&self) -> RepositoryResult<()>;
 
+    /// Run one sign-in challenge. An implementation without device keys
+    /// cannot sign TV requests.
+    async fn sign_in_with_phone(
+        &self,
+        _name: String,
+        _request: crate::manager::television::Login,
+    ) -> Result<PlayerAuthResult, crate::manager::television::Failure> {
+        Err(crate::manager::television::Failure::Unavailable)
+    }
+
     /// Authenticate with username/password and device info
     async fn authenticate_device(
         &self,

@@ -165,6 +165,8 @@ ferrex-model = { path = "../ferrex-model", features = ["serde"] }
 ferrex-transcode = { path = "../ferrex-transcode" }
 
 [dev-dependencies]
+ferrex-player-api.workspace = true
+ferrex-player-auth.workspace = true
 ring = "0.17"
 totp-rs = { version = "5.7", default-features = false }
 # Classifies the server's own refusals with the clients' decoder.

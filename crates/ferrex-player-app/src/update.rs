@@ -26,7 +26,14 @@ pub fn update(
             state, window, focused,
         );
     }
-    let task = route(state, message);
+    let mut task = route(state, message);
+    if let Some(next) =
+        ferrex_player_ui::domains::ui::views::tenfoot::access::phone::advance(
+            state,
+        )
+    {
+        task = Task::batch([task, next]);
+    }
     ferrex_player_ui::endpoint::fence(task, state.connection.epoch())
 }
 

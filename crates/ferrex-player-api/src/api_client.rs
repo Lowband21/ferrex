@@ -391,6 +391,22 @@ impl ApiClient {
                 .is_some_and(|value| value == "1")
     }
 
+    /// Sign-in commands carry their own proofs and must never be replayed
+    /// automatically, forwarded to another origin or given a bearer token.
+    pub fn tv_sign_in_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> reqwest::RequestBuilder {
+        self.personal_http.request(method, self.build_url(path))
+    }
+
+    /// The server in a saved direct link is authoritative during sign-in.
+    pub fn matches_server(&self, server: uuid::Uuid) -> bool {
+        !server.is_nil()
+            && self.expected_server_id.is_none_or(|id| id == server)
+    }
+
     /// Durable server namespace for credentials, caches and saved operations.
     pub fn scope_key(&self) -> &str {
         &self.scope_key

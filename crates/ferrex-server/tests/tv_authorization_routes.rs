@@ -241,3 +241,199 @@ async fn expired_code_and_changed_create_payload_never_recreate(
         .assert_status(StatusCode::CONFLICT);
     Ok(())
 }
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum PhoneCase {
+    LostCreate,
+    Denied,
+    Expired,
+    Cancelled,
+    LostDelivery,
+}
+
+#[derive(Default)]
+struct Attempts {
+    creates: std::sync::atomic::AtomicUsize,
+    redeems: std::sync::atomic::AtomicUsize,
+}
+
+async fn television_login(pool: PgPool, case: PhoneCase) -> Result<()> {
+    use axum::{
+        extract::Request,
+        middleware::{Next, from_fn},
+        response::IntoResponse,
+    };
+    use ferrex_player_api::ApiClient;
+    use ferrex_player_auth::{
+        AuthManager,
+        manager::television::{self, Failure, Progress},
+        storage::AuthStorage,
+    };
+    use std::{
+        sync::{Arc, atomic::Ordering},
+        time::Duration,
+    };
+
+    let attempts = Arc::new(Attempts::default());
+    let counter = attempts.clone();
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _directory) = app.into_parts();
+    // Lose the response *after* the real database transaction commits.
+    let router: Router<()> = router.with_state(state.clone()).layer(from_fn(
+        move |request: Request, next: Next| {
+            let counter = counter.clone();
+            async move {
+                let path = request.uri().path();
+                let discard = if path == "/api/v1/auth/tv/requests" {
+                    counter.creates.fetch_add(1, Ordering::Relaxed) == 0
+                        && case == PhoneCase::LostCreate
+                } else if path.ends_with("/redeem") {
+                    counter.redeems.fetch_add(1, Ordering::Relaxed);
+                    case == PhoneCase::LostDelivery
+                } else {
+                    false
+                };
+                let reply = next.run(request).await;
+                if discard && reply.status().is_success() {
+                    StatusCode::BAD_GATEWAY.into_response()
+                } else {
+                    reply
+                }
+            }
+        },
+    ));
+    let s = TestServer::builder()
+        .http_transport()
+        .build(router.into_make_service_with_connect_info::<SocketAddr>())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let full = login(&pool, &state, "full").await?;
+    let api = ApiClient::new(s.server_address().unwrap().to_string());
+    let profile = tempfile::tempdir()?;
+    let storage = Arc::new(AuthStorage::with_cache_path(
+        profile.path().join("auth.enc"),
+    ));
+    let player = AuthManager::with_context(
+        api.clone(),
+        storage,
+        profile.path().join("device.json"),
+    );
+
+    let (control, login, mut progress) = television::channel();
+    let phone = async {
+        let Some(Progress::Code { code, server }) = progress.recv().await
+        else {
+            anyhow::bail!("player did not display an approval code");
+        };
+        let caps: Value = s.get("/api/v1/auth/tv/capabilities").await.json();
+        assert_eq!(caps["data"]["server_id"], server.to_string());
+        let reviewed = s
+            .post("/api/v1/auth/tv/review")
+            .add_header("authorization", &full)
+            .json(&json!({"code": code}))
+            .await;
+        reviewed.assert_status_ok();
+        let reviewed: Value = reviewed.json();
+        let reviewed: TvReview =
+            serde_json::from_value(reviewed["data"].clone())?;
+        assert_eq!(reviewed.device.device_name, "Living room");
+        assert!(reviewed.device.remember_device);
+        let id = reviewed.status.challenge_id;
+        match case {
+            PhoneCase::Expired => {
+                sqlx::query("UPDATE tv_authorization_requests SET created_at=now()-interval '10 minutes',expires_at=now()-interval '1 second' WHERE id=$1").bind(id).execute(&pool).await?;
+            }
+            PhoneCase::Cancelled => assert!(control.cancel()),
+            _ => {
+                s.post(&format!("/api/v1/auth/tv/requests/{id}/decision"))
+                    .add_header("authorization", &full)
+                    .json(&TvDecision {
+                        decision_id: Uuid::now_v7(),
+                        expected_revision: reviewed.status.revision,
+                        request_digest: reviewed.request_digest,
+                        review_handle: reviewed.review_handle,
+                        approve: case != PhoneCase::Denied,
+                    })
+                    .await
+                    .assert_status_ok();
+            }
+        }
+        Ok::<_, anyhow::Error>(id)
+    };
+    let (result, id) = tokio::time::timeout(Duration::from_secs(40), async {
+        tokio::join!(
+            player.sign_in_with_phone("Living room".into(), login),
+            phone
+        )
+    })
+    .await?;
+    let id = id?;
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM tv_authorization_requests WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    let (stored_state, failure, creates, redeems) = match case {
+        PhoneCase::LostCreate => ("issued", None, 2, 1),
+        PhoneCase::Denied => ("denied", Some(Failure::Declined), 1, 0),
+        PhoneCase::Expired => ("expired", Some(Failure::Expired), 1, 0),
+        PhoneCase::Cancelled => ("cancelled", Some(Failure::Cancelled), 1, 0),
+        PhoneCase::LostDelivery => ("abandoned", Some(Failure::Lost), 1, 1),
+    };
+    assert_eq!(state, stored_state);
+    assert_eq!(attempts.creates.load(Ordering::Relaxed), creates);
+    assert_eq!(attempts.redeems.load(Ordering::Relaxed), redeems);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM tv_authorization_requests"
+        )
+        .fetch_one(&pool)
+        .await?,
+        1
+    );
+    let stored = player.load_stored_auth().await?;
+    if let Some(error) = failure {
+        assert_eq!(result.err(), Some(error));
+        assert!(api.get_token().await.is_none());
+        assert!(stored.is_none());
+    } else {
+        let admitted = result?;
+        assert_eq!(admitted.user.username, full.trim_start_matches("Bearer "));
+        let stored = stored.expect("remembered sign-in");
+        assert_eq!(stored.user.id, admitted.user.id);
+        assert!(api.get_token().await.is_some());
+        assert!(stored.token.device_session_id.is_some());
+        assert_eq!(
+            stored.token.device_session_id,
+            player.current_device_session_id().await?
+        );
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn player_phone_lost_create(pool: PgPool) -> Result<()> {
+    television_login(pool, PhoneCase::LostCreate).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn player_phone_denied(pool: PgPool) -> Result<()> {
+    television_login(pool, PhoneCase::Denied).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn player_phone_expired(pool: PgPool) -> Result<()> {
+    television_login(pool, PhoneCase::Expired).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn player_phone_cancelled(pool: PgPool) -> Result<()> {
+    television_login(pool, PhoneCase::Cancelled).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn player_phone_lost_delivery(pool: PgPool) -> Result<()> {
+    television_login(pool, PhoneCase::LostDelivery).await
+}

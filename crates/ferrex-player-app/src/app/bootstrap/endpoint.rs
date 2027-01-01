@@ -207,6 +207,11 @@ fn replace_endpoint(
         })
         .err()
         .map(|_| "Server changed. Address not saved.".into());
+    ferrex_player_ui::domains::ui::views::tenfoot::access::phone::transfer(
+        state,
+        &mut replacement,
+        &selection.destination,
+    );
     replacement.wallpapers = std::mem::take(&mut state.wallpapers);
     // One lifecycle for the whole run: it learns of the new services below.
     replacement.connection = std::mem::take(&mut state.connection);

@@ -37,6 +37,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+/// TV-mode sign-in using a nearby phone.
+pub mod television;
+
 use crate::hardware_fingerprint::generate_hardware_fingerprint;
 use crate::storage::{AuthStorage, StoredAuth};
 #[cfg(test)]
@@ -889,8 +892,12 @@ impl AuthManager {
         requested_auto_login: Option<bool>,
         epoch: u64,
         trust_expires_at: Option<DateTime<Utc>>,
+        expected_user: Option<Uuid>,
     ) -> AuthResult<(User, UserPermissions)> {
         let (user, permissions) = self.fetch_user_with_token(&token).await?;
+        if expected_user.is_some_and(|expected| expected != user.id) {
+            return Err(AuthError::NotAuthenticated);
+        }
         self.commit_login(
             LoginCredentials::New {
                 token,
@@ -1420,7 +1427,7 @@ impl AuthManager {
         let token = self
             .post_device_json(v1::auth::REGISTER, &request, false, None)
             .await?;
-        self.complete_token_login(token, Some(false), epoch, None)
+        self.complete_token_login(token, Some(false), epoch, None, None)
             .await
     }
 
@@ -1853,6 +1860,17 @@ impl AuthManager {
             )
             .await?;
 
+        self.admit_device_login(response, remember_device, epoch, None)
+            .await
+    }
+
+    async fn admit_device_login(
+        &self,
+        response: DeviceAuthResponse,
+        remember_device: bool,
+        epoch: u64,
+        expected_user: Option<Uuid>,
+    ) -> AuthResult<PlayerAuthResult> {
         // An account can already have a PIN while this device still
         // needs to verify it. Don't advertise playback until it succeeds.
         let device_has_pin = remember_device
@@ -1876,6 +1894,7 @@ impl AuthManager {
                 Some(remember_device),
                 epoch,
                 trust_expires_at,
+                expected_user,
             )
             .await?;
 
@@ -1940,7 +1959,7 @@ impl AuthManager {
             )
             .await?;
         let (user, permissions) = self
-            .complete_token_login(response.token, None, epoch, None)
+            .complete_token_login(response.token, None, epoch, None, None)
             .await?;
 
         let _commit = self.session_commit.lock().await;
