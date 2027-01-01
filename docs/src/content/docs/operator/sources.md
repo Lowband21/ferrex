@@ -84,11 +84,11 @@ If their server gets another address later, ask for a new invitation and use it 
 
 ## What viewers notice
 
-A title from elsewhere looks like any other one, also in Search, Connections, collections and channels. The player's information panel names its source.
+A title from elsewhere looks like any other one, also in Search, Connections, collections and channels. The facts on its page name the source, such as **From North TV**, and so does the player's information panel. [More about that line](/start/playback/#where-a-title-plays-from)
 
 If a title has several sources, people can choose one in the player. Ferrex remembers that for their account. Another cut of a film keeps a place of its own.
 
-When a source does not answer, its titles stay in the lists and say why they cannot play. If another source has the same cut in at least the same quality, that one steps in, and the player says so. Ferrex never plays another cut or a smaller picture without asking. Your own films are not affected by any of this.
+When a source does not answer, its titles stay in the lists, and their pages say so. If another source has the same cut in at least the same quality, that one steps in, and the player says so. Ferrex never plays another cut or a smaller picture without asking. Your own films are not affected by any of this.
 
 Two things need the whole file on your server and are left out for titles from elsewhere: buttons that skip openings and credits, and offline copies.
 

@@ -63,6 +63,16 @@ Turn on personal Story history to see an earlier connection on pause or choose *
 
 A [channel](/start/channels/) also remembers its place in the schedule. Resume from its card if you want the next title to follow automatically.
 
+### Where a title plays from
+
+Your server can also play titles from a [provider or a friend's server](/operator/sources/). The facts on the page of such a title name the source, such as **From North TV**. If they name none, the file is on your own server.
+
+- **Some episodes from North TV** means that the other episodes of this series are on your own server. Open an episode to see where that one plays from.
+- **North TV does not answer** appears in amber with a warning sign. You can still choose **Play** to try it. Your place and your history stay as they are.
+- **No access to North TV** and **North TV is not for this account** are for the person who looks after your server.
+
+Your own file always plays first. If a title has several sources, you can choose another one in the player.
+
 ## Go back to an ending
 
 When one episode runs into the next, choose **Back to episode 3’s ending**. The number follows what you watched. If the shortcut has faded, bring up the player controls to find it again. Ferrex pauses the new episode right where you are.
