@@ -23,6 +23,8 @@ pub mod intelligence;
 /// Library, media, search, image, and streaming-adjacent media handlers.
 pub mod media;
 pub mod peer;
+/// Which source plays a title, for its page.
+pub mod plays_from;
 /// Scan-control and scan-status handlers.
 pub mod scan;
 /// Scoped, temporary replays from previously played film intervals.

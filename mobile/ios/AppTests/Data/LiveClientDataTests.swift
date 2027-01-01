@@ -109,6 +109,42 @@ final class LiveClientDataTests: XCTestCase {
         XCTAssertEqual(movie.cast.first?.id, LibraryFixtures.id(9_000))
     }
 
+    /// An older server does not know the question, and an answer for the account before is not shown to the next one.
+    @MainActor
+    func testTheServerSaysWhichSourcePlaysATitle() async throws {
+        let fixture = LiveDataFixture()
+        let heat = ItemKey(kind: .movie, media: fixture.heat.id.uppercased(), series: nil, library: fixture.sync.movies)
+        let path = "api/v1/media/\(fixture.heat.id)/from"
+        func answer() async -> PlaysFrom? { await fixture.records.playsFrom(heat) }
+        let signedOut = await answer()
+        XCTAssertNil(signedOut)
+        XCTAssertEqual(fixture.json.paths(), [])
+
+        fixture.data.follow(.ready(fixture.identity()))
+        let older = await answer()
+        XCTAssertNil(older)
+        let request = try XCTUnwrap(fixture.json.requests.first)
+        XCTAssertEqual(request.path, path)
+        XCTAssertEqual(request.evidence, [])
+        for (data, expected) in [(#"{"words":"From North TV"}"#, PlaysFrom(words: "From North TV")),
+                                 (#"{"words":"North TV does not answer","is_away":true}"#,
+                                  PlaysFrom(words: "North TV does not answer", isAway: true)),
+                                 (#"{"words":null,"is_away":false}"#, PlaysFrom())] {
+            fixture.json.answer(path, LookSample.answer(data))
+            let said = await answer()
+            XCTAssertEqual(said, expected)
+        }
+
+        fixture.json.held = [path]
+        let late = Task { await answer() }
+        await LibraryFixtures.settle { fixture.json.waitingCount == 1 }
+        fixture.data.follow(.connecting(server: LibraryFixtures.server))
+        fixture.data.follow(.ready(fixture.identity(account: "bob")))
+        fixture.json.release()
+        let other = await late.value
+        XCTAssertNil(other)
+    }
+
     /// Without the series archive, a series page fetches its one bundle; it is
     /// kept apart from the sync cache, so the next series sync starts empty.
     @MainActor

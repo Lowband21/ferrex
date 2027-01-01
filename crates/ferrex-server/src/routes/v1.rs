@@ -27,7 +27,7 @@ use crate::handlers::users::{
 };
 use crate::handlers::{
     channels, collections, connections as media_connections, live_collections,
-    semantic_discovery, sharing, trailers,
+    plays_from, semantic_discovery, sharing, trailers,
 };
 use crate::{
     handlers::{
@@ -478,6 +478,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             get(watch_status_handlers::is_completed_handler),
         )
         .route(v1::media::item::TRAILERS, get(trailers::of_title))
+        .route(v1::media::item::FROM, get(plays_from::of_title))
         // Folder inventory monitoring and control
         .route(v1::folders::INVENTORY, get(get_folder_inventory))
         .route(v1::folders::PROGRESS, get(get_scan_progress))

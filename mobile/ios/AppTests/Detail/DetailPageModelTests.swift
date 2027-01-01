@@ -134,6 +134,24 @@ final class DetailPageModelTests: XCTestCase {
     }
 
     @MainActor
+    func testTheServerSaysWhichSourcePlaysTheTitleAndNoAnswerChangesNothing() async {
+        let north = PlaysFrom(words: "From North TV"), away = PlaysFrom(words: "North TV does not answer", isAway: true)
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
+        harness.records.sources = [north, nil, away, PlaysFrom()]
+        let model = harness.model(F.movieItem)
+        XCTAssertNil(model.playsFrom)
+        for expected in [north, north, away, PlaysFrom()] {
+            await model.load()
+            XCTAssertEqual(model.playsFrom, expected)
+        }
+        XCTAssertEqual(harness.records.asked, Array(repeating: F.movieItem, count: 4))
+
+        let gone = DetailHarness([.loaded(.missing(title: "Gone", message: ""), freshness: .fresh)])
+        await gone.model(F.movieItem).load()
+        XCTAssertEqual(gone.records.asked, [], "Nobody asks about a title that is gone")
+    }
+
+    @MainActor
     func testATapRenderedFromAnEarlierRevisionDoesNothing() async throws {
         let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
         let model = harness.model(F.movieItem)

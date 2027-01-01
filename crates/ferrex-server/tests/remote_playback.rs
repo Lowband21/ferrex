@@ -7,7 +7,10 @@ use axum::{
 };
 use axum_test::{TestResponse, TestServer};
 use ferrex_console::origins::{self, Origin};
-use ferrex_core::database::repositories::origins::taken;
+use ferrex_core::{
+    api::{routes::v1, types::plays_from::PlaysFrom},
+    database::repositories::{origins::taken, title_sources},
+};
 use ferrex_server::infra::{app_state::AppState, startup::NoopStartupHooks};
 use provider::{PASSWORD, Provider, USER};
 use serde_json::{Value, json};
@@ -210,6 +213,111 @@ impl House {
         .execute(&self.pool)
         .await?;
         Ok(file)
+    }
+
+    async fn account(&self, name: &str) -> Result<Uuid> {
+        let id = sqlx::query_scalar(
+            "SELECT id FROM ferrex.users WHERE username = $1",
+        );
+        Ok(id.bind(name).fetch_one(&self.pool).await?)
+    }
+
+    /// A file of this server for a title.
+    async fn own_file(&self, title: Uuid, path: &str) -> Result<Uuid> {
+        let file = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO ferrex.media_files (id, library_id, media_id,
+                 media_type, file_path, filename, file_size)
+             VALUES ($1, $2, $3, 'movie', $4, 'own.mkv', 1)",
+        )
+        .bind(file)
+        .bind(self.library)
+        .bind(title)
+        .bind(path)
+        .execute(&self.pool)
+        .await?;
+        Ok(file)
+    }
+
+    /// A series with these files as its episodes: its id, that of its only
+    /// season, and those of the episodes.
+    async fn series(&self, files: &[Uuid]) -> Result<(Uuid, Uuid, Vec<Uuid>)> {
+        let (library, series, season) =
+            (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        sqlx::query(
+            "INSERT INTO ferrex.libraries (id, name, library_type, paths)
+             VALUES ($1, 'Series', 'tvshows', '{}')",
+        )
+        .bind(library)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO ferrex.series (id, library_id, tmdb_id, title)
+             VALUES ($1, $2, 70523, 'Dark')",
+        )
+        .bind(series)
+        .bind(library)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO ferrex.season_references
+                 (id, series_id, library_id, season_number, tmdb_series_id)
+             VALUES ($1, $2, $3, 1, 70523)",
+        )
+        .bind(season)
+        .bind(series)
+        .bind(library)
+        .execute(&self.pool)
+        .await?;
+        let mut episodes = Vec::new();
+        for (file, number) in files.iter().zip(1_i16..) {
+            let episode = Uuid::now_v7();
+            sqlx::query(
+                "UPDATE ferrex.media_files SET media_type = 'episode',
+                     media_id = $2, library_id = $3 WHERE id = $1",
+            )
+            .bind(file)
+            .bind(episode)
+            .bind(library)
+            .execute(&self.pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO ferrex.episode_references
+                     (id, series_id, season_id, file_id, season_number,
+                      episode_number, tmdb_series_id)
+                 VALUES ($1, $2, $3, $4, 1, $5, 70523)",
+            )
+            .bind(episode)
+            .bind(series)
+            .bind(season)
+            .bind(file)
+            .bind(number)
+            .execute(&self.pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO ferrex.episode_file_memberships
+                     (file_id, episode_id, position)
+                 VALUES ($1, $2, 0) ON CONFLICT DO NOTHING",
+            )
+            .bind(file)
+            .bind(episode)
+            .execute(&self.pool)
+            .await?;
+            episodes.push(episode);
+        }
+        Ok((series, season, episodes))
+    }
+
+    /// What the page of a title says about its source, and whether nothing
+    /// comes from there.
+    async fn line(&self, who: &str, title: Uuid) -> (Option<String>, bool) {
+        let path = v1::media::item::FROM.replace("{id}", &title.to_string());
+        let answer = self.ask(who, Method::GET, &path, json!(null)).await;
+        answer.assert_status_ok();
+        let mut body: Value = answer.json();
+        let line: PlaysFrom =
+            serde_json::from_value(body["data"].take()).unwrap();
+        (line.words, line.is_away)
     }
 
     /// Asks how to play a file, as every app does.
@@ -806,11 +914,7 @@ async fn a_source_can_be_kept_to_some_accounts(pool: PgPool) -> Result<()> {
     let file = house.film(1, film(10_000)).await?;
     house.plan(&house.ben, file).await.assert_status_success();
     assert_eq!(house.origin().await?.viewers, None);
-    let ann: Uuid = sqlx::query_scalar(
-        "SELECT id FROM ferrex.users WHERE username = 'ann'",
-    )
-    .fetch_one(&house.pool)
-    .await?;
+    let ann = house.account("ann").await?;
     let id = house.origin().await?.id.to_string();
     let path = origins::AUDIENCE.replace("{id}", &id);
     let keep = async |who: &str, viewers: Value| {
@@ -839,5 +943,113 @@ async fn a_source_can_be_kept_to_some_accounts(pool: PgPool) -> Result<()> {
 
     keep(&house.ann, json!(null)).await.assert_status_success();
     house.plan(&house.ben, file).await.assert_status_success();
+    Ok(())
+}
+
+/// What [`House::line`] says with these words.
+fn says(words: &str) -> (Option<String>, bool) {
+    (Some(words.to_owned()), false)
+}
+
+fn warns(words: &str) -> (Option<String>, bool) {
+    (Some(words.to_owned()), true)
+}
+
+const NOTHING: (Option<String>, bool) = (None, false);
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn the_page_of_a_film_names_its_source(pool: PgPool) -> Result<()> {
+    let house = House::new(pool, None).await?;
+    let (ann, ben) = (&*house.ann, &*house.ben);
+    let heat = Uuid::now_v7();
+    let (olive, bytes) = (&house.provider, film(10_000));
+    let hers = house.file_at("Aunt Olive", olive, heat, 1, bytes).await?;
+    house.title(heat, hers).await?;
+    let asked = olive.asked().len();
+    assert_eq!(house.line(ben, heat).await, says("From Aunt Olive"));
+    assert_eq!(olive.asked().len(), asked, "nobody asks her for that");
+    assert_eq!(house.line(ben, Uuid::now_v7()).await, NOTHING);
+
+    // Ben tries to watch it, and after that the page knows better.
+    olive.go_down(true);
+    house.plan(ben, hers).await;
+    let silent = warns("Aunt Olive does not answer");
+    assert_eq!(house.line(ben, heat).await, silent);
+    olive.go_down(false);
+    house.plan(ben, hers).await.assert_status_success();
+    assert_eq!(house.line(ben, heat).await, says("From Aunt Olive"));
+
+    let origin = house.origin().await?.id.to_string();
+    let path = origins::AUDIENCE.replace("{id}", &origin);
+    let kept = json!({ "viewers": [house.account("ann").await?] });
+    let answer = house.ask(ann, Method::PUT, &path, kept).await;
+    answer.assert_status_success();
+    let not_his = warns("Aunt Olive is not for this account");
+    assert_eq!(house.line(ben, heat).await, not_his);
+    assert_eq!(house.line(ann, heat).await, says("From Aunt Olive"));
+    let all = json!({ "viewers": null });
+    let answer = house.ask(ann, Method::PUT, &path, all).await;
+    answer.assert_status_success();
+
+    let path = origins::SWITCH.replace("{id}", &origin);
+    for (enabled, line) in [
+        (false, warns("No access to Aunt Olive")),
+        (true, says("From Aunt Olive")),
+    ] {
+        let switch = json!({ "enabled": enabled });
+        let answer = house.ask(ann, Method::PUT, &path, switch).await;
+        answer.assert_status_success();
+        assert_eq!(house.line(ben, heat).await, line);
+    }
+
+    // A file of one's own plays first, unless somebody has picked another.
+    let own = house.own_file(heat, "/films/Heat (1995).mkv").await?;
+    sqlx::query("UPDATE ferrex.movie_references SET file_id = $1")
+        .bind(own)
+        .execute(&house.pool)
+        .await?;
+    assert_eq!(house.line(ben, heat).await, NOTHING);
+    let id = house.account("ben").await?;
+    title_sources::pick(&house.pool, id, heat, hers).await?;
+    assert_eq!(house.line(ben, heat).await, says("From Aunt Olive"));
+    assert_eq!(house.line(ann, heat).await, NOTHING);
+
+    // Somebody who may not see the library hears nothing of it.
+    sqlx::query(
+        "UPDATE ferrex.account_content_policies SET all_libraries = false
+         WHERE account_id = $1",
+    )
+    .bind(id)
+    .execute(&house.pool)
+    .await?;
+    assert_eq!(house.line(ben, heat).await, NOTHING);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn the_page_of_a_series_says_who_has_its_episodes(
+    pool: PgPool,
+) -> Result<()> {
+    let house = House::new(pool, None).await?;
+    let ben = &*house.ben;
+    let own = house.own_file(Uuid::now_v7(), "/series/Dark 1.mkv").await?;
+    let hers = house
+        .file_at("Aunt Olive", &house.provider, Uuid::now_v7(), 1, film(100))
+        .await?;
+    let (series, season, episodes) = house.series(&[own, hers]).await?;
+    let some = says("Some episodes from Aunt Olive");
+    assert_eq!(house.line(ben, series).await, some);
+    assert_eq!(house.line(ben, season).await, some);
+    assert_eq!(house.line(ben, episodes[0]).await, NOTHING);
+    assert_eq!(house.line(ben, episodes[1]).await, says("From Aunt Olive"));
+
+    // The disk of the other one is gone, and a scan has noticed that.
+    sqlx::query(
+        "UPDATE ferrex.media_files SET is_available = false WHERE id = $1",
+    )
+    .bind(own)
+    .execute(&house.pool)
+    .await?;
+    assert_eq!(house.line(ben, series).await, says("From Aunt Olive"));
     Ok(())
 }

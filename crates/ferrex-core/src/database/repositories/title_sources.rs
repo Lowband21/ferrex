@@ -2,7 +2,9 @@
 //! origins have.
 
 use super::origins::Kind;
-use crate::error::Result;
+use crate::{
+    domain::content_access::AuthorizedCorpus, error::Result, types::LibraryId,
+};
 use ferrex_model::playback::{
     facts::{MediaFacts, Transfer},
     names,
@@ -14,7 +16,7 @@ use ferrex_sources::{
     offer::Release,
 };
 use sqlx::PgPool;
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 use uuid::Uuid;
 
 /// A title that a file belongs to, and all files that can play it.
@@ -132,6 +134,59 @@ pub async fn of_film(
     plays: Uuid,
 ) -> Result<Vec<TitleSource>> {
     sources(pool, film, true, plays, None).await
+}
+
+/// The file that a film or an episode goes by, and the origin that has it.
+/// `None` for anything else, and for a title that somebody may not see.
+pub async fn file_of(
+    pool: &PgPool,
+    corpus: &AuthorizedCorpus,
+    title: Uuid,
+) -> Result<Option<(Uuid, Option<Uuid>)>> {
+    let file = sqlx::query!(
+        r#"
+        SELECT file.id AS "id!", file.origin_id
+        FROM (
+            SELECT file_id FROM ferrex.movie_references WHERE id = $1
+            UNION ALL
+            SELECT file_id FROM ferrex.episode_references WHERE id = $1
+        ) title
+        JOIN ferrex.media_files file ON file.id = title.file_id
+        WHERE file.library_id = ANY($2)
+        "#,
+        title,
+        &libraries(corpus),
+    );
+    let file = file.fetch_optional(pool).await?;
+    Ok(file.map(|file| (file.id, file.origin_id)))
+}
+
+/// Who has the episodes of a season or a series that somebody may see. `None`
+/// is this server itself.
+pub async fn have_episodes(
+    pool: &PgPool,
+    corpus: &AuthorizedCorpus,
+    of: Uuid,
+) -> Result<HashSet<Option<Uuid>>> {
+    let have = sqlx::query_scalar!(
+        "SELECT DISTINCT file.origin_id
+         FROM ferrex.episode_references episode
+         JOIN ferrex.media_files file ON file.id = episode.file_id
+         WHERE (episode.series_id = $1 OR episode.season_id = $1)
+           AND file.library_id = ANY($2)
+           AND file.is_available AND file.tombstoned_at IS NULL",
+        of,
+        &libraries(corpus),
+    );
+    Ok(have.fetch_all(pool).await?.into_iter().collect())
+}
+
+fn libraries(corpus: &AuthorizedCorpus) -> Vec<Uuid> {
+    corpus
+        .library_ids()
+        .iter()
+        .map(LibraryId::to_uuid)
+        .collect()
 }
 
 async fn sources(

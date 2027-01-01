@@ -129,6 +129,15 @@ impl Choosing {
         own.or_else(other).map_or(self.asked, |one| one.file)
     }
 
+    /// The file that plays if the viewer opens the title now, as far as that
+    /// is known without a look into any of them.
+    pub fn opens(&self, rests: impl Fn(Uuid) -> bool) -> Uuid {
+        match self.next(rests) {
+            Step::Play(file) => file,
+            _ => self.usual(),
+        }
+    }
+
     /// Whether nobody knows yet if the file that the app names has the cut in
     /// whose middle the viewer is.
     fn is_open(&self) -> bool {

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT file.origin_id\n         FROM ferrex.episode_references episode\n         JOIN ferrex.media_files file ON file.id = episode.file_id\n         WHERE (episode.series_id = $1 OR episode.season_id = $1)\n           AND file.library_id = ANY($2)\n           AND file.is_available AND file.tombstoned_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "origin_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "af20b1579f92c889c1ffbb957b66236bc3b8142c32c47f979049ecddd2827808"
+}

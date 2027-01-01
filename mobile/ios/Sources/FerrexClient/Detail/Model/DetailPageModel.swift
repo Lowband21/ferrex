@@ -50,6 +50,8 @@ final class DetailPageModel {
     private(set) var status: String?
     /// Rust's item note for a movie or episode, else series or season counts.
     private(set) var watchSummary: DetailWatchSummary?
+    /// Which source plays the title, as the server said it last.
+    private(set) var playsFrom: PlaysFrom?
     /// The launch gate is open, so card Play buttons can start (D8).
     private(set) var canLaunch = true
     /// Why card Play buttons cannot start, in Rust's launch-gate copy.
@@ -82,8 +84,9 @@ final class DetailPageModel {
 
     // MARK: Loading
 
-    /// Reads the record and shows it, then reads its watch state. A failed
-    /// re-read keeps the shown record and marks it stale (DET-06).
+    /// Reads the record and shows it, then reads its watch state and which
+    /// source plays it. A failed re-read keeps the shown record and marks it
+    /// stale (DET-06).
     func load() async {
         generation += 1
         let current = generation
@@ -108,7 +111,16 @@ final class DetailPageModel {
         refresh()
         phase = .ready
         if case .missing? = record { return }
+        async let source: Void = readSource()
         await reloadWatch(current)
+        await source
+    }
+
+    /// Asks which source plays the title. Without an answer the last one stays.
+    func readSource() async {
+        let current = generation
+        guard let from = await services.records.playsFrom(item), current == generation else { return }
+        playsFrom = from
     }
 
     private func reloadWatch(_ current: Int) async {

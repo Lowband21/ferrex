@@ -50,6 +50,7 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | v1::media::item::PROGRESS
                 | v1::media::item::IS_COMPLETED
                 | v1::media::item::TRAILERS
+                | v1::media::item::FROM
                 | v1::images::IID_ITEM
                 | v1::images::BLOB_ITEM
                 | v1::images::EVENTS
@@ -178,8 +179,9 @@ mod scan_recovery_tests {
     }
 
     #[test]
-    fn pin_viewing_hears_of_trailers() {
+    fn pin_viewing_hears_of_trailers_and_sources() {
         assert!(permits(&Method::GET, v1::media::item::TRAILERS));
+        assert!(permits(&Method::GET, v1::media::item::FROM));
     }
 
     #[test]

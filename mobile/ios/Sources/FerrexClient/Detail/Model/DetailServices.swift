@@ -14,6 +14,12 @@ import FerrexPresentationCore
 @MainActor
 protocol DetailRecordSource: AnyObject {
     func record(for item: ItemKey) async -> DetailRecordLoad
+    /// Which source plays a title. Nil when nobody said it, as with an older server.
+    func playsFrom(_ item: ItemKey) async -> PlaysFrom?
+}
+
+extension DetailRecordSource {
+    func playsFrom(_ item: ItemKey) async -> PlaysFrom? { nil }
 }
 
 /// Which watch record a command targets.

@@ -59,6 +59,14 @@ final class LiveDetailRecords: DetailRecordSource {
         return await seriesItem(item.kind, media, series: series, library: library, scope: scope, data: data)
     }
 
+    /// A failure says nothing about the session: the page only leaves the line out.
+    func playsFrom(_ item: ItemKey) async -> PlaysFrom? {
+        guard let data, let session = data.featureSession, let media = LibraryIdentity.canonical(item.media) else { return nil }
+        let request = NativeRequest(path: "api/v1/media/\(media)/from", evidence: [], maximumResponseBytes: 16 << 10)
+        guard let answer = try? await data.send(request), answer.isSuccess, data.featureSession == session else { return nil }
+        return try? answer.decodeEnvelope(PlaysFrom.self)
+    }
+
     private func movie(_ item: ItemKey, media: String, scope: LibraryScope, data: LiveClientData) async -> DetailRecordLoad {
         let session = data.featureSession
         if let library = item.library.flatMap(LibraryIdentity.canonical),

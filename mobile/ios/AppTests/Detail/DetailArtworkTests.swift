@@ -27,7 +27,7 @@ final class FixtureDetailImageSource: DetailImageSource {
 }
 
 /// Artwork through the protocol-typed source, the environment that carries
-/// it, and the pages rendering on fixtures.
+/// it, the pages rendering on fixtures, and the source under a title's genres.
 final class DetailArtworkTests: XCTestCase {
     private typealias F = DetailFixtures
 
@@ -78,5 +78,54 @@ final class DetailArtworkTests: XCTestCase {
         unavailable.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         unavailable.view.layoutIfNeeded()
         XCTAssertEqual(unavailable.view.bounds.width, 390)
+    }
+
+    @MainActor
+    func testTheSourceHasItsOwnLineAndIsNeverCut() async throws {
+        var film = F.movie
+        film.poster = nil
+        let model = DetailHarness([.loaded(.movie(film), freshness: .fresh)]).model(F.movieItem)
+        await model.load()
+        let content = try XCTUnwrap(model.content)
+        func height(_ from: PlaysFrom?, _ text: DynamicTypeSize = .large) -> CGFloat {
+            let page = DetailIdentity(content: content, images: nil, playsFrom: from).dynamicTypeSize(text)
+            return UIHostingController(rootView: page).sizeThatFits(in: CGSize(width: 288, height: 4_000)).height
+        }
+        for text in [DynamicTypeSize.large, .accessibility5] {
+            let nothing = height(nil, text), line = height(PlaysFrom(words: "From Bob"), text)
+            XCTAssertEqual(height(PlaysFrom(), text), nothing, "A file of this server says nothing")
+            XCTAssertGreaterThan(line, nothing + 12)
+            let long = PlaysFrom(words: "The films and series of my parents in Hamburg do not answer", isAway: true)
+            XCTAssertGreaterThan(height(long, text), line + 12, "A long name goes on in the next line")
+        }
+    }
+
+    @MainActor
+    func testASourceThatDoesNotAnswerStandsOutUntilTheServerIsBackAndSaysMore() async throws {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
+        harness.records.sources = [PlaysFrom(words: "North TV does not answer", isAway: true), PlaysFrom(words: "From North TV")]
+        let environment = DetailEnvironment(services: harness.services, images: FixtureDetailImageSource([:]))
+        let screen = LookScreen(DetailPageHost(item: F.movieItem, environment: environment).preferredColorScheme(.dark))
+        defer { screen.close() }
+        /// Nothing else on this page is amber: much red and hardly any blue.
+        func warnings() async -> Int {
+            let pixels = await screen.still()
+            return (0..<pixels.width * pixels.height).filter { at in
+                let color = pixels.color(x: at % pixels.width, y: at / pixels.width)
+                return color[0] > 130 && color[2] * 3 < color[0]
+            }.count
+        }
+        await screen.settle()
+        let away = await warnings()
+        XCTAssertGreaterThan(away, 60)
+
+        harness.readiness.readiness = Readiness(networkActions: false, networkMessage: "Reconnecting", substrate: true)
+        await screen.settle(0.3)
+        XCTAssertEqual(harness.records.asked.count, 1, "Nobody can ask now")
+        harness.readiness.readiness = F.online
+        await screen.settle(0.3)
+        XCTAssertEqual(harness.records.asked.count, 2)
+        let back = await warnings()
+        XCTAssertLessThan(back, away / 4)
     }
 }

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT file.id AS \"id!\", file.origin_id\n        FROM (\n            SELECT file_id FROM ferrex.movie_references WHERE id = $1\n            UNION ALL\n            SELECT file_id FROM ferrex.episode_references WHERE id = $1\n        ) title\n        JOIN ferrex.media_files file ON file.id = title.file_id\n        WHERE file.library_id = ANY($2)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "origin_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "4ce79ee73315ea1f5ba75cf3a8661b1ad52b4ec36645f1afd0cc80ebd9109995"
+}

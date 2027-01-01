@@ -205,6 +205,7 @@ pub mod v1 {
             pub const COMPLETE: &str = v1_path!("/media/{id}/complete");
             pub const IS_COMPLETED: &str = v1_path!("/media/{id}/is-completed");
             pub const TRAILERS: &str = v1_path!("/media/{id}/trailers");
+            pub const FROM: &str = v1_path!("/media/{id}/from");
         }
     }
 

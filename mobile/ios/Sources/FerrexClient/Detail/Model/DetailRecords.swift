@@ -44,6 +44,27 @@ struct DetailRelatedTitle: Hashable, Sendable {
     var title: String? = nil
 }
 
+/// Which source plays a title, in the server's own words. Without words it plays from a file of
+/// this server.
+struct PlaysFrom: Hashable, Sendable {
+    var words: String? = nil
+    /// The source does not answer, or this account may not use it.
+    var isAway = false
+}
+
+extension PlaysFrom: Decodable {
+    private enum Part: String, CodingKey {
+        case words
+        case isAway = "is_away"
+    }
+
+    init(from decoder: any Decoder) throws {
+        let parts = try decoder.container(keyedBy: Part.self)
+        words = try parts.decodeIfPresent(String.self, forKey: .words)
+        isAway = try parts.decodeIfPresent(Bool.self, forKey: .isAway) ?? false
+    }
+}
+
 /// The media file a movie or episode plays, as library sync describes it: the
 /// file the ticket and stream name, and the facts Rust picks its engine from.
 struct DetailPlaybackFile: Hashable, Sendable {

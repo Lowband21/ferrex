@@ -21,7 +21,11 @@ struct DetailPageHost: View {
         let model = holder.model(item: item, services: environment.services)
         DetailScreen(model: model, images: environment.images)
             .task { await model.load() }
-            .onChange(of: environment.services.readiness.readiness) { model.refresh() }
+            .onChange(of: environment.services.readiness.readiness) { was, now in
+                model.refresh()
+                // A source can go or come back while nobody can ask the server.
+                if now.networkActions, !was.networkActions { Task { await model.readSource() } }
+            }
             .onChange(of: environment.services.changes?.revision) { _, _ in
                 Task { await model.load() }
             }
@@ -167,8 +171,8 @@ struct DetailScreen: View {
                             Color.clear.frame(height: 52)
                         }
                         VStack(alignment: .leading, spacing: 18) {
-                            DetailIdentity(content: content, images: images, connections: .detail(model.item),
-                                           posterWidth: viewport.height < 420 ? 76 : 92)
+                            DetailIdentity(content: content, images: images, playsFrom: model.playsFrom,
+                                           connections: .detail(model.item), posterWidth: viewport.height < 420 ? 76 : 92)
                                 .onGeometryChange(for: Bool.self) { frame in
                                     frame.frame(in: .scrollView).minY < 44
                                 } action: { compactHeader = $0 }
@@ -402,10 +406,11 @@ struct DetailHeroView: View {
     }
 }
 
-/// Poster (or an episode's still) beside the title, subtitle and metadata.
+/// Poster (or an episode's still) beside the title, subtitle, metadata and source.
 struct DetailIdentity: View {
     let content: DetailContent
     let images: (any DetailImageSource)?
+    var playsFrom: PlaysFrom? = nil
     var connections: ShellRoute? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     /// Fixed artwork width, as Android's; text grows, the poster does not.
@@ -450,9 +455,22 @@ struct DetailIdentity: View {
                         .font(.footnote)
                         .foregroundStyle(DetailPalette.muted)
                 }
+                if let source = playsFrom, let words = source.words {
+                    sourceLine(words, isAway: source.isAway)
+                        .font(.footnote)
+                        .foregroundStyle(source.isAway ? DetailPalette.warning : DetailPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(words)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// A source that is away has a sign before its words.
+    private func sourceLine(_ words: String, isAway: Bool) -> Text {
+        let words = Text(verbatim: words)
+        return isAway ? Text("\(Image(systemName: "exclamationmark.triangle"))\u{00A0}\(words)") : words
     }
 
     /// `2024 · 112 min · PG-13 · ★ 7.4`, each fact in its tone.

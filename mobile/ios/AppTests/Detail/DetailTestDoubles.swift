@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import FerrexPresentationCore
 @testable import FerrexClient
 
@@ -10,6 +11,9 @@ final class FakeDetailRecords: DetailRecordSource {
     /// Loads to return in order; the last one repeats.
     var loads: [DetailRecordLoad]
     private(set) var requested: [ItemKey] = []
+    /// What the server says about the source, in order; the last one repeats.
+    var sources: [PlaysFrom?] = [nil]
+    private(set) var asked: [ItemKey] = []
 
     init(_ loads: [DetailRecordLoad]) {
         self.loads = loads
@@ -18,6 +22,11 @@ final class FakeDetailRecords: DetailRecordSource {
     func record(for item: ItemKey) async -> DetailRecordLoad {
         requested.append(item)
         return loads.count > 1 ? loads.removeFirst() : loads[0]
+    }
+
+    func playsFrom(_ item: ItemKey) async -> PlaysFrom? {
+        asked.append(item)
+        return sources.count > 1 ? sources.removeFirst() : sources[0]
     }
 }
 
@@ -96,6 +105,7 @@ final class FakeDetailNavigator: DetailNavigating {
 }
 
 @MainActor
+@Observable
 final class FakeDetailReadiness: DetailReadinessProviding {
     var readiness = DetailFixtures.online
 }

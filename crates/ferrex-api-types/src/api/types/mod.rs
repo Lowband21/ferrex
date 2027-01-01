@@ -22,6 +22,7 @@ pub mod media_progress;
 pub mod media_repo_sync;
 pub mod playback;
 pub mod playback_defaults;
+pub mod plays_from;
 pub mod responses;
 pub mod scan;
 pub mod search;
