@@ -1,0 +1,18 @@
+[package]
+name = "ferrex-tv-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Single-window Iced runner on SDL2 and OpenGL ES"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+glow = "0.16"
+iced_program = { git = "https://github.com/Lowband21/iced-ferrex.git" }
+iced_wgpu = { git = "https://github.com/Lowband21/iced-ferrex.git", features = ["image", "batch"] }
+libloading = "0.8"
+log.workspace = true
+pollster = "0.4"
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "gles"] }

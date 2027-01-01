@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Exercise the actual Linux player on a CPU, without a desktop session.
+set -euo pipefail
+case ${1:-all} in
+    --pages|--service|all) ;;
+    *) echo "usage: $0 [--pages|--service]" >&2; exit 2 ;;
+esac
+work=$(mktemp -d)
+pg=
+finish() {
+    if [[ -n $pg ]]; then
+        just sqlx-db-stop || true
+        rm -rf "$pg"
+    fi
+    rm -rf "$work"
+}
+trap finish EXIT
+export SQLX_OFFLINE=true RUST_TEST_THREADS=1 TOKIO_WORKER_THREADS=3 RUST_MIN_STACK=33554432
+cargo build --locked -p ferrex-player --no-default-features --features tv-shell-qa
+FERREX_TV_CLIENT_BINARY=$(realpath "${CARGO_TARGET_DIR:-target}/debug/ferrex-player")
+export FERREX_TV_CLIENT_BINARY
+test -x "$FERREX_TV_CLIENT_BINARY"
+pin=github:NixOS/nixpkgs/9ae611a455b90cf061d8f332b977e387bda8e1ca
+output() { nix build --no-link --print-out-paths "$pin#$1"; }
+sdllib=$(output SDL2)
+gl=$(output libglvnd)
+mesa=$(output mesa)
+export LD_LIBRARY_PATH="$gl/lib:$sdllib/lib:$mesa/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBGL_DRIVERS_PATH="$mesa/lib/dri" __EGL_VENDOR_LIBRARY_DIRS="$mesa/share/glvnd/egl_vendor.d"
+export EGL_PLATFORM=surfaceless SDL_VIDEODRIVER=offscreen SDL_VIDEO_DRIVER=offscreen
+export LIBGL_ALWAYS_SOFTWARE=1 MESA_GLES_VERSION_OVERRIDE=3.2 WGPU_BACKEND=gl
+unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
+export XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/runtime"
+frames="$XDG_DATA_HOME/tv-exercise"
+mkdir -m 700 -p "$XDG_CONFIG_HOME" "$frames" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
+
+if [[ ${1:-} != --service ]]; then
+    for page in SignIn TenFootDetail TenFootSeriesDetail TenFootEpisodeDetail \
+                TenFootSeasonDetailScrolled TenFootChannelsBrowse TenFootChannelsCreate \
+                TenFootChannelsLineup TenFootChannelsTurn TenFootHome; do
+        echo "TV exercise $page"
+        FERREX_TV_QA="$page" FERREX_SERVER_URL=http://127.0.0.1:9 \
+          RUST_LOG=error,ferrex_tv_shell=info timeout -k 5s 120s "$FERREX_TV_CLIENT_BINARY" --10ft
+        test -s "$frames/$page.png"
+    done
+    for page in HomeScrolled SearchTyped HomeRestored HomeTop; do test -s "$frames/$page.png"; done
+    if cmp -s "$frames/HomeScrolled.png" "$frames/SearchTyped.png"; then exit 1; fi
+fi
+if [[ ${1:-} != --pages ]]; then
+    FERREX_TV_QR_SCANNER="$(output zbar.out)/bin/zbarimg"
+    export FERREX_TV_QR_SCANNER
+    test -x "$FERREX_TV_QR_SCANNER"
+    # The sign-in proof starts with no cache, selected endpoint, credentials
+    # or screenshots from the synthetic cases above.
+    export XDG_DATA_HOME="$work/service" XDG_CONFIG_HOME="$work/service-config"
+    export XDG_CACHE_HOME="$work/service-cache" XDG_STATE_HOME="$work/service-state"
+    frames="$XDG_DATA_HOME/tv-exercise"
+    mkdir -m 700 -p "$frames" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+    pg=$(mktemp -d /tmp/fx-db.XXXXXXXX)
+    export FERREX_SQLX_DB_STATE_DIR="$pg" FERREX_SQLX_DB_ENV_FILE="$pg/env"
+    just sqlx-db-migrate
+    source "$pg/env"
+    SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL_ADMIN" cargo test --locked -p ferrex-server --test tv_authorization_routes \
+        -- --ignored --exact tv_shell_sign_in_to_a_film --nocapture
+    for page in Pair Library Movie LibraryRestored; do test -s "$frames/$page.png"; done
+fi

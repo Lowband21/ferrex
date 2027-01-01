@@ -3586,6 +3586,7 @@ dependencies = [
 name = "ferrex-player-app"
 version = "0.1.2-alpha"
 dependencies = [
+ "anyhow",
  "ash",
  "chrono",
  "env_logger",
@@ -3599,6 +3600,7 @@ dependencies = [
  "ferrex-player-playback",
  "ferrex-player-repository",
  "ferrex-player-ui",
+ "ferrex-tv-shell",
  "iced",
  "iced_aw",
  "iced_runtime",
@@ -4123,6 +4125,20 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "ferrex-tv-shell"
+version = "0.1.2-alpha"
+dependencies = [
+ "anyhow",
+ "glow",
+ "iced_program",
+ "iced_wgpu",
+ "libloading",
+ "log",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]

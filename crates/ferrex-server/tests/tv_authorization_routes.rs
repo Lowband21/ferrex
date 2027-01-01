@@ -437,3 +437,155 @@ async fn player_phone_cancelled(pool: PgPool) -> Result<()> {
 async fn player_phone_lost_delivery(pool: PgPool) -> Result<()> {
     television_login(pool, PhoneCase::LostDelivery).await
 }
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "fixtures/home_rows.rs"]
+mod home;
+
+#[cfg(target_os = "linux")]
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "scripts/qa/tv-shell supplies the native TV client, isolated profile and QR scanner"]
+async fn tv_shell_sign_in_to_a_film(pool: PgPool) -> Result<()> {
+    use anyhow::{Context, ensure};
+    use ferrex_core::api::types::content_access::UpdateContentAccessRequest;
+    use ferrex_model::LibraryId;
+    use std::{env, path::PathBuf, time::Duration};
+    use tokio::{
+        process::Command,
+        time::{sleep, timeout},
+    };
+
+    let binary = env::var_os("FERREX_TV_CLIENT_BINARY").context("TV client")?;
+    let scanner = env::var_os("FERREX_TV_QR_SCANNER").context("QR scanner")?;
+    let frames = PathBuf::from(
+        env::var_os("XDG_DATA_HOME").context("Isolated profile")?,
+    )
+    .join("tv-exercise");
+    ensure!(
+        frames.is_dir() && !frames.join("Pair.png").exists(),
+        "Use a fresh TV profile"
+    );
+
+    let (s, state, _temp) = server(pool.clone(), true).await?;
+    let (user, token) =
+        common::create_test_account(&s, &state, "tv_viewer").await?;
+    common::give_role(&state, user, "admin").await?;
+    let libraries = home::Libraries::new();
+    home::seed(&pool, libraries, 8, 0, false).await?;
+    state
+        .unit_of_work()
+        .content_access
+        .update_policy(
+            user,
+            user,
+            UpdateContentAccessRequest {
+                expected_revision: 1,
+                all_libraries: false,
+                library_ids: vec![LibraryId(libraries.movies)],
+            },
+        )
+        .await?;
+    home::movie_progress(
+        &pool,
+        user,
+        home::id(1),
+        600.,
+        7200.,
+        chrono::Utc::now().timestamp(),
+        0,
+    )
+    .await?;
+    home::refresh(&pool).await?;
+    let caps: Value = s.get("/api/v1/auth/tv/capabilities").await.json();
+    let server_id = caps["data"]["server_id"]
+        .as_str()
+        .context("Server identity")?;
+
+    let mut player = Command::new(binary)
+        .arg("--10ft")
+        .env(
+            "FERREX_SERVER_URL",
+            s.server_address().context("HTTP listener")?.to_string(),
+        )
+        .env("FERREX_TV_QA", "service")
+        .env("RUST_LOG", "error,ferrex_tv_shell=info")
+        .kill_on_drop(true)
+        .spawn()?;
+
+    // Scan the displayed pixels. No side channel between UI state and the phone.
+    // Keep the invite, challenge and approval credentials out of the log.
+    let code = timeout(Duration::from_secs(55), async {
+        let pair = frames.join("Pair.png");
+        loop {
+            ensure!(
+                player.try_wait()?.is_none(),
+                "TV player exited before sign-in"
+            );
+            if pair.is_file() {
+                let scan = Command::new(&scanner)
+                    .args(["--quiet", "--raw"])
+                    .arg(&pair)
+                    .output()
+                    .await?;
+                if scan.status.success() {
+                    let link = url::Url::parse(
+                        std::str::from_utf8(&scan.stdout)?.trim(),
+                    )?;
+                    ensure!(
+                        link.scheme() == "ferrex"
+                            && link.host_str() == Some("tv-authorize"),
+                        "Wrong QR type"
+                    );
+                    let field = |name: &str| {
+                        link.query_pairs()
+                            .find(|(k, _)| k == name)
+                            .map(|(_, v)| v.into_owned())
+                    };
+                    ensure!(
+                        field("server_id").as_deref() == Some(server_id),
+                        "Wrong QR server"
+                    );
+                    let code =
+                        field("code").context("Missing approval code")?;
+                    ensure!(code.len() == 8, "Bad approval code length");
+                    break Ok::<_, anyhow::Error>(code);
+                }
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .context("Scanning TV invite")??;
+    let full = format!("Bearer {token}");
+    let reply = s
+        .post("/api/v1/auth/tv/review")
+        .add_header("authorization", &full)
+        .json(&json!({"code":code}))
+        .await;
+    reply.assert_status_ok();
+    let review: TvReview =
+        serde_json::from_value(reply.json::<Value>()["data"].clone())?;
+    let id = review.status.challenge_id;
+    s.post(&format!("/api/v1/auth/tv/requests/{id}/decision"))
+        .add_header("authorization", &full)
+        .json(&TvDecision {
+            decision_id: Uuid::now_v7(),
+            expected_revision: review.status.revision,
+            request_digest: review.request_digest,
+            review_handle: review.review_handle,
+            approve: true,
+        })
+        .await
+        .assert_status_ok();
+    eprintln!("Phone decoded and approved the TV invite");
+    let status = timeout(Duration::from_secs(60), player.wait()).await??;
+    ensure!(status.success(), "TV player exited with {status}");
+    for label in ["SignIn", "Pair", "Library", "Movie", "LibraryRestored"] {
+        ensure!(
+            frames.join(format!("{label}.png")).metadata()?.len() > 1000,
+            "Missing TV frame {label}"
+        );
+    }
+    Ok(())
+}

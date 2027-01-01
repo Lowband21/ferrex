@@ -65,6 +65,8 @@ mod steamos_display;
 mod steamos_host;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 mod steamos_identity;
+#[cfg(all(feature = "tv-shell", not(feature = "mpv-vulkan-composited")))]
+mod television;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 mod wayland_color;
 #[cfg(all(
@@ -202,6 +204,11 @@ fn run_standard(config: AppConfig) -> crate::Result {
     let tenfoot_enabled = config.tenfoot_enabled();
     if tenfoot_enabled {
         log::info!("10-foot mode enabled via --10ft or FERREX_10FT=1");
+        #[cfg(all(
+            feature = "tv-shell",
+            not(feature = "mpv-vulkan-composited")
+        ))]
+        return television::run(config);
     }
     let boot_config = config.clone();
 
@@ -237,7 +244,7 @@ fn daemon_boot(
     config: &AppConfig,
     tenfoot_enabled: bool,
 ) -> (State, Task<DomainMessage>) {
-    let (mut state, boot_task) =
+    let (state, boot_task) =
         if let Some(preview) = config.design_preview.as_ref() {
             crate::design_preview::boot(config, preview)
         } else {
@@ -271,6 +278,15 @@ fn daemon_boot(
             }
         };
 
+    open_main(config, tenfoot_enabled, state, boot_task)
+}
+
+fn open_main(
+    config: &AppConfig,
+    tenfoot_enabled: bool,
+    mut state: State,
+    boot_task: Task<DomainMessage>,
+) -> (State, Task<DomainMessage>) {
     let (size, _placement) =
         if let Some(preview) = config.design_preview.as_ref() {
             (preview.viewport, None)

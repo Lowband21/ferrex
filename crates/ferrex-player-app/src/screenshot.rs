@@ -1018,7 +1018,7 @@ fn write_capture(
     })
 }
 
-fn write_png(
+pub(crate) fn write_png(
     path: &Path,
     screenshot: &window::Screenshot,
 ) -> Result<(), ScreenshotError> {

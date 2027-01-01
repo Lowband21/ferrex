@@ -24,6 +24,7 @@ missing_docs = "allow"
 missing_debug_implementations = "warn"
 
 [dependencies]
+anyhow = { workspace = true, optional = true }
 ferrex-design = { workspace = true }
 ash = { version = "0.38", default-features = false, features = ["debug"], optional = true }
 ferrex-core = { path = "../ferrex-core", default-features = false, features = [
@@ -36,6 +37,8 @@ ferrex-player-mpv = { workspace = true, optional = true }
 ferrex-player-playback = { workspace = true, optional = true }
 ferrex-player-repository = { workspace = true }
 ferrex-player-ui = { workspace = true }
+
+ferrex-tv-shell = { path = "../ferrex-tv-shell", optional = true }
 
 # Runtime application shell
 iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = [
@@ -119,6 +122,8 @@ wayland-protocols = { version = "0.32.13", features = ["client", "staging"], opt
 discovery-diagnostics = ["ferrex-player-ui/discovery-diagnostics"]
 default = ["desktop-integration"]
 desktop-integration = ["ferrex-player-ui/desktop-integration"]
+tv-shell = ["dep:ferrex-tv-shell"]
+tv-shell-qa = ["tv-shell", "dep:anyhow"]
 mpv = ["ferrex-player-ui/mpv"]
 mpv-vulkan-composited = [
     "iced_winit/x11",

@@ -36,6 +36,8 @@ ferrex-player-app = { workspace = true }
 discovery-diagnostics = ["ferrex-player-app/discovery-diagnostics"]
 default = ["desktop-integration"]
 desktop-integration = ["ferrex-player-app/desktop-integration"]
+tv-shell = ["ferrex-player-app/tv-shell"]
+tv-shell-qa = ["tv-shell", "ferrex-player-app/tv-shell-qa"]
 mpv = ["ferrex-player-app/mpv"]
 mpv-vulkan-composited = ["mpv", "ferrex-player-app/mpv-vulkan-composited"]
 iced_tester = ["ferrex-player-app/iced_tester"]
