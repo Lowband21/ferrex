@@ -11,15 +11,15 @@ pub struct LocalImage {
     pub preview: Handle,
 }
 pub async fn pick() -> Result<Option<LocalImage>, String> {
-    let Some(file) = rfd::AsyncFileDialog::new()
-        .set_title("Choose artwork")
-        .add_filter("Images", &["jpg", "jpeg", "png", "webp"])
-        .pick_file()
-        .await
+    let Some(path) = crate::common::file_dialog::open(
+        "Choose artwork",
+        "Images",
+        &["jpg", "jpeg", "png", "webp"],
+    )
+    .await
     else {
         return Ok(None);
     };
-    let path = file.path().to_owned();
     tokio::task::spawn_blocking(move || read(&path))
         .await
         .map_err(|_| "Couldn’t open this image.".to_string())?

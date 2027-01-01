@@ -28,11 +28,11 @@ pub struct Packet {
 /// Describing a subscription does not open devices. Only the runtime-created
 /// stream starts the worker, which is retired and joined when that stream drops.
 pub fn subscription() -> Subscription<Packet> {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "desktop-integration"))]
     {
         Subscription::run(|| Worker::start(native::run))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(target_os = "linux", feature = "desktop-integration")))]
     {
         Subscription::none()
     }
@@ -237,7 +237,7 @@ impl Drop for Worker {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop-integration"))]
 mod native {
     use super::*;
     use evdev::{

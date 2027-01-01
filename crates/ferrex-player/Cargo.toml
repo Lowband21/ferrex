@@ -34,7 +34,8 @@ ferrex-player-app = { workspace = true }
 [features]
 # Opt-in private diagnostics; never enabled by the normal player package.
 discovery-diagnostics = ["ferrex-player-app/discovery-diagnostics"]
-default = []
+default = ["desktop-integration"]
+desktop-integration = ["ferrex-player-app/desktop-integration"]
 mpv = ["ferrex-player-app/mpv"]
 mpv-vulkan-composited = ["mpv", "ferrex-player-app/mpv-vulkan-composited"]
 iced_tester = ["ferrex-player-app/iced_tester"]

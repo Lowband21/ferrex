@@ -117,7 +117,8 @@ wayland-protocols = { version = "0.32.13", features = ["client", "staging"], opt
 [features]
 # Opt-in private diagnostics; never enabled by the normal player package.
 discovery-diagnostics = ["ferrex-player-ui/discovery-diagnostics"]
-default = []
+default = ["desktop-integration"]
+desktop-integration = ["ferrex-player-ui/desktop-integration"]
 mpv = ["ferrex-player-ui/mpv"]
 mpv-vulkan-composited = [
     "iced_winit/x11",

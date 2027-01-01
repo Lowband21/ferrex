@@ -440,23 +440,24 @@ async fn save(
     api: Arc<dyn ApiService>,
     file: Download,
 ) -> Result<bool, String> {
-    let dialog = rfd::AsyncFileDialog::new()
-        .set_title("Save")
-        .set_file_name(&file.name);
-    let Some(place) = dialog.save_file().await else {
+    let Some(place) =
+        crate::common::file_dialog::save("Save", &file.name, None).await
+    else {
         return Ok(false);
     };
-    let saved = api.download(&file.path, place.path().to_owned()).await;
+    let saved = api.download(&file.path, place).await;
     saved.map(|()| true).map_err(|error| error.to_string())
 }
 
 /// Lets somebody choose a file, and sends it to the server.
 async fn bring(api: Arc<dyn ApiService>, path: String) -> Option<Answer> {
-    let dialog = rfd::AsyncFileDialog::new()
-        .set_title("Choose a backup")
-        .add_filter("Backups", &["tar"]);
-    let file = dialog.pick_file().await?;
-    let reply = api.upload(&path, file.path().to_owned()).await;
+    let file = crate::common::file_dialog::open(
+        "Choose a backup",
+        "Backups",
+        &["tar"],
+    )
+    .await?;
+    let reply = api.upload(&path, file).await;
     Some(match reply {
         Ok(reply) => {
             let body = String::from_utf8_lossy(&reply.body).into_owned();

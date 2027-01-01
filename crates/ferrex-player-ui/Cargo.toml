@@ -120,7 +120,7 @@ log = { workspace = true }
 env_logger = "0.11"
 
 # File dialogs
-rfd = "0.16"
+rfd = { version = "0.16", optional = true }
 
 # Regular expressions
 regex.workspace = true
@@ -200,16 +200,18 @@ num-bigint = "0.4.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Native gamepad producer: synchronous, explicitly nonblocking, no helper threads.
-evdev = { version = "=0.13.2", default-features = false }
-udev = { version = "=0.9.3", default-features = false }
+evdev = { version = "=0.13.2", default-features = false, optional = true }
+udev = { version = "=0.9.3", default-features = false, optional = true }
 # The network monitor portal (D6 NetworkAvailable). rfd already builds it, on
 # the async-std runtime its default features choose.
-ashpd = { version = "=0.11.1", default-features = false, features = ["async-std"] }
+ashpd = { version = "=0.11.1", default-features = false, features = ["async-std"], optional = true }
 
 [features]
 # Opt-in private diagnostics; never enabled by the normal player package.
 discovery-diagnostics = ["ferrex-player-api/discovery-diagnostics"]
-default = []
+default = ["desktop-integration"]
+# Embedded Linux has neither the desktop portals nor a udev socket.
+desktop-integration = ["dep:rfd", "dep:evdev", "dep:udev", "dep:ashpd"]
 mpv = ["ferrex-player-playback/mpv","ferrex-player-console/mpv"]
 mpv-vulkan-composited = [
     "mpv",

@@ -59,6 +59,16 @@
           };
         };
 
+      webosFor =
+        system:
+        let
+          pkgs = import nixpkgs {
+            inherit system;
+            overlays = [ rust-overlay.overlays.default ];
+          };
+        in
+        import ./nix/webos { inherit pkgs; };
+
       # libmpv linked into Ferrex must use mpv's LGPL source profile. The
       # nixpkgs default enables GPL code and GPL FFmpeg options, which is valid
       # for the standalone player but not for this permissively licensed app.
@@ -1486,8 +1496,10 @@
           server = serverShell;
         }
         // pkgs.lib.optionalAttrs (system == "x86_64-linux") (windowsFor system).shells
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") (webosFor system).shells
       );
 
       legacyPackages.x86_64-linux.windows = windowsFor "x86_64-linux";
+      legacyPackages.x86_64-linux.webos = webosFor "x86_64-linux";
     };
 }

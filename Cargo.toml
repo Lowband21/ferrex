@@ -153,10 +153,12 @@ version = "0.1.2-alpha"
 
 [workspace.dependencies.ferrex-player-app]
 path = "crates/ferrex-player-app"
+default-features = false
 version = "0.1.2-alpha"
 
 [workspace.dependencies.ferrex-player-ui]
 path = "crates/ferrex-player-ui"
+default-features = false
 version = "0.1.2-alpha"
 
 [workspace.dependencies.ferrexctl]

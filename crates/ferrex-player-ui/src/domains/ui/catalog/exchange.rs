@@ -193,16 +193,16 @@ async fn run(
 }
 
 async fn pick(connection: CatalogConnection, library: String) -> Event {
-    let Some(file) = rfd::AsyncFileDialog::new()
-        .set_title("Import listening data")
-        .add_filter("Listening archive", &["json"])
-        .pick_file()
-        .await
+    let Some(path) = crate::common::file_dialog::open(
+        "Import listening data",
+        "Listening archive",
+        &["json"],
+    )
+    .await
     else {
         return Event::Canceled;
     };
     let read = tokio::task::spawn_blocking(move || {
-        let path = file.path();
         if !path.is_file() {
             return None;
         }
@@ -231,11 +231,12 @@ async fn pick(connection: CatalogConnection, library: String) -> Event {
 }
 
 async fn export(connection: CatalogConnection, library: String) -> Event {
-    let Some(file) = rfd::AsyncFileDialog::new()
-        .set_title("Save listening data")
-        .set_file_name("listening.json")
-        .save_file()
-        .await
+    let Some(file) = crate::common::file_dialog::save(
+        "Save listening data",
+        "listening.json",
+        None,
+    )
+    .await
     else {
         return Event::Canceled;
     };
@@ -264,7 +265,7 @@ async fn export(connection: CatalogConnection, library: String) -> Event {
         if connection.grant().is_err() {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
-        let mut output = options.open(file.path())?;
+        let mut output = options.open(file)?;
         output.write_all(&data)?;
         output.sync_all()
     })

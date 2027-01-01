@@ -3,6 +3,7 @@
 //! This module provides common functionality used across multiple domains
 
 pub mod controller_input;
+pub(crate) mod file_dialog;
 pub mod focus;
 pub mod gamepad_transport;
 pub mod messages;

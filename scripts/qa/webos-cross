@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# nix develop .#webos-cross -c bash scripts/qa/webos-cross
+set -euo pipefail
+: "${FERREX_WEBOS_TARGET:?Use the webos-cross shell}"
+triple=arm-webos-linux-gnueabi
+out="${CARGO_TARGET_DIR:-target}/$FERREX_WEBOS_TARGET"
+mkdir -p "$out"
+read -ra flags <<< "$CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_RUSTFLAGS"
+rustc --edition 2024 --target "$FERREX_WEBOS_TARGET" -O \
+  -C linker="$triple-clang" "${flags[@]}" nix/webos/probe.rs -o "$out/webos-start"
+"$triple-readelf" -h -l -d "$out/webos-start" > "$out/abi.txt"
+grep -F 'Requesting program interpreter: /lib/ld-linux.so.3' "$out/abi.txt"
+grep 'NEEDED' "$out/abi.txt"
+"$triple-objdump" -d --mcpu=cortex-a15 --disassemble-symbols=ferrex_webos_float "$out/webos-start" > "$out/float.s"
+cat "$out/float.s"
+grep -Eq 'vdiv\.f32' "$out/float.s" || { echo 'ARM VFP is disabled' >&2; exit 1; }
+if grep -q '__aeabi_f' "$out/float.s"; then echo 'software floating point' >&2; exit 1; fi
+webos-run "$out/webos-start"
+if [[ ${1:-} == --startup ]]; then exit 0; fi
+# The queue uses 64 MiB stacks on a many-core host. Two Tokio test
+# runtimes at that size can exhaust a 32-bit address space before bind().
+# Set these limits only in emulated tests and keep protocol deadlines intact.
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_RUNNER="env RUST_MIN_STACK=8388608 TOKIO_WORKER_THREADS=2 RUST_TEST_THREADS=1 timeout --kill-after=5s 180s webos-run"
+cargo test --locked --target "$FERREX_WEBOS_TARGET" --lib --no-fail-fast \
+  -p ferrex-api-types -p ferrex-client-core -p ferrex-remote-core -p ferrex-connect
+cargo build --locked --target "$FERREX_WEBOS_TARGET" --no-default-features -p ferrex-player
+
+# Catch a desktop-only dependency even when its native calls get stripped.
+cargo tree --locked --target "$FERREX_WEBOS_TARGET" --no-default-features \
+  -p ferrex-player -e normal --prefix none > "$out/player-deps"
+if grep -E '^(evdev|udev|libudev-sys|rfd|ashpd) v' "$out/player-deps"; then
+  echo 'Desktop integration enabled for the webOS player' >&2
+  exit 1
+fi
+
+player="$out/debug/ferrex-player"
+"$triple-readelf" -h -l -d "$player" > "$out/player.abi"
+grep -F 'Requesting program interpreter: /lib/ld-linux.so.3' "$out/player.abi"
+grep -E 'Class:.*ELF32|Machine:.*ARM|Flags:|NEEDED' "$out/player.abi"
+if grep -Eq 'hard-float ABI|RPATH|RUNPATH' "$out/player.abi"; then
+  echo 'The player must use the TV ABI and loader' >&2
+  exit 1
+fi
+webos-run -E LD_TRACE_LOADED_OBJECTS=1 "$player" > "$out/player.libs"
+cat "$out/player.libs"
+if grep -q 'not found' "$out/player.libs"; then exit 1; fi

@@ -1563,7 +1563,7 @@ fn first_account(
 /// A Wi-Fi to Ethernet handoff can keep the portal's availability flag
 /// true throughout. Pass on each usable change so a waiting retry and
 /// the direct endpoint can react without waiting for an offline sample.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop-integration"))]
 fn network() -> impl futures::Stream<Item = DomainMessage> {
     use ashpd::desktop::network_monitor::NetworkMonitor;
     use futures::{SinkExt, StreamExt};
@@ -1599,7 +1599,7 @@ fn network() -> impl futures::Stream<Item = DomainMessage> {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", feature = "desktop-integration")))]
 fn network() -> impl futures::Stream<Item = DomainMessage> {
     futures::stream::empty()
 }

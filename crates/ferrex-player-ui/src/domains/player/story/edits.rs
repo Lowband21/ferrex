@@ -82,19 +82,19 @@ async fn export(connection: StoryConnection, id: Uuid) -> ResultOf<Outcome> {
     if bytes.len() > edit::MAX_DOCUMENT {
         return Err(INVALID);
     }
-    let Some(file) = rfd::AsyncFileDialog::new()
-        .set_title("Export story instructions")
-        .set_file_name("story.ferrex.json")
-        .add_filter("Story", &["json"])
-        .save_file()
-        .await
+    let Some(file) = crate::common::file_dialog::save(
+        "Export story instructions",
+        "story.ferrex.json",
+        Some(("Story", &["json"])),
+    )
+    .await
     else {
         return Ok(Outcome::Cancelled);
     };
     if !connection.current() {
         return Err(UNAVAILABLE);
     }
-    let mut output = tokio::fs::File::create_new(file.path())
+    let mut output = tokio::fs::File::create_new(file)
         .await
         .map_err(|_| "Choose a new, writable file for the story.")?;
     output.write_all(&bytes).await.map_err(|_| SAVE_FAILED)?;
@@ -106,16 +106,16 @@ async fn inspect(
     connection: StoryConnection,
     current: Uuid,
 ) -> ResultOf<Outcome> {
-    let Some(dialog) = rfd::AsyncFileDialog::new()
-        .set_title("Open story instructions")
-        .add_filter("Story", &["json"])
-        .pick_file()
-        .await
+    let Some(path) = crate::common::file_dialog::open(
+        "Open story instructions",
+        "Story",
+        &["json"],
+    )
+    .await
     else {
         return Ok(Outcome::Cancelled);
     };
-    let path = dialog.path();
-    if !tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file()) {
+    if !tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
         return Err(INVALID);
     }
     let file = tokio::fs::File::open(path).await.map_err(|_| INVALID)?;
