@@ -17,6 +17,7 @@ use ferrex_core::api::types::collections::*;
 use ferrex_core::api::types::connections::{
     ConnectionRequest, ConnectionResponse, InterestUpdate,
 };
+use ferrex_core::api::types::plays_from::PlaysFrom;
 use ferrex_core::api::types::trailers::Trailer;
 use ferrex_core::player_prelude::{
     ActiveScansResponse, AuthToken, FilterIndicesRequest, ImageManifestRequest,
@@ -1232,6 +1233,15 @@ impl ApiService for ApiClientAdapter {
             replace_param(v1::media::item::TRAILERS, "{id}", title.to_string());
         self.client
             .get::<Vec<Trailer>>(&path)
+            .await
+            .map_err(map_query_with_status)
+    }
+
+    async fn plays_from(&self, title: Uuid) -> RepositoryResult<PlaysFrom> {
+        let path =
+            replace_param(v1::media::item::FROM, "{id}", title.to_string());
+        self.client
+            .get::<PlaysFrom>(&path)
             .await
             .map_err(map_query_with_status)
     }

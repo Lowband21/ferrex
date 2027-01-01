@@ -29,11 +29,11 @@ fn several(count: u32) -> Vec<Trailer> {
 /// As if the server had just named `count` of them for the page on screen.
 pub(crate) fn known(state: &mut State, count: u32) -> Vec<Trailer> {
     let files = several(count);
-    state.domains.ui.state.trailers.0 = Some(Page {
-        caller: state.domains.ui.state.navigation.caller(),
-        media: shown(state).expect("the page of a film or a series"),
-        files: files.clone(),
-    });
+    let media = shown(state).expect("the page of a film or a series");
+    let ui = &mut state.domains.ui.state;
+    let caller = ui.navigation.caller();
+    ui.trailers.begin(caller, media);
+    ui.trailers.take(caller, files.clone());
     files
 }
 
@@ -60,7 +60,7 @@ pub(crate) fn serve(
 }
 
 /// The messages a task sends, once it has run.
-async fn said(task: Task<DomainMessage>) -> Vec<DomainMessage> {
+pub(crate) async fn said(task: Task<DomainMessage>) -> Vec<DomainMessage> {
     let mut messages = Vec::new();
     if let Some(mut stream) = iced_runtime::task::into_stream(task) {
         while let Some(action) = stream.next().await {
@@ -73,7 +73,7 @@ async fn said(task: Task<DomainMessage>) -> Vec<DomainMessage> {
 }
 
 /// Lets a question's answer arrive.
-async fn answered(state: &mut State, question: Task<DomainMessage>) {
+pub(crate) async fn answered(state: &mut State, question: Task<DomainMessage>) {
     for message in said(question).await {
         match message {
             DomainMessage::Ui(UiMessage::Playback(message)) => {

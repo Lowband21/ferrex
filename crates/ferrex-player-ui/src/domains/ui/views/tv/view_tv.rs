@@ -198,6 +198,7 @@ fn series_detail_model(
         metadata.push(DetailMetadataPill::rating(format!("★ {:.1}", rating)));
     }
     prioritize_metadata_items(&mut metadata);
+    metadata.extend(page::source(state, MediaID::Series(series_id)));
 
     let mut model = DetailPageModel::new(
         DetailContentKind::Series,
@@ -636,6 +637,7 @@ pub fn view_episode_detail(
                 .with_icon(Icon::Check),
         );
     }
+    model.metadata.extend(page::source(state, media));
     model.action_context = context;
     // The Watched pill already says so; the context keeps other notes.
     if let Some(context) = model.action_context.as_mut() {

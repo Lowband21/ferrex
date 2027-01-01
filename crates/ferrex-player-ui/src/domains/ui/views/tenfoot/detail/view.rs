@@ -424,11 +424,7 @@ fn hero<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
         word::text(),
         Treatment::Title,
     ));
-    if !page.meta.is_empty() {
-        copy = copy.push(
-            label(page.meta.join("  ·  "), m.px(12.0)).width(Length::Fill),
-        );
-    }
+    copy = copy.push(facts(m, page, hero.words));
     if let Some(overview) = &page.overview {
         copy = copy.push(
             container(card_text::styled(
@@ -461,6 +457,59 @@ fn hero<'a>(draw: &Draw<'a>, page: &Page) -> Element<'a, UiMessage> {
             .into(),
         None => copy.into(),
     }
+}
+
+/// What lies between two facts about the title.
+const BETWEEN: &str = "  ·  ";
+
+/// The facts that leave room in the line for which source plays the title.
+/// The last ones, such as the genres, say the least.
+fn beside(meta: &[String], words: &str, size: f32, room: f32) -> String {
+    (0..=meta.len())
+        .rev()
+        .map(|some| meta[..some].join(BETWEEN))
+        .find(|facts| {
+            let line = format!("{facts}{BETWEEN}{words}");
+            label_width(&line, size, font(Weight::Normal)) <= room
+        })
+        .unwrap_or_default()
+}
+
+/// The facts about the title, and which source plays it at the end.
+fn facts<'a>(
+    m: &Metrics,
+    page: &Page,
+    room: f32,
+) -> Option<Element<'a, UiMessage>> {
+    let size = m.px(12.0);
+    let Some((words, is_away)) = &page.source else {
+        let facts = page.meta.join(BETWEEN);
+        let facts = (!facts.is_empty()).then(|| label(facts, size))?;
+        return Some(facts.width(Length::Fill).into());
+    };
+    if !is_away {
+        let mut line = beside(&page.meta, words, size, room);
+        if !line.is_empty() {
+            line.push_str(BETWEEN);
+        }
+        let line = label(line + words, size);
+        return Some(line.width(Length::Fill).into());
+    }
+    let (sign, gap) = (m.px(11.0), m.px(5.0));
+    // Each part is measured alone, so the line may turn out a little longer.
+    let facts = beside(&page.meta, words, size, room - sign - gap - 2.0);
+    let facts = (!facts.is_empty()).then(|| label(facts + BETWEEN, size));
+    let sign = icon_text_with_size(Icon::TriangleAlert, sign);
+    let words = label(words.clone(), size).width(Length::Fill);
+    Some(
+        Row::new()
+            .push(facts)
+            .push(sign.color(word::attention()))
+            .push(Space::new().width(gap))
+            .push(words.color(word::attention()))
+            .align_y(Alignment::Center)
+            .into(),
+    )
 }
 
 /// Why the focused control is off, or where playback stands.
@@ -1536,4 +1585,24 @@ fn lines<'a>(
     container(words(draw, text, size, count, color, treatment))
         .height((draw.m.px(size) * leading * count as f32).ceil())
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn genres_make_room_for_which_source_plays_it() {
+        let meta = ["2018", "1h 55m", "Science Fiction", "Horror"];
+        let meta = meta.map(String::from);
+        let words = "From North TV";
+        let wide = |line: &str| label_width(line, 24.0, font(Weight::Normal));
+        let facts = |room| beside(&meta, words, 24.0, room);
+        let all = meta.join(BETWEEN);
+        let room = wide(&format!("{all}{BETWEEN}{words}"));
+        assert_eq!(facts(room), all);
+        assert_eq!(facts(room - 1.0), meta[..3].join(BETWEEN));
+        // The words stay whole, and take more than one line if they must.
+        assert_eq!(facts(wide(words)), "");
+    }
 }

@@ -199,6 +199,9 @@ fn build_movie_detail_model(
                 .with_icon(Icon::Check),
         );
     }
+    let source =
+        crate::domains::ui::views::detail::page::source(state, media_id);
+    model.metadata.extend(source);
 
     model.backdrop_controls.push(DetailBackdropControl {
         label: backdrop_aspect_label(state),

@@ -377,6 +377,7 @@ impl State {
             navigation: Default::default(),
             detail_pages: Default::default(),
             trailers: Default::default(),
+            plays_from: Default::default(),
             play_intent: Default::default(),
             watch_status_unavailable: false,
             poster_anim_active_until: None,

@@ -11,7 +11,9 @@ use crate::{
         media::selectors,
         ui::{
             messages::UiMessage,
-            playback_ui::{PlaybackMessage, start::resume_policy, trailers},
+            playback_ui::{
+                PlaybackMessage, plays_from, start::resume_policy, trailers,
+            },
             shell_ui::UiShellMessage,
             types::ViewState,
             views::detail::page::{self, DetailSite, PersonalWatch, Targets},
@@ -358,6 +360,8 @@ pub(super) struct Page {
     pub(super) parent: Option<String>,
     pub(super) title: String,
     pub(super) meta: Vec<String>,
+    /// Which source plays it, and whether nothing comes from there.
+    pub(super) source: Option<(String, bool)>,
     pub(super) overview: Option<String>,
     pub(super) art: Art,
     pub(super) bar: Bar,
@@ -399,6 +403,10 @@ impl Page {
             _ => None,
         };
         let mut page = page.unwrap_or_else(|| Self::absent(state));
+        page.source = page
+            .media
+            .and_then(|media| plays_from::words(state, media))
+            .map(|(words, is_away)| (words.to_owned(), is_away));
         let metrics = Metrics::new(state);
         page.bar.fit(&metrics, metrics.hero(&page.art).words);
         if page.media.is_some()
@@ -493,6 +501,7 @@ impl Page {
             parent: None,
             title: title.into(),
             meta: Vec::new(),
+            source: None,
             overview: None,
             art: Art::None,
             bar: Bar::default(),

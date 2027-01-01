@@ -16,11 +16,11 @@ use crate::{
         channels::{ChannelsMessage, authoring::personal},
         collection_save::CollectionSaveMessage,
         messages::UiMessage,
-        playback_ui::{PlaybackMessage, ordinary, trailers},
+        playback_ui::{PlaybackMessage, ordinary, plays_from, trailers},
         shell_ui::UiShellMessage,
         views::detail::{
             DetailAction, DetailActionMenuItem, DetailArtAspect,
-            DetailLayoutPlan, layout_for_state,
+            DetailLayoutPlan, DetailMetadataPill, layout_for_state,
         },
     },
     infra::design_tokens::SizeProvider,
@@ -828,6 +828,15 @@ pub(crate) fn catch_up_slot(index: usize) -> BarSlot {
         icon: BarIcon::Restart,
         short: None,
     }
+}
+
+/// The last of the facts about a title that a source plays.
+pub(crate) fn source(
+    state: &State,
+    media: MediaID,
+) -> Option<DetailMetadataPill> {
+    let (words, is_away) = plays_from::words(state, media)?;
+    Some(DetailMetadataPill::source(words, is_away))
 }
 
 /// One trailer plays at once. Several share a menu that lists them.

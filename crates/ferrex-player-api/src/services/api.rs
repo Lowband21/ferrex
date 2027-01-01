@@ -14,6 +14,7 @@ use ferrex_core::api::types::connections::{
 use ferrex_core::{
     api::types::{
         collections::*,
+        plays_from::PlaysFrom,
         setup::{ConfirmClaimResponse, StartClaimResponse},
         trailers::Trailer,
     },
@@ -590,6 +591,9 @@ pub trait ApiService: Send + Sync + Debug {
 
     /// The trailers that lie beside a film or a series.
     async fn trailers(&self, title: Uuid) -> RepositoryResult<Vec<Trailer>>;
+
+    /// Which source plays a film, a series or an episode.
+    async fn plays_from(&self, title: Uuid) -> RepositoryResult<PlaysFrom>;
 
     /// Explicit semantic discovery. Ordinary search never calls this method.
     async fn refine_discovery(

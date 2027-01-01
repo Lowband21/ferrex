@@ -6,7 +6,7 @@ use crate::{
         player::view::tests::{FILES, answer, bring_fonts, reply},
         ui::{
             playback_ui::{
-                self, PlaybackMessage, Starter,
+                self, PlaybackMessage, Starter, plays_from,
                 trailers::tests::{known, serve},
             },
             shell_ui::{navigation, tenfoot::HeaderTarget},
@@ -377,6 +377,65 @@ async fn a_film_that_does_not_play_can_come_from_somebody_else() {
     assert!(matches!(view, ViewState::MovieDetail { .. }), "{view:?}");
     frame.layout_tick().await;
     frame.picture("television-title");
+}
+
+/// Which source plays a title stands at the end of its facts, in full, also
+/// in a small window and with large words. A source that is away says so.
+#[tokio::test]
+async fn a_title_says_which_source_plays_it() {
+    use InterfaceMode::{Desktop, TenFoot};
+    bring_fonts();
+    let (film, _, movie) = film([]).await;
+    let series = series(Size::new(1920.0, 1080.0), 1.0).await;
+    let ViewState::SeriesDetail { series_id } =
+        series.state.domains.ui.state.view
+    else {
+        panic!("the page of a series");
+    };
+    let titles = [
+        ("film", film, MediaID::Movie(movie), "From North TV"),
+        (
+            "series",
+            series,
+            MediaID::Series(series_id),
+            "Some episodes from North TV",
+        ),
+    ];
+    for (name, mut frame, media, from) in titles {
+        for (place, mode, size, scale) in [
+            ("television", TenFoot, Size::new(1920.0, 1080.0), 1.0),
+            ("television-large", TenFoot, Size::new(1280.0, 720.0), 2.5),
+            ("desktop", Desktop, Size::new(1440.0, 900.0), 1.0),
+            ("desktop-large", Desktop, Size::new(1440.0, 900.0), 1.5),
+            ("desktop-small", Desktop, Size::new(900.0, 640.0), 1.0),
+        ] {
+            frame.state.interface_mode = mode;
+            frame.size = size;
+            frame.state.window_size = size;
+            frame.state.domains.ui.state.size_provider =
+                SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+            for (words, is_away) in
+                [(from, false), ("North TV does not answer", true)]
+            {
+                let state = &mut frame.state;
+                plays_from::tests::known(state, media, words, is_away);
+                frame.layout_tick().await;
+                let texts = frame.text_bounds().0;
+                let (_, line) = texts
+                    .iter()
+                    .find(|(shown, _)| shown.ends_with(words))
+                    .unwrap_or_else(|| panic!("{place} {name}: {texts:?}"));
+                assert!(
+                    line.x >= 0.0
+                        && line.x + line.width <= size.width
+                        && line.y + line.height <= size.height,
+                    "{words} at {line:?} in the {place} {name}"
+                );
+                let about = if is_away { "-away" } else { "" };
+                frame.picture(&format!("source-{name}-{place}{about}"));
+            }
+        }
+    }
 }
 
 /// Everybody in a watch party sees the same cut. The server knows that from

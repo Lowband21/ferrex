@@ -1,3 +1,4 @@
+pub(crate) mod asked;
 pub(crate) mod background;
 pub use background::Action as BackgroundAction;
 pub(crate) mod intent;
@@ -5,6 +6,7 @@ pub mod ordinary;
 pub(crate) mod origin;
 /// Main-window video placement for the GPU compositor.
 pub mod picture;
+pub mod plays_from;
 pub(crate) mod start;
 pub mod trailers;
 pub mod update;
@@ -23,6 +25,7 @@ pub enum PlaybackMessage {
     Ordinary(ordinary::Message),
     CatchUp(Box<ordinary::CatchUp>),
     Trailers(trailers::Message),
+    PlaysFrom(plays_from::Answer),
     /// A play-intent effect finished; the controller decides whether it
     /// still applies (I2).
     Intent {
@@ -70,6 +73,7 @@ impl PlaybackMessage {
             Self::Ordinary(_) => "UI::IdentifiedOrdinary",
             Self::CatchUp(_) => "UI::CatchUp",
             Self::Trailers(_) => "UI::Trailers",
+            Self::PlaysFrom(_) => "UI::PlaysFrom",
             Self::Intent { .. } => "UI::PlayIntent",
             Self::ContinueMedia { .. } => "UI::ContinueMedia",
             Self::NavigateAfterPlayback { .. } => "UI::NavigateAfterPlayback",
@@ -97,6 +101,7 @@ impl std::fmt::Debug for PlaybackMessage {
             Self::Trailers(value) => {
                 f.debug_tuple("UI::Trailers").field(value).finish()
             }
+            Self::PlaysFrom(_) => f.write_str("UI::PlaysFrom"),
             Self::ContinueMedia { attempt, .. } => {
                 write!(f, "UI::ContinueMedia({attempt})")
             }

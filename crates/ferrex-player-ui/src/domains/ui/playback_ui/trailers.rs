@@ -1,7 +1,7 @@
 //! The trailers that lie beside a film or a series. Its page asks for them
 //! each time it is opened. A trailer has no page and no history of its own:
 //! it plays from its beginning, and nobody's progress is reported for it.
-use super::{PlaybackMessage, intent, ordinary};
+use super::{PlaybackMessage, asked::Asked, intent, ordinary};
 use crate::{
     common::messages::{DomainMessage, DomainUpdateResult},
     domains::{
@@ -12,7 +12,6 @@ use crate::{
             },
             feedback_ui::ToastNotification,
             messages::UiMessage,
-            shell_ui::tenfoot::current_detail_context,
             types::ViewState,
         },
     },
@@ -53,17 +52,7 @@ impl std::fmt::Debug for Message {
     }
 }
 
-/// What is known about the page that was opened last.
-#[derive(Debug, Default)]
-pub(crate) struct Trailers(Option<Page>);
-
-#[derive(Debug)]
-struct Page {
-    /// Its opening, which a new sign-in makes another.
-    caller: CallerToken,
-    media: MediaID,
-    files: Vec<Trailer>,
-}
+pub(crate) type Trailers = Asked<Vec<Trailer>>;
 
 /// The film or the series whose page is shown.
 fn shown(state: &State) -> Option<MediaID> {
@@ -78,33 +67,16 @@ fn shown(state: &State) -> Option<MediaID> {
     }
 }
 
-/// Ask for the trailers of a page that was just opened. This runs after every
-/// message, so it first looks at what costs nothing.
+/// Ask for the trailers of a page that was just opened.
 pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
     let Some(media) = shown(state) else {
         return Task::none();
     };
-    let ui = &state.domains.ui.state;
-    let caller = ui.navigation.caller();
-    let known = ui.trailers.0.as_ref();
-    if known.is_some_and(|page| page.caller == caller && page.media == media)
-        || !state.connection.network_actions()
-        || current_detail_context(state) != Some(media)
-    {
+    let trailers = &state.domains.ui.state.trailers;
+    let Some(caller) = trailers.due(state, media) else {
         return Task::none();
-    }
-    // The same title opened again keeps its button until the new answer.
-    let known = &mut state.domains.ui.state.trailers.0;
-    let files = known
-        .take()
-        .filter(|page| page.media == media && page.caller.epoch == caller.epoch)
-        .map(|page| page.files)
-        .unwrap_or_default();
-    *known = Some(Page {
-        caller,
-        media,
-        files,
-    });
+    };
+    state.domains.ui.state.trailers.begin(caller, media);
     let api = Arc::clone(&state.api_service);
     Task::future(async move {
         // An older server knows no trailers, and says so with an error.
@@ -117,12 +89,8 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
 /// What the page of `media` offers to play. A watch party plays titles
 /// together, and a trailer is none.
 pub(crate) fn offered(state: &State, media: MediaID) -> &[Trailer] {
-    match &state.domains.ui.state.trailers.0 {
-        Some(page)
-            if page.media == media && !crate::remote::party::active(state) =>
-        {
-            &page.files
-        }
+    match state.domains.ui.state.trailers.about(media) {
+        Some(files) if !crate::remote::party::active(state) => files,
         _ => &[],
     }
 }
@@ -185,10 +153,7 @@ pub(crate) fn update(
 ) -> DomainUpdateResult {
     match message {
         Message::Loaded { caller, files } => {
-            let known = state.domains.ui.state.trailers.0.as_mut();
-            if let Some(page) = known.filter(|page| page.caller == caller) {
-                page.files = files;
-            }
+            state.domains.ui.state.trailers.take(caller, files);
             DomainUpdateResult::task(Task::none())
         }
         Message::Play(file) => play(state, file),

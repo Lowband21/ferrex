@@ -7,6 +7,7 @@ use chrono::{Duration, Utc};
 use ferrex_client_core::feature::FeatureRequest;
 use ferrex_core::api::types::channels::*;
 use ferrex_core::api::types::collections::*;
+use ferrex_core::api::types::plays_from::PlaysFrom;
 use ferrex_core::api::types::trailers::Trailer;
 use ferrex_core::player_prelude::{
     ActiveScansResponse, AuthToken, ConfirmClaimResponse, FilterIndicesRequest,
@@ -53,6 +54,8 @@ struct InnerApiState {
     series_marks: Vec<(u64, bool)>,
     /// By the title they lie beside. A title that is not here has none.
     trailers: HashMap<Uuid, Vec<Trailer>>,
+    /// A title that is not here plays from this server's own files.
+    plays_from: HashMap<Uuid, PlaysFrom>,
     content_access:
         Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
     content_access_legacy: bool,
@@ -153,6 +156,7 @@ impl TestApiService {
             inner: Arc::new(RwLock::new(InnerApiState {
                 series_marks: Vec::new(),
                 trailers: HashMap::new(),
+                plays_from: HashMap::new(),
                 content_access: None,
                 content_access_legacy: false,
                 channel_fixture: None,
@@ -601,6 +605,15 @@ impl TestApiService {
             .expect("lock poisoned")
             .trailers
             .insert(title, trailers);
+    }
+
+    /// What this stub answers when a title is asked for its source.
+    pub fn set_plays_from(&self, title: Uuid, from: PlaysFrom) {
+        self.inner
+            .write()
+            .expect("lock poisoned")
+            .plays_from
+            .insert(title, from);
     }
 
     pub fn collection_add_attempts(&self) -> usize {
@@ -1499,6 +1512,11 @@ impl ApiService for TestApiService {
     async fn trailers(&self, title: Uuid) -> RepositoryResult<Vec<Trailer>> {
         let state = self.inner.read().unwrap();
         Ok(state.trailers.get(&title).cloned().unwrap_or_default())
+    }
+
+    async fn plays_from(&self, title: Uuid) -> RepositoryResult<PlaysFrom> {
+        let state = self.inner.read().unwrap();
+        Ok(state.plays_from.get(&title).cloned().unwrap_or_default())
     }
 
     async fn discovery_profiles(&self) -> RepositoryResult<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{

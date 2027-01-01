@@ -155,6 +155,8 @@ pub struct UIDomainState {
     pub(crate) detail_pages: views::detail::page::DetailPages,
     /// What lies beside the film or the series on top.
     pub(crate) trailers: playback_ui::trailers::Trailers,
+    /// Which source plays the title on top.
+    pub(crate) plays_from: playback_ui::plays_from::Source,
     /// The shared play-intent controller every Play activation steps.
     pub(crate) play_intent: playback_ui::intent::DesktopPlayIntent,
     /// The watch cache's last read failed and nothing is cached (D12).

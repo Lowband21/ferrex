@@ -24,8 +24,8 @@ use super::{
     DetailArtwork, DetailBackdropControl, DetailCastSection, DetailColorIntent,
     DetailComposition, DetailEmptyState, DetailFact, DetailFactLayoutMode,
     DetailFactPanel, DetailLayoutPlan, DetailMediaRail, DetailMediaRailItem,
-    DetailMetadataPill, DetailOverviewSection, DetailPageModel,
-    DetailRailCardVariant, DetailRailKind, DetailRailMetrics,
+    DetailMetadataKind, DetailMetadataPill, DetailOverviewSection,
+    DetailPageModel, DetailRailCardVariant, DetailRailKind, DetailRailMetrics,
     DetailRailScrollbarPolicy, DetailRelationshipRail, DetailSection,
     DetailSurfaceIntensityTokens, DetailTechnicalItem, DetailTechnicalSection,
     DetailTextAlignment, DetailTextOverflow, DetailTextRole, DetailTextStyle,
@@ -4000,9 +4000,15 @@ fn metadata_icon_label(
     sizes: &SizeProvider,
 ) -> Element<'static, UiMessage> {
     let Some(icon) = pill.icon else { return label };
+    let mut size = sizes.icon.sm;
+    let mut sign = icon_text_with_size(icon, size);
+    if pill.kind == DetailMetadataKind::Source {
+        // As high as the words, so that the line stays where it was.
+        size *= 0.8;
+        sign = sign.size(size).line_height(1.0);
+    }
     row![
-        icon_text_with_size(icon, sizes.icon.sm)
-            .width(Length::Fixed(sizes.icon.sm))
+        sign.width(Length::Fixed(size))
             .color(tone_text_color(pill.tone)),
         label
     ]
@@ -4819,10 +4825,12 @@ mod tests {
                 DetailTone::Accent,
             ),
             DetailMetadataPill::rating("★ 8.1"),
+            DetailMetadataPill::source("From North TV", false),
         ]);
 
         assert_eq!(groups.inline_labels, vec!["2024", "1h 42m"]);
-        assert_eq!(groups.chips.len(), 2);
+        assert_eq!(groups.chips.len(), 3);
+        assert_eq!(groups.chips[2].label, "From North TV");
         assert_eq!(
             groups.chips[0].kind,
             super::super::DetailMetadataKind::PlaybackState

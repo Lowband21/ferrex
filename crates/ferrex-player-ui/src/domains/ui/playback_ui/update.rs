@@ -224,6 +224,9 @@ fn start_from(
     if let PlaybackMessage::Trailers(message) = message {
         return super::trailers::update(state, message);
     }
+    if let PlaybackMessage::PlaysFrom(answer) = message {
+        return super::plays_from::update(state, answer);
+    }
     if let PlaybackMessage::Fetched(fetched) = message {
         return arrived(state, *fetched);
     }

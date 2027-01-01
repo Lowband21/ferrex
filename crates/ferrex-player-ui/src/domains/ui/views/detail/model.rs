@@ -340,6 +340,20 @@ impl DetailMetadataPill {
         }
     }
 
+    /// Which source plays the title, or that nothing comes from there.
+    pub fn source(words: impl Into<String>, is_away: bool) -> Self {
+        Self {
+            label: words.into(),
+            icon: is_away.then_some(Icon::TriangleAlert),
+            tone: match is_away {
+                true => DetailTone::Warning,
+                false => DetailTone::Neutral,
+            },
+            kind: DetailMetadataKind::Source,
+            importance: DetailMetadataImportance::Tertiary,
+        }
+    }
+
     pub fn with_icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
@@ -365,6 +379,7 @@ pub enum DetailMetadataKind {
     Descriptive,
     PlaybackState,
     AudienceRating,
+    Source,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -390,6 +405,7 @@ impl DetailMetadataKind {
             Self::Descriptive => 0,
             Self::PlaybackState => 1,
             Self::AudienceRating => 2,
+            Self::Source => 3,
         }
     }
 }
