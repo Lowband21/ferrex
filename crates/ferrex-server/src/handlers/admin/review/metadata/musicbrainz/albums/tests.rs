@@ -13,7 +13,7 @@ use ferrex_core::{
         orchestration::catalog::CatalogScanner,
     },
 };
-use music_review::{Action, Decision, Request};
+use music_review::{Action, Decision, Filters, Request, ReviewStage};
 use sqlx::PgPool;
 use std::process::Command;
 use tokio::time::Instant;
@@ -320,6 +320,7 @@ async fn musicbrainz_scans_are_local_and_release_choices_are_reversible(
         .await?;
     assert_eq!(counts, [(source.id.0, "Fixture".into(), 1, 0)]);
     let mut request = Request {
+        filters: None,
         library: source.id.0,
         after: None,
         query: None,
@@ -329,6 +330,55 @@ async fn musicbrainz_scans_are_local_and_release_choices_are_reversible(
     let pending = repo.review_music(&corpus, &request).await?;
     assert_eq!(pending.items.len(), 1);
     assert_eq!(pending.items[0].tracks.len(), 2);
+    assert_eq!(pending.filters, Some(Filters::default()));
+    let ready = Filters {
+        stage: Some(ReviewStage::Ready),
+        missing_cover: true,
+    };
+    request.filters = Some(ready);
+    request.query = Some("duo".into());
+    let with_choices = repo.review_music(&corpus, &request).await?;
+    assert_eq!(with_choices.filters, Some(ready));
+    assert_eq!(with_choices.items, pending.items);
+    assert!(!with_choices.lookup_disabled);
+    enable(&pool, false).await?;
+    let off = repo.review_music(&corpus, &request).await?;
+    assert!(off.lookup_disabled && off.items.is_empty());
+    request.filters = None;
+    assert_eq!(
+        repo.review_music(&corpus, &request).await?.items,
+        pending.items
+    );
+    enable(&pool, true).await?;
+    request.filters = Some(ready);
+    request.after = Some(work.album);
+    assert!(repo.review_music(&corpus, &request).await?.items.is_empty());
+    request.after = None;
+    request.filters = Some(Filters {
+        stage: Some(ReviewStage::Waiting),
+        ..ready
+    });
+    assert!(repo.review_music(&corpus, &request).await?.items.is_empty());
+    let picture=sqlx::query("INSERT INTO catalog_artwork(library_id,item_id,slot,revision,provenance,fingerprint,jpeg,width,height)
+        VALUES($1,$2,'cover',1,'sidecar','local',$3,48,48)")
+        .bind(source.id.0).bind(work.album).bind(vec![1u8]).execute(&pool).await?;
+    assert_eq!(picture.rows_affected(), 1);
+    request.filters = Some(ready);
+    assert!(repo.review_music(&corpus, &request).await?.items.is_empty());
+    request.filters = Some(Filters {
+        missing_cover: false,
+        ..ready
+    });
+    assert_eq!(
+        repo.review_music(&corpus, &request).await?.items,
+        pending.items
+    );
+    request.decided = true;
+    assert!(repo.review_music(&corpus, &request).await.is_err());
+    request.decided = false;
+    request.filters = None;
+    sqlx::query("DELETE FROM catalog_artwork WHERE library_id=$1 AND item_id=$2 AND slot='cover'")
+        .bind(source.id.0).bind(work.album).execute(&pool).await?;
     for term in ["aiR", " dUo "] {
         request.query = Some(term.into());
         assert_eq!(repo.review_music(&corpus, &request).await?, pending);
@@ -438,6 +488,7 @@ async fn musicbrainz_exact_release_backoff_and_revision_fence(
     assert!(failure.album.chosen.is_none());
     repo.save_music_lookup(&work, Some(failure)).await?;
     let mut request = Request {
+        filters: None,
         library: source.id.0,
         query: None,
         after: None,
@@ -447,6 +498,20 @@ async fn musicbrainz_exact_release_backoff_and_revision_fence(
     let page = repo.review_music(&corpus, &request).await?;
     let album = &page.items[0];
     assert!(album.diagnostic.as_ref().unwrap().retry_at.is_some());
+    request.filters = Some(Filters {
+        stage: Some(ReviewStage::Waiting),
+        missing_cover: true,
+    });
+    assert_eq!(
+        repo.review_music(&corpus, &request).await?.items,
+        page.items
+    );
+    request.filters = Some(Filters {
+        stage: Some(ReviewStage::Ready),
+        missing_cover: false,
+    });
+    assert!(repo.review_music(&corpus, &request).await?.items.is_empty());
+    request.filters = None;
     request.decision = Some(Decision {
         album: album.album,
         revision: album.revision,

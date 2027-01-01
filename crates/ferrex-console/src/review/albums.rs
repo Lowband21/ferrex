@@ -32,6 +32,8 @@ pub enum Input {
     Clear,
     /// Switch between undecided and decided albums.
     Decided(bool),
+    /// Replace the active filters on the library's saved comparisons.
+    Filter(music::Filters),
     /// Restore the previous page.
     Previous,
     /// Fetch the next page of albums.
@@ -59,6 +61,8 @@ pub struct Editor {
     serial: u64,
     pending: Option<music::Request>,
     probing: bool,
+    offers_filters: bool,
+    filters: music::Filters,
     decided: bool,
     after: Option<Uuid>,
     previous: Vec<Option<Uuid>>,
@@ -89,6 +93,55 @@ impl Editor {
     /// Viewing previously matched or skipped cases.
     pub fn decided(&self) -> bool {
         self.decided
+    }
+    /// A disabled library retains the evidence and decisions from its last scan.
+    pub fn lookup_disabled(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| p.lookup_disabled)
+    }
+    /// Explain why saved evidence can still be viewed but no match can be applied.
+    pub fn lookup_notice(&self) -> Option<&'static str> {
+        self.lookup_disabled().then_some("MusicBrainz matching is off for this library. You can review previous comparisons and undo decisions.")
+    }
+    /// The same controls and transitions on both consoles. Ready means
+    /// someone can choose a release, never automatic approval.
+    pub fn filters(&self) -> Vec<(&'static str, bool, Input)> {
+        use music::ReviewStage::{Ready, Waiting};
+        if !self.offers_filters {
+            return Vec::new();
+        }
+        let filters = self.filters;
+        let stage = |choice| {
+            let active = filters.stage == Some(choice);
+            (
+                active,
+                Input::Filter(music::Filters {
+                    stage: (!active).then_some(choice),
+                    ..filters
+                }),
+            )
+        };
+        let mut controls = Vec::new();
+        if !self.decided {
+            for (label, choice) in [("Ready", Ready), ("Waiting", Waiting)] {
+                let (active, change) = stage(choice);
+                if active || !self.lookup_disabled() {
+                    controls.push((label, active, change));
+                }
+            }
+        }
+        controls.push((
+            "No cover",
+            filters.missing_cover,
+            Input::Filter(music::Filters {
+                missing_cover: !filters.missing_cover,
+                ..filters
+            }),
+        ));
+        controls
+    }
+    /// An active comparison or artwork filter, independent of the text search.
+    pub fn restricted(&self) -> bool {
+        self.filters != music::Filters::default()
     }
     /// Albums available for comparison.
     pub fn rows(&self) -> &[Album] {
@@ -131,14 +184,17 @@ impl Editor {
             return vec![("Undo decision", make(Action::Undo))];
         }
         let mut choices = Vec::new();
-        if let Some(candidate) = self.candidate().filter(|c| c.selectable) {
+        if !self.lookup_disabled()
+            && let Some(candidate) = self.candidate().filter(|c| c.selectable)
+        {
             choices
                 .push(("Use this edition", make(Action::Choose(candidate.id))));
         }
-        if album
-            .diagnostic
-            .as_ref()
-            .is_some_and(music::Diagnostic::can_retry)
+        if !self.lookup_disabled()
+            && album
+                .diagnostic
+                .as_ref()
+                .is_some_and(music::Diagnostic::can_retry)
         {
             choices.push(("Retry match", make(Action::Retry)));
         }
@@ -201,9 +257,14 @@ impl Editor {
 
     fn select(&mut self, id: Uuid) {
         if let Some(album) = self.rows().iter().find(|a| a.album == id) {
-            self.edition = album
-                .chosen
-                .or_else(|| album.candidates.first().map(|c| c.id));
+            let ready = self.filters.stage == Some(music::ReviewStage::Ready);
+            self.edition = album.chosen.or_else(|| {
+                album
+                    .candidates
+                    .iter()
+                    .find(|c| !ready || c.selectable)
+                    .map(|c| c.id)
+            });
             self.selected = Some(id);
             self.confirm = None;
         }
@@ -240,6 +301,19 @@ impl Editor {
             }
             Input::Decided(value) if value != self.decided => {
                 self.decided = value;
+                self.filters.stage = None;
+                self.previous.clear();
+                self.after = None;
+            }
+            Input::Filter(next)
+                if self.offers_filters
+                    && next != self.filters
+                    && (next.stage.is_none()
+                        || (!self.decided
+                            && (!self.lookup_disabled()
+                                || next.stage == self.filters.stage))) =>
+            {
+                self.filters = next;
                 self.previous.clear();
                 self.after = None;
             }
@@ -351,6 +425,7 @@ impl Editor {
             decided: self.decided,
             decision,
             query: self.applied.clone(),
+            filters: self.restricted().then_some(self.filters),
         };
         self.confirm = None;
         self.notice = None;
@@ -384,6 +459,17 @@ impl Editor {
         }
         let request = self.pending.take()?;
         let page = match reply {
+            Ok(page)
+                if page.filters.unwrap_or_default()
+                    != request.filters.unwrap_or_default() =>
+            {
+                self.offers_filters = false;
+                self.filters = Default::default();
+                self.after = None;
+                self.previous.clear();
+                self.notice=Some("The server did not apply these filters. Reload to check the album list and any recent decisions.".into());
+                return None;
+            }
             Ok(page) if valid(&page, &request) => page,
             Err(err) if err.is_denied() => {
                 self.close();
@@ -400,6 +486,7 @@ impl Editor {
                 return None;
             }
         };
+        self.offers_filters = page.filters.is_some();
         self.page = Some(page);
         if let Some(first) = self.rows().first() {
             self.select(first.album);
@@ -668,6 +755,8 @@ mod tests {
             selectable,
         };
         Page {
+            lookup_disabled: false,
+            filters: None,
             items: vec![Album {
                 album: id(2),
                 revision: 4,
@@ -850,6 +939,8 @@ mod tests {
         e.hear(
             e.serial,
             Ok(Page {
+                lookup_disabled: false,
+                filters: None,
                 items: vec![],
                 next: None,
             }),
@@ -882,6 +973,8 @@ mod tests {
                 e.hear(
                     e.serial,
                     Ok(Page {
+                        lookup_disabled: false,
+                        filters: None,
                         items: vec![],
                         next: None
                     })
@@ -909,6 +1002,128 @@ mod tests {
     }
 
     #[test]
+    fn saved_evidence_survives_disabling_matching_without_offering_write_or_retry()
+     {
+        let mut e = editor();
+        e.act(Input::Reload);
+        let mut page = Page {
+            lookup_disabled: true,
+            filters: Some(Default::default()),
+            ..preview()
+        };
+        page.items[0].diagnostic = Some(music::Diagnostic::new(
+            music::Stage::Search,
+            music::Status::Timeout,
+        ));
+        e.hear(e.serial, Ok(page));
+        e.act(Input::Edition(id(2), id(8)));
+        assert!(
+            e.lookup_notice().is_some() && e.candidate().unwrap().selectable
+        );
+        assert_eq!(
+            e.filters().iter().map(|v| v.0).collect::<Vec<_>>(),
+            ["No cover"]
+        );
+        assert_eq!(
+            e.actions().iter().map(|v| v.0).collect::<Vec<_>>(),
+            ["Keep local tags"]
+        );
+        let ready = music::Filters {
+            stage: Some(music::ReviewStage::Ready),
+            missing_cover: false,
+        };
+        assert!(e.act(Input::Filter(ready)).is_empty());
+    }
+
+    #[test]
+    fn album_filters_require_support_and_follow_search_paging_and_decisions() {
+        let mut e = editor();
+        assert!(e.filters().is_empty());
+        let ready = music::Filters {
+            stage: Some(music::ReviewStage::Ready),
+            missing_cover: false,
+        };
+        assert!(e.act(Input::Filter(ready)).is_empty());
+        e.act(Input::Query("Hills".into()));
+        let plain = read(&e.act(Input::Find));
+        assert!(plain.filters.is_none());
+        let page = |scope| Page {
+            filters: Some(scope),
+            ..preview()
+        };
+        e.hear(e.serial, Ok(page(Default::default())));
+        let choose = |e: &Editor, name: &str| {
+            e.filters().into_iter().find(|f| f.0 == name).unwrap().2
+        };
+        let first = read(&e.act(choose(&e, "Ready")));
+        assert_eq!(first.filters, Some(ready));
+        assert_eq!(first.query.as_deref(), Some("Hills"));
+        assert!(first.decision.is_none());
+        e.hear(e.serial, Ok(page(ready)));
+        assert_eq!(e.candidate().unwrap().id, id(8));
+        let next = read(&e.act(Input::Next));
+        assert_eq!(next.filters, Some(ready));
+        e.hear(
+            e.serial,
+            Ok(Page {
+                lookup_disabled: false,
+                filters: Some(ready),
+                items: vec![],
+                next: None,
+            }),
+        );
+        assert!(e.back());
+        let both = music::Filters {
+            missing_cover: true,
+            ..ready
+        };
+        let with_art = read(&e.act(choose(&e, "No cover")));
+        assert_eq!((with_art.filters, with_art.after), (Some(both), None));
+        assert!(!e.back());
+        e.hear(e.serial, Ok(page(both)));
+        let decision = e.actions()[0].1.clone();
+        assert_eq!(decision.action, Action::Choose(id(8)));
+        assert!(e.act(Input::Propose(decision.clone())).is_empty());
+        let waiting = read(&e.act(choose(&e, "Waiting")));
+        let waiting_filter = music::Filters {
+            stage: Some(music::ReviewStage::Waiting),
+            missing_cover: true,
+        };
+        assert_eq!(waiting.filters, Some(waiting_filter));
+        assert!(waiting.decision.is_none() && e.confirmation().is_none());
+        e.hear(
+            e.serial,
+            Ok(Page {
+                lookup_disabled: false,
+                filters: Some(waiting_filter),
+                items: vec![],
+                next: None,
+            }),
+        );
+        assert!(e.act(Input::Confirm(decision)).is_empty());
+        let decided = read(&e.act(Input::Decided(true)));
+        assert_eq!(
+            decided.filters,
+            Some(music::Filters {
+                stage: None,
+                missing_cover: true
+            })
+        );
+        e.hear(
+            e.serial,
+            Ok(Page {
+                lookup_disabled: false,
+                filters: None,
+                items: vec![],
+                next: None,
+            }),
+        );
+        assert!(
+            e.filters().is_empty() && !e.restricted() && e.notice.is_some()
+        );
+    }
+
+    #[test]
     fn album_search_stays_local_until_submitted_and_survives_paging() {
         let mut e = editor();
         let decision = e.actions().last().unwrap().1.clone();
@@ -925,6 +1140,8 @@ mod tests {
         e.hear(
             e.serial,
             Ok(Page {
+                lookup_disabled: false,
+                filters: None,
                 next: None,
                 items: vec![],
             }),

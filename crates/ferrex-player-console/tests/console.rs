@@ -1732,7 +1732,9 @@ fn review_music_album_editions_in_the_desktop_console() {
     two.artist = "Sylvia Stone".into();
     two.candidates.clear();
     two.reason = "No edition found".into();
-    let rows = music::Page {
+    let mut rows = music::Page {
+        lookup_disabled: false,
+        filters: Some(Default::default()),
         items: vec![one, two],
         next: None,
     };
@@ -1756,9 +1758,40 @@ fn review_music_album_editions_in_the_desktop_console() {
             picture.save(path).unwrap();
         }
         assert!(stage.find(desk.view(&kit), "Album matches").is_some());
+        let [ready, waiting, art] = ["Ready", "Waiting", "No cover"]
+            .map(|button| stage.find(desk.view(&kit), button).unwrap());
+        assert!(
+            (ready.y - art.y).abs() < 1. && (ready.y - waiting.y).abs() < 1.,
+            "Filter row at {width} px, {scale} scale: {ready:?}, {waiting:?}, {art:?}"
+        );
+        assert!(
+            ready.x + ready.width <= waiting.x
+                && waiting.x + waiting.width <= art.x
+        );
     };
     picture(&mut stage, &desk, "album-review-small", 1000, 700, LARGE);
     picture(&mut stage, &desk, "album-review", 1440, 900, USUAL);
+    for label in ["Ready", "No cover"] {
+        let effects = press(&mut stage, &mut desk, label);
+        assert_eq!(asked(&effects), [format!("POST {}", music::PATH)]);
+        let read = effects
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::Desk(desk::Effect::Ask(r)) => Some(r),
+                _ => None,
+            })
+            .unwrap();
+        let query: music::Request =
+            serde_json::from_str(read.body.as_deref().unwrap()).unwrap();
+        assert!(query.decision.is_none() && query.after.is_none());
+        let f = query.filters.unwrap();
+        assert_eq!(f.stage, Some(music::ReviewStage::Ready));
+        assert_eq!(f.missing_cover, label == "No cover");
+        rows.filters = Some(f);
+        rows.items.truncate(1);
+        act(&mut desk, Do::Answered(read.ask, ok(&rows)));
+    }
+    picture(&mut stage, &desk, "album-ready", 1440, 900, USUAL);
     assert!(
         asked(&press(&mut stage, &mut desk, "Use this edition")).is_empty()
     );

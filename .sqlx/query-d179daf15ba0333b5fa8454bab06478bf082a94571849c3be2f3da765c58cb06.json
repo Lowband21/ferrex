@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name, music_lookup FROM ferrex.libraries\n             WHERE id=$1 AND enabled AND private_owner_id IS NULL AND library_type='music'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "music_lookup",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d179daf15ba0333b5fa8454bab06478bf082a94571849c3be2f3da765c58cb06"
+}

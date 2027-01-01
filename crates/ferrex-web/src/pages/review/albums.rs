@@ -83,11 +83,25 @@ pub(super) fn view(bench: Bench) -> Parts {
         })),
         None,
     );
+    let filters = form.filters();
+    let busy = form.busy();
     let list = rsx! {
         {back}
         {bar(name, scope, vec![button(bench,toggle,Input::Decided(!form.decided()))])}
         div {class:"filters", {query} {button(bench,"Find",Input::Find)}
             if form.filtered(){ {button(bench,"Clear",Input::Clear)} }
+        }
+        if !filters.is_empty() {
+            div {class:"filters",
+                for (name,active,input) in filters {
+                    button {
+                        key:"{name}", r#type:"button", disabled:busy,
+                        class: if active {"selected"}, "aria-pressed":"{active}",
+                        onclick:move |_|bench.act(Message::AlbumReview(input.clone())),
+                        "{name}"
+                    }
+                }
+            }
         }
         div {class:"scroll",
             {rows}
@@ -108,6 +122,8 @@ pub(super) fn view(bench: Bench) -> Parts {
     let content = if form.empty() {
         let empty = if form.back() {
             "No further albums. Return to the previous page."
+        } else if form.restricted() {
+            "No albums match these filters. Select an active filter to clear it."
         } else if form.filtered() {
             "No matching albums here. Check the spelling or clear the search."
         } else if form.decided() {
@@ -160,7 +176,7 @@ pub(super) fn view(bench: Bench) -> Parts {
                         p {class:"dim","{c.id}"}
                         for difference in &c.differences {p{"{difference}"}}
                     }
-                    if let Some(hint)=guidance(a,current){ p{class:"warn","{hint}"} }
+                    if !form.lookup_disabled(){if let Some(hint)=guidance(a,current){ p{class:"warn","{hint}"} }}
                     div{class:"album-actions",{actions}}
                 }
             }
@@ -198,8 +214,7 @@ pub(super) fn view(bench: Bench) -> Parts {
         rsx! {}
     };
     let pane_key = form.pane_key();
-    Parts::new(rsx!{
-        {header}
+    let comparison = rsx! {
         div{key:"{pane_key}",class:"scroll compared",
             if probe {
                 div {class:"album-actions",
@@ -208,8 +223,10 @@ pub(super) fn view(bench: Bench) -> Parts {
                     span {class:"dim","Uses one public release. No library data is sent."}
                 }
             }
+            if let Some(message)=form.lookup_notice(){p{class:"summary",role:"status","{message}"}}
             if let Some(message)=&form.notice{p{class:"summary",role:"status","{message}"}}
             {content}
         }
-    }).list(LIST,list)
+    };
+    Parts::new(rsx! { {header} {comparison} }).list(LIST, list)
 }

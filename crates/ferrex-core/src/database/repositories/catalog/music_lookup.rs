@@ -4,7 +4,8 @@
 use super::*;
 use crate::domain::server_changes::{Change, Target};
 use music_review::{
-    Action, Album, Decision, Diagnostic, Page, Request, Stage, Status,
+    Action, Album, Decision, Diagnostic, Page, Request, ReviewStage, Stage,
+    Status,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -390,11 +391,17 @@ impl PostgresCatalogRepository {
             return Err(invalid());
         }
         let query = request.query.as_deref().map(str::trim);
+        let filters = request.filters.unwrap_or_default();
+        if request.decided && filters.stage.is_some() {
+            return Err(invalid());
+        }
+        let waiting = filters.stage.map(|stage| stage == ReviewStage::Waiting);
         let library = LibraryId(request.library);
         let mut tx = self.authorized(corpus, library).await?;
-        let name=sqlx::query_scalar!("SELECT name FROM ferrex.libraries
+        let config=sqlx::query!("SELECT name, music_lookup FROM ferrex.libraries
              WHERE id=$1 AND enabled AND private_owner_id IS NULL AND library_type='music'",
              library.0).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
+        let name = config.name;
         if let Some(decision) = &request.decision {
             Self::decide_music(&mut tx, library.0, decision).await?;
             self.author.with_account(Some(corpus.account_id())).record(&mut *tx,Change::new(
@@ -410,13 +417,22 @@ impl PostgresCatalogRepository {
                                    AND a.item_id=m.album_id AND a.slot='cover')) AS "cover_retry?"
             FROM ferrex.catalog_music_review m WHERE library_id=$1 AND ($2::uuid IS NULL OR album_id>$2)
               AND (chosen IS NOT NULL OR skipped)=$3
+              AND (NOT $5 OR NOT EXISTS (
+                    SELECT FROM ferrex.catalog_artwork a
+                     WHERE a.library_id=m.library_id AND a.item_id=m.album_id AND a.slot='cover'))
+              AND ($6::bool IS NULL OR ($7 AND (m.retry_at IS NOT NULL)=$6))
+              AND ($6 IS DISTINCT FROM false OR EXISTS (
+                    SELECT FROM jsonb_array_elements(m.comparison->'candidates') c
+                     WHERE c->'selectable'='true'::jsonb AND m.choices ? (c->>'id')))
               AND ($4::text IS NULL
                    OR strpos(lower(comparison->>'title'),lower($4))>0
                    OR strpos(lower(comparison->>'artist'),lower($4))>0)
             ORDER BY album_id LIMIT 6"#,
-            library.0,request.after,request.decided,query).fetch_all(&mut *tx).await?;
+            library.0,request.after,request.decided,query,filters.missing_cover,waiting,config.music_lookup).fetch_all(&mut *tx).await?;
         tx.commit().await?;
         let mut page = Page {
+            lookup_disabled: !config.music_lookup,
+            filters: Some(filters),
             items: vec![],
             next: None,
         };

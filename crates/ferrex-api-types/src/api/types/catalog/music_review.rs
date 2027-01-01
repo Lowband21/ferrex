@@ -3,6 +3,25 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Filters apply only to comparisons already stored for this library.
+/// A release a person can choose still needs explicit confirmation.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Filters {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<ReviewStage>,
+    #[serde(default)]
+    pub missing_cover: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewStage {
+    Ready,
+    Waiting,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub library: Uuid,
@@ -10,6 +29,8 @@ pub struct Request {
     /// Literal album title or artist substring in the library's saved comparisons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Filters>,
     pub decided: bool,
     pub decision: Option<Decision>,
 }
@@ -32,6 +53,13 @@ pub enum Action {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page {
+    /// Stored evidence remains available after a library stops matching.
+    #[serde(default)]
+    pub lookup_disabled: bool,
+    /// Missing on servers that only support a literal query. Clients
+    /// offer the additional filters after seeing this acknowledgement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Filters>,
     pub items: Vec<Album>,
     pub next: Option<Uuid>,
 }

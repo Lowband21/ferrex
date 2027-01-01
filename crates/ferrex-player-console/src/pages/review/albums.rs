@@ -95,6 +95,29 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
     }))
     .align_y(Alignment::Center)
     .spacing(kit.px(4.0));
+    let choices = form.filters();
+    let filters = (!choices.is_empty()).then(|| {
+        choices
+            .into_iter()
+            .fold(
+                Row::new().spacing(kit.px(4.0)),
+                |row, (name, active, input)| {
+                    // Match the selection stripe on review rows. Keep
+                    // the primary action colour for confirming a decision.
+                    let paint = if active {
+                        Paint::fill(tone::selected())
+                            .edge(Side::Bottom, kit.mark())
+                    } else {
+                        Paint::fill(tone::track())
+                            .edge(Side::Bottom, tone::seam_strong())
+                    };
+                    let option =
+                        button(kit, form, name, input).bare().on(active);
+                    row.push(surface(paint, option))
+                },
+            )
+            .wrap()
+    });
     let list = column![
         row![back, files].spacing(kit.px(6.0)).wrap(),
         label(kit, name).strong().fill(),
@@ -102,6 +125,7 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
             .align_y(Alignment::Center)
             .spacing(kit.px(6.0)),
         search,
+        filters,
         scroll(kit, Column::new().extend(rows)),
         pages,
     ]
@@ -138,6 +162,9 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
             .wrap(),
         );
     }
+    if let Some(message) = form.lookup_notice() {
+        body = body.push(prose(kit, message, Type::Body, Ink::Text));
+    }
     if let Some(notice) = &form.notice {
         body = body.push(prose(kit, notice.as_str(), Type::Body, Ink::Text));
     }
@@ -151,6 +178,8 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
     } else if form.empty() {
         let empty = if form.back() {
             "No further albums. Return to the previous page."
+        } else if form.restricted() {
+            "No albums match these filters. Select an active filter to clear it."
         } else if form.filtered() {
             "No matching albums here. Check the spelling or clear the search."
         } else if form.decided() {
@@ -234,7 +263,9 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
                     ));
                 }
             }
-            if let Some(hint) = guidance(a, current) {
+            if !form.lookup_disabled()
+                && let Some(hint) = guidance(a, current)
+            {
                 body = body.push(prose(kit, hint, Type::Body, Ink::Attention));
             }
             let mut options = Row::new().spacing(kit.px(8.0));
