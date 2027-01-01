@@ -36,7 +36,7 @@ This makes a rule, which also counts for everything that the source adds later. 
 
 Open **Catalogue** to see what becomes of every title. It says whether a title is in your libraries, why it stays out, or whether it needs you.
 
-- Select a title to read more. **Take it** adds it even if no rule wants it, and **Leave it out** keeps it away, whatever the rules say. **As the rules say** undoes your choice.
+- Select a title to read more. **Always take it** adds it even if no rule wants it, and **Leave it out** keeps it away, whatever the rules say. **As the rules say** undoes your choice.
 - Tick several titles to decide about all of them at once. To take every film of a section, show that section, tick a film and choose **Choose all**.
 - If you want to choose every title yourself, you need no rule. Say which library the titles go to when you take the first ones.
 
@@ -79,7 +79,7 @@ If their server gets another address later, ask for a new invitation and use it 
 
 - Only files on your own server can be shared, and never from a private library. What comes from another source or was recorded from television is not yours to pass on.
 - You see what was watched and when, by names that the other server made up. It never tells you who they are, and your friend never learns where your files are.
-- If as many people have watched as you allow, choose **Free** beside one of them to make room for another.
+- If as many people have watched as you allow, choose **Free the place** beside one of them to make room for another.
 - Switch a share off to stop it for a while. **End it** is for good: nothing more leaves your server, and your titles leave the other server's libraries. A film that is running stops once its player has used up what it has loaded. To share again later, choose **Invite again**. It goes on with the choices that your friend had made.
 
 ## What viewers notice
@@ -100,8 +100,8 @@ Two things need the whole file on your server and are left out for titles from e
 | --- | --- |
 | It does not answer | Check the address and whether the other system is running. Ferrex asks again every few minutes, and catches up with the catalogue once it is back. If a friend's server has moved, ask for a new invitation. |
 | It refuses the user name and the password | Enter the new password there and choose **Try and save**. This also happens after you restore a backup on another machine, because [backups](/operator/backups/) hold no key for these logins. |
-| Every stream is in use | Wait until somebody stops, or ask the provider for more streams. |
-| The access has ended | Renew the login with the provider, or ask your friend for a new invitation. |
+| Every stream that it allows is in use | Wait until somebody stops, or ask the provider for more streams. |
+| The access to it has ended | Renew the login with the provider, or ask your friend for a new invitation. |
 
 If a single film does not play and the others do, its file at the source is broken. Tell your provider or your friend, or choose **Leave it out** in the catalogue.
 
