@@ -24,6 +24,7 @@ fn plan(owner: Uuid, order: WorkingOrder, play: Uuid) -> Option<OrderPlan> {
     let index = order.current_index()?;
     let source = order.source.as_ref();
     let source = OrderSource {
+        programme: None,
         listed: None,
         owner,
         collection: source.and_then(|s| s.collection),
@@ -50,6 +51,7 @@ fn plan(owner: Uuid, order: WorkingOrder, play: Uuid) -> Option<OrderPlan> {
         })
         .collect();
     Some(OrderPlan {
+        programme: None,
         prior_session: None,
         index,
         source,
@@ -74,7 +76,14 @@ fn target(entry: OrderItem) -> PlayTarget {
     }
 }
 
-async fn source_access(state: &AppState, source: OrderSource) -> Look<()> {
+async fn source_access(
+    state: &AppState,
+    user: &Viewer,
+    source: OrderSource,
+) -> Look<()> {
+    if let Some(key) = source.programme {
+        return programme::current(state, user, source, key).await;
+    }
     if source.collection.is_none() && source.station.is_none() {
         return Ok(());
     }
@@ -206,15 +215,18 @@ fn catalog_cut(
 pub(super) async fn authorize(
     state: &AppState,
     user: &Viewer,
+    key: DeviceKey,
     check: &OrderCheck,
     grant: &mut PartyGrant,
     play: Uuid,
+    offer: &mut Option<programme::Offer>,
 ) -> Look<()> {
     if crate::infra::demo_mode::is_demo_mode(state) {
         return Err(No::Refused);
     }
     let repo = crate::handlers::catalog::repository(state);
     let mut opening = None;
+    let mut credit = None;
     let mut excluded = Vec::new();
     let (media, music) = match *check {
         OrderCheck::List {
@@ -235,6 +247,29 @@ pub(super) async fn authorize(
             opening = Some(plan);
             current
         }
+        OrderCheck::Programme {
+            channel,
+            directive,
+            prior_credit,
+        } => {
+            let preview = programme::Offer::open(
+                state, user, key, grant.room, channel, directive,
+            )
+            .await?;
+            let plan = preview.plan()?;
+            let current = cut(
+                state,
+                &user.corpus,
+                *plan.items.get(plan.index).ok_or(No::Refused)?,
+                plan.source.record_history,
+                grant.room,
+            )
+            .await?;
+            credit = prior_credit;
+            opening = Some(plan);
+            *offer = Some(preview);
+            current
+        }
         OrderCheck::Start {
             prior_credit,
             order,
@@ -247,7 +282,7 @@ pub(super) async fn authorize(
             let saved = repo
                 .group_order(&user.corpus, order, revision, play)
                 .await?;
-            let mut plan = plan(user.corpus.account_id(), saved, play)
+            let plan = plan(user.corpus.account_id(), saved, play)
                 .ok_or(No::Refused)?;
             let current = cut(
                 state,
@@ -257,25 +292,7 @@ pub(super) async fn authorize(
                 grant.room,
             )
             .await?;
-            if let Some(receipt) = prior_credit {
-                if !plan.source.record_history {
-                    return Err(No::Refused);
-                }
-                let link = current.1.ok_or(No::Refused)?;
-                let target = ItemRef {
-                    library: LibraryId(link.library),
-                    item: ItemId(current.0.item),
-                };
-                plan.prior_session = Some(
-                    repo.group_credit(
-                        &user.corpus,
-                        target,
-                        link.rendition,
-                        receipt,
-                    )
-                    .await?,
-                );
-            }
+            credit = prior_credit;
             opening = Some(plan);
             current
         }
@@ -288,7 +305,7 @@ pub(super) async fn authorize(
             ref queued,
             ref preview,
         } => {
-            source_access(state, source).await?;
+            source_access(state, user, source).await?;
             if source.owner != user.corpus.account_id()
                 && !listed::eligible(state, user, source).await?
             {
@@ -339,7 +356,12 @@ pub(super) async fn authorize(
             entry,
             ref viewers,
         } => {
-            source_access(state, source).await?;
+            source_access(state, user, source).await?;
+            if source.programme.is_some()
+                && viewers.iter().any(|v| v.account != source.owner)
+            {
+                return Err(No::Refused);
+            }
             let host = viewers
                 .iter()
                 .find(|seat| seat.hosting)
@@ -385,6 +407,27 @@ pub(super) async fn authorize(
             current
         }
     };
+    if let Some(plan) = opening.as_mut() {
+        if let Some(receipt) = credit {
+            if !plan.source.record_history {
+                return Err(No::Refused);
+            }
+            let link = music.ok_or(No::Refused)?;
+            let target = ItemRef {
+                library: LibraryId(link.library),
+                item: ItemId(media.item),
+            };
+            plan.prior_session = Some(
+                repo.group_credit(
+                    &user.corpus,
+                    target,
+                    link.rendition,
+                    receipt,
+                )
+                .await?,
+            );
+        }
+    }
     grant.media = Some(media);
     grant.live = Some(ChannelGrant::Order(Box::new(OrderGrant {
         plan: opening,

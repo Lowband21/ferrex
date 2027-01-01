@@ -4,8 +4,9 @@ pub use parties::{
     ChannelAuthority, ChannelCheck, ChannelGrant, ChannelItem,
     ChannelParticipation, ChannelPresenter, ChannelRef, LiveChannel,
     OrderCheck, OrderGrant, OrderItem, OrderPlan, OrderSource, PartyChannel,
-    PartyCheck, PartyGrant, PartyLookup, PartySource, PartyViewer, SavedParty,
-    StoryAdmissions, StoryParty,
+    PartyCheck, PartyGrant, PartyLookup, PartySource, PartyViewer,
+    ProgrammeBinding, ProgrammeKey, ProgrammeMark, SavedParty, StoryAdmissions,
+    StoryParty,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use uuid::Uuid;
@@ -69,6 +70,10 @@ pub enum Event {
         link: LinkId,
         check: PartyCheck,
         grant: Option<Box<PartyGrant>>,
+    },
+    /// An internal storage failure during a channel handoff.
+    ProgrammeAborted {
+        room: Uuid,
     },
     /// The resolver did not get as far as an answer. Nobody loses a seat.
     PartyUnchecked {
@@ -273,6 +278,7 @@ impl HubCore {
             Event::PartyAccess { link, check, grant } => {
                 self.party_access(link, check, grant.map(|g| *g), now);
             }
+            Event::ProgrammeAborted { room } => self.abort_programme(room, now),
             Event::PartyUnchecked { link, check } => {
                 self.party_unchecked(link, check, now);
             }
@@ -519,8 +525,14 @@ impl HubCore {
         // Older links do not know how to represent an empty room. Keep
         // their rooms separate so every snapshot is decodable by every seat.
         let requested = hello.party_version.unwrap_or(1);
-        let controller_version =
-            requested.clamp(1, crate::party::LISTED_VERSION);
+        let controller_version = if requested
+            >= crate::party::SCHEDULED_ROOM_VERSION
+            || requested == crate::party::group_controller_protocol()
+        {
+            crate::party::SCHEDULED_ROOM_VERSION
+        } else {
+            requested.clamp(1, crate::party::LISTED_VERSION)
+        };
         let party_version =
             if requested == crate::party::group_controller_protocol() {
                 crate::party::RETURN_VERSION

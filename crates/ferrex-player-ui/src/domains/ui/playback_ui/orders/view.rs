@@ -27,7 +27,7 @@ fn visible(state: &State) -> &[Card] {
         .unwrap_or_default()
 }
 
-fn row_position(
+pub(super) fn row_position(
     k: &Kit,
     index: usize,
     playing: bool,
@@ -57,11 +57,33 @@ fn row_info(
     state: &State,
     item: &PlayEntry,
     caption: String,
-    mut status: String,
+    status: String,
     active: bool,
     collapsed: bool,
 ) -> Element<'static, DomainMessage> {
     let card = visible(state).iter().find(|e| e.id == item.occurrence);
+    media_row(
+        k,
+        state,
+        (item.target.kind, card),
+        caption,
+        status,
+        active,
+        collapsed,
+    )
+}
+
+/// The same visual hierarchy for a queue entry and a scheduled occurrence.
+/// The caller supplies the authorized projection for its own source.
+pub(super) fn media_row(
+    k: &Kit,
+    state: &State,
+    (kind, card): (QueueMedia, Option<&Card>),
+    caption: String,
+    mut status: String,
+    active: bool,
+    collapsed: bool,
+) -> Element<'static, DomainMessage> {
     let mut title = caption;
     if let Some(e) = card.filter(|_| !collapsed) {
         title = e.title.clone();
@@ -95,8 +117,8 @@ fn row_info(
         .and_then(|e| catalog::collection_covers::queue_tile(state, e, side))
         .map(|image| image.map(DomainMessage::Ui))
         .unwrap_or_else(|| {
-            let kind = card.and_then(|e| e.catalog_kind.as_deref());
-            let sign = match (item.target.kind, kind) {
+            let subtype = card.and_then(|e| e.catalog_kind.as_deref());
+            let sign = match (kind, subtype) {
                 (QueueMedia::Movie, _) | (_, Some("film.movie")) => Icon::Film,
                 (QueueMedia::Episode, _) | (_, Some("tv.episode")) => Icon::Tv,
                 (_, Some("music.recording")) => Icon::Music,
@@ -261,6 +283,28 @@ fn question<'a>(
             dialog(k,title,cancel).say(format!("Stop “{current}” here and {change}? {hint}"))
                 .action(secondary).action(confirm(confirm_label))
         }
+        Confirmation::ChannelNext(_,request)=>{
+            let explain=match request{
+                Ok(_) => {
+                    let history = if state.orders.station.independent() { "off" } else { "on" };
+                    format!("Play {} once with history {history}, then resume the lineup? Playing alone saves your place and leaves the channel.",prompt.title)
+                }
+                Err(why)=>format!("{why} Play {} on your own and save your place in the channel?",prompt.title),
+            };
+            let mut choice=dialog(k,"Play next",cancel).say(explain)
+                .action(secondary)
+                .action(action(k,"Play on my own").id("channel-personal-start").on_press(msg(Action::ChannelChoice(id,false))));
+            if request.is_ok(){
+                choice=choice.action(action(k,"Play once in channel").lead().id("channel-play-once").on_press(msg(Action::ChannelChoice(id,true))));
+            }
+            choice
+        }
+        Confirmation::Switch(next) if state.orders.station.active() => {
+            let label=if matches!(next,Launch::Channel(_)) {"Switch channel"} else {"Play on my own"};
+            dialog(k,"Leave channel?",cancel)
+                .say(format!("Save your channel position and start {} on this device? The channel lineup will stay the same.",prompt.title))
+                .action(secondary).action(confirm(label))
+        }
         Confirmation::Switch(_) => {
             let current = state.domains.player.state.display_title().unwrap_or("the current item");
             let external=session::return_hint(state).filter(|_|!player::running_here(state));
@@ -292,6 +336,11 @@ fn overview<'a>(k: &Kit, state: &'a State) -> Dialog<'a, DomainMessage> {
     .width(768.)
     .scrolls("play-order-scroll");
     let tabs = row![
+        action(k, "Channels")
+            .quiet()
+            .only_icon(Icon::Radio)
+            .id("queue-channels")
+            .on_press(DomainMessage::Ui(collection_channels())),
         action(k, "Up next")
             .quiet()
             .on(current)
@@ -866,10 +915,15 @@ pub(crate) fn overlay<'a>(
     state: &'a State,
     base: Element<'a, DomainMessage>,
 ) -> Element<'a, DomainMessage> {
+    let k = state.domains.ui.state.size_provider.kit();
     if !player::offered(state) && !saved_switch::prompt(state) {
+        if player::browsing_allowed(state)
+            && let Some(sheet) = programme::dialog(&k, state)
+        {
+            return over(base, Some(sheet));
+        }
         return base;
     }
-    let k = state.domains.ui.state.size_provider.kit();
     let dialog = if let Some(prompt) = &state.orders.prompt {
         // Immediate changes should keep the bar and artwork stable. Slow
         // checks expose Cancel while the original item continues playing.
@@ -879,6 +933,8 @@ pub(crate) fn overlay<'a>(
             return base;
         }
         question(&k, state, prompt)
+    } else if let Some(sheet) = programme::dialog(&k, state) {
+        sheet
     } else if let Some(p) = state.orders.preview.as_ref() {
         preview::view(&k, p)
     } else if state.orders.panel != Panel::Closed {
@@ -898,6 +954,15 @@ pub(crate) fn up_next_actions(
         return tools;
     };
     let k = &state.domains.ui.state.size_provider.kit();
+    if state.orders.station.active() {
+        return tools.push(
+            action(k, "Channel lineup")
+                .quiet()
+                .icon(Icon::ListMusic)
+                .id("music-channel-lineup")
+                .on_press(msg(Action::Open)),
+        );
+    }
     // Keep queue actions together at the trailing edge. The source
     // can truncate without moving controls on every track change.
     let source = state.orders.queue_source(state);
@@ -953,6 +1018,9 @@ pub(crate) fn up_next(
     }
     let q = state.orders.current.as_ref()?;
     let k = &state.domains.ui.state.size_provider.kit();
+    if state.orders.station.active() {
+        return programme::forecast(k, state, max_height);
+    }
     let order = q.order.state();
     let now = order.current_index()?;
     let mut list = column![].spacing(k.px(3.)).width(Length::Fill);

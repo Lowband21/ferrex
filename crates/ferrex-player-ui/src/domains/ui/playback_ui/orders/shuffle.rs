@@ -41,7 +41,7 @@ pub(super) fn request(state: &mut State) {
     let Some(queue) = state.orders.current.as_ref() else {
         return;
     };
-    if state.orders.shuffle.is_some() {
+    if state.orders.shuffle.is_some() || state.orders.station.active() {
         return;
     }
     let order = queue.order.state();

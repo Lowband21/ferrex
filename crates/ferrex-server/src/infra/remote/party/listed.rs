@@ -118,6 +118,7 @@ pub(super) async fn start(
             .await
             .ok()?;
     let source = OrderSource {
+        programme: None,
         owner,
         collection: Some(collection),
         revision: Some(version),
@@ -200,6 +201,7 @@ pub(super) async fn start(
         return None;
     }
     Some(OrderPlan {
+        programme: None,
         prior_session: None,
         index: 0,
         items: items.into(),

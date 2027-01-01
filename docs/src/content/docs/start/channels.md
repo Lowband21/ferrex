@@ -66,6 +66,14 @@ The current turn is set. Later turns are a forecast that can change with new epi
 
 **Lineup from a collection** takes a snapshot. A movie added to the collection tomorrow won't change tonight's lineup. To keep using the latest contents, add the collection to a personal channel instead.
 
+### Schedule an ordered collection on desktop
+
+In the collection’s Playlist view, open the ellipsis (**More options**) and choose **Program channel**. Name the channel and choose **Preview lineup**. Check the order, including any repeated tracks. For longer lists, use the left and right arrows to choose a section of up to 50 items. **Schedule only these items** saves just the section on screen.
+
+The private channel remembers its own position. **Independent · History off** keeps its playback out of your account’s history. If the collection already has history turned off, the channel keeps it off. Choose the pencil (**Edit lineup**) to review a new selection. A started lineup finishes before the updated one takes over.
+
+For example, to hear a song between two episodes, choose **Play next** on the song and confirm **Play once in channel**. The second episode keeps its turn. **Play on my own** saves your channel position and starts the song separately. During a song, open **Up Next → Channel lineup** for the full schedule. **Leave channel** keeps the channel in the guide for later.
+
 ## Share a collection or channel
 
 On desktop, select the current audience beside the channel name or tabs to change [visibility](/start/collections/#share-a-collection-or-channel). On other devices, choose **Visibility** on a channel you own.

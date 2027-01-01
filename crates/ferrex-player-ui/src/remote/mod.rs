@@ -850,7 +850,9 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             let platform = if crate::WEBOS { "tv" } else { "desktop" };
             let hello = Hello {
                 protocol: PROTOCOL,
-                party_version: Some(ferrex_remote_core::party::LISTED_VERSION),
+                party_version: Some(
+                    ferrex_remote_core::party::SCHEDULED_ROOM_VERSION,
+                ),
                 run: state.remote.run,
                 roles: Limited::new(vec![
                     LinkRole::Output,

@@ -20,7 +20,8 @@ impl Scope {
     fn capture(state: &State) -> Option<Self> {
         let orders = &state.orders;
         let q = orders.current.as_ref()?;
-        if orders.leaving()
+        if orders.station.active()
+            || orders.leaving()
             || orders.admission.is_some()
             || !player::offered(state)
             || q.writer.failure.is_some()
@@ -215,6 +216,13 @@ impl Controller {
             .map(|s| format!("From {s}"))
     }
 
+    /// The foreground lineup and the working queue use one scoped art cache.
+    pub(crate) fn cover_cards<'a>(
+        &'a self,
+        state: &'a State,
+    ) -> Option<(Uuid, Uuid, &'a [Card])> {
+        programme::cover_cards(state).or_else(|| self.visible_cards(state))
+    }
     /// The active account, order, page and edit generation must all agree.
     /// This also gates the artwork request and each completed image.
     pub(crate) fn visible_cards(

@@ -180,6 +180,12 @@ pub(super) fn update(
     message: personal::Message,
 ) -> Task<DomainMessage> {
     use personal::Message::{Play, PlayAlone, Resume};
+    if let personal::Message::Open(id) = &message
+        && let Some(task) =
+            crate::domains::ui::playback_ui::orders::view_channel(state, *id)
+    {
+        return task;
+    }
     if let personal::Message::TakeOver(id) = message {
         if !state
             .domains
@@ -509,6 +515,19 @@ fn apply(
     effects: Vec<personal::Effect>,
 ) -> Task<DomainMessage> {
     let mut tasks = Vec::new();
+    if effects.iter().any(|effect| {
+        matches!(
+            effect,
+            personal::Effect::Read {
+                request: personal::ReadRequest::Directory,
+                ..
+            }
+        )
+    }) {
+        tasks.push(crate::domains::ui::playback_ui::orders::load_channels(
+            state,
+        ));
+    }
     let mut pending = std::collections::VecDeque::from(effects);
     while let Some(effect) = pending.pop_front() {
         // A failed login capture cannot dispatch a request. Settle the

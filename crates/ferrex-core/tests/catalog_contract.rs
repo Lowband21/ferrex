@@ -29,6 +29,8 @@ mod collection_listening;
 mod ordered_collections;
 #[path = "catalog_contract/working_order.rs"]
 mod working_order;
+#[path = "catalog_contract/programme.rs"]
+mod programme;
 
 async fn account(pool: &PgPool, name: &str) -> AuthorizedCorpus {
     let id = Uuid::new_v4();

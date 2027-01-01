@@ -21,6 +21,9 @@ pub const RETURN_VERSION: u16 = 8;
 pub const ORDER_VERSION: u16 = 9;
 /// Listing is a distinct, opt-in launch from a canonical collection.
 pub const LISTED_VERSION: u16 = 10;
+/// 11 belongs to controllers, which render at v8. 12 can lend the
+/// account's installed private channel to an ordered room.
+pub const SCHEDULED_ROOM_VERSION: u16 = 12;
 
 /// Opt in to controlling newer destinations without claiming playback
 /// capability for a mixed queue. Welcome still negotiates v8 rendering.
@@ -194,6 +197,15 @@ pub enum PartyRequest {
     },
     OrderOutput {
         session: Option<crate::devices::DeviceSession>,
+    },
+    ShareProgramme {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        add: Option<Uuid>,
+        channel: Uuid,
+        directive: Uuid,
+        prior_credit: Option<Uuid>,
+        position_us: u64,
+        playing: bool,
     },
     ShareOrder {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -557,7 +569,7 @@ impl PartySnapshot {
     }
     pub fn host(&self) -> bool {
         self.code.is_some()
-            || ((self.live().is_some() || self.listed())
+            || ((self.live().is_some() || self.order().is_some())
                 && self.members.iter().any(|s| s.yours && s.host))
     }
     pub fn can_control(&self) -> bool {
@@ -572,7 +584,7 @@ impl PartySnapshot {
         self.programme.is_some()
             && self.media.is_some()
             && (self.code.is_some()
-                || (self.listed() && self.host())
+                || (self.order().is_some() && self.host())
                 || (self.live().is_some() && self.shared)
                 || (self.host()
                     && self.live().is_some_and(|c| c.playlist.is_some())))

@@ -113,7 +113,7 @@ fn subject(
 fn playing(
     state: &State,
 ) -> Option<(Uuid, Uuid, &[OrderedCollectionEntry], &Surface)> {
-    let (id, nonce, entries) = state.orders.visible_cards(state)?;
+    let (id, nonce, entries) = state.orders.cover_cards(state)?;
     let surface = active(state).filter(|s| s.current(state))?;
     Some((id, nonce, entries, surface))
 }

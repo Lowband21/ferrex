@@ -1368,3 +1368,66 @@ async fn targeted_group_desktop() {
     }
     wire.until(&mut state, "group released", stopped).await;
 }
+
+/// Transfer a paused scheduled occurrence to a real group, without
+/// creating an extra private queue or replacing the saved lineup.
+pub(super) async fn channel_invitation(
+    state: &mut State,
+    collection: Uuid,
+    channel: Uuid,
+    mut capture: impl FnMut(&mut State, &str),
+) {
+    use crate::domains::ui::playback_ui::orders;
+    let old = playback::remote_item(state).expect("channel output").id;
+    let mut wire = Wire::open(state).await;
+    wire.until(state, "scheduled groups", party::supports_programme_share)
+        .await;
+    capture(state, "channel-devices.jpg");
+    click(state, "programme-devices").await;
+    wire.until(state, "paused channel in the device group", |s| {
+        party::order_host_ready(s)
+            && party::in_order(s)
+            && !party::sharing_order(s)
+            && party::owns_renderer(s)
+            && room(s).is_some_and(|r| {
+                r.host()
+                    && !r.waiting
+                    && r.members.len() == 1
+                    && r.timeline.rate_ppm == 0
+            })
+            && s.domains
+                .player
+                .state
+                .playback_snapshot()
+                .is_some_and(|n| n.state == PlaybackState::Paused)
+            && playback::remote_item(s).is_some_and(|item| item.id != old)
+    })
+    .await;
+    assert!(!orders::owns(state));
+    // A Devices handoff opens the device picker. Close it through the
+    // desktop control before selecting a track in the underlying library.
+    capture(state, "channel-picker.jpg");
+    let close = device_button(state, "remote-close")
+        .expect("Devices after channel handoff");
+    deliver(state, close).await;
+    assert!(!remote::controller::is_open(state));
+    // A change of player must not drop the account's scheduled lineups.
+    assert!(
+        orders::guide_rows(state)
+            .iter()
+            .any(|row| row.id == channel)
+    );
+    let task = orders::load_channels(state);
+    drive(state, task).await;
+    assert!(
+        orders::guide_card(state, channel).is_some_and(|row| row.independent)
+    );
+    assert!(!orders::offered(state));
+    assert!(party::active(state));
+    one_time_selection(state, &mut wire, collection).await;
+    wire.leave(state).await;
+    wire.until(state, "channel group released", |s| {
+        !party::active(s) && stopped(s)
+    })
+    .await;
+}

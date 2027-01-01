@@ -10,7 +10,7 @@ uniffi = ["dep:uniffi"]
 [dependencies]
 uniffi = { workspace = true, optional = true }
 serde_json.workspace = true
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 uuid = { version = "1.23", default-features = false, features = ["serde", "std", "v5"] }
 
 # Phase 0 exposes a compact wire contract; docs remain in the types and fixtures.

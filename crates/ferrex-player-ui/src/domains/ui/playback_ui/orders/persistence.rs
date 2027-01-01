@@ -252,6 +252,9 @@ pub(super) fn save(
     force: bool,
     retry: bool,
 ) -> Task<DomainMessage> {
+    if state.orders.station.active() {
+        return programme::drive(state, false);
+    }
     let output = state.orders.output;
     let releasing = state.orders.leaving();
     let Some(queue) = &mut state.orders.current else {
@@ -343,6 +346,12 @@ impl Queue {
 }
 
 pub(super) fn retire(state: &mut State) -> Task<DomainMessage> {
+    // The programme projection can outlive its output while the room
+    // accepts an invitation. Never write it to Recent queues, even if
+    // group admission races the ordinary decoder's retirement.
+    if state.orders.station.active() {
+        return Task::none();
+    }
     let Some(mut queue) = state.orders.install(None) else {
         return Task::none();
     };

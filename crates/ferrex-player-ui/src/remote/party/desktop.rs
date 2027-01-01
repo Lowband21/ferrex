@@ -313,7 +313,9 @@ fn in_room<'a>(
     {
         return results(state, kit, page);
     }
-    if room.live().is_some() || room.listed() {
+    if room.live().is_some()
+        || (room.listed() && !supports_programme_share(state))
+    {
         return people(state, kit, room, page);
     }
     let Some(programme) = &room.programme else {

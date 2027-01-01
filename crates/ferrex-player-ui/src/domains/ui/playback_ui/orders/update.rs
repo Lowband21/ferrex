@@ -15,7 +15,10 @@ fn insert(state: &mut State, selection: Selection, place: Place) {
     let Some(title) = selection.titles.first().cloned() else {
         return;
     };
-    if place == Place::Entire {
+    if place == Place::Next && state.orders.station.active() {
+        return programme::interrupt_offer(state, selection);
+    }
+    if place == Place::Entire || state.orders.station.active() {
         let mut queue = Queue::default();
         if queue.append(selection, place) {
             player::request(
@@ -177,6 +180,12 @@ pub(crate) fn apply(state: &mut State, action: Action) -> DomainUpdateResult {
         persistence::released(state, &authority, result);
         return DomainUpdateResult::task(Task::none());
     }
+    if let Action::Station(event) = &action
+        && event.guide()
+        && player::browsing_allowed(state)
+    {
+        return DomainUpdateResult::task(reduce(state, action));
+    }
     if matches!(action, Action::Saved(..))
         && player::bound(state)
         && state.is_authenticated
@@ -193,6 +202,28 @@ pub(crate) fn apply(state: &mut State, action: Action) -> DomainUpdateResult {
 
 fn reduce(state: &mut State, action: Action) -> Task<DomainMessage> {
     match action {
+        Action::Station(event) => return programme::update(state, *event),
+        Action::ChannelChoice(key, in_channel) => {
+            if let Some(Confirmation::ChannelNext(items, request)) =
+                take_prompt(state, key)
+            {
+                if in_channel {
+                    if let Ok((id, target)) = request {
+                        return programme::interrupt(state, id, target);
+                    }
+                } else {
+                    let mut queue = Queue::default();
+                    if queue.append(*items, Place::Entire) {
+                        player::sample(state);
+                        state.orders.browsing = false;
+                        state.orders.replacing_attempt =
+                            Some(state.domains.player.state.playback_attempt);
+                        state.orders.pending =
+                            Some(Launch::Replace(Box::new(queue), true));
+                    }
+                }
+            }
+        }
         Action::Cards(nonce, answer) => cards::received(state, nonce, answer),
         Action::SongSlots(nonce, answer) => {
             shuffle::receive(state, nonce, answer)
@@ -489,6 +520,11 @@ fn reduce(state: &mut State, action: Action) -> Task<DomainMessage> {
             );
             return Task::batch([close, recent::list(state)]);
         }
+        Action::Arrange { .. }
+        | Action::MoveBefore(..)
+        | Action::RowNumber(..)
+        | Action::ShowRow(..)
+            if state.orders.station.active() => {}
         Action::Arrange {
             queue,
             shape,
@@ -538,7 +574,8 @@ fn reduce(state: &mut State, action: Action) -> Task<DomainMessage> {
             state.orders.cards = Default::default();
         }
         Action::AddVideo(id, place) => {
-            let autoplay = state.domains.settings.playback.auto_play_next;
+            let autoplay = state.domains.settings.playback.auto_play_next
+                && !(place == Place::Next && state.orders.station.active());
             if matches!(id, MediaID::Season(_) | MediaID::Series(_))
                 || autoplay && matches!(id, MediaID::Episode(_))
             {
@@ -555,6 +592,11 @@ fn reduce(state: &mut State, action: Action) -> Task<DomainMessage> {
             }
         }
         Action::AddCatalog(item, place) => return select(state, item, place),
+        Action::Step(next) if state.orders.station.active() => {
+            state.orders.browsing = super::super::background::browsing(state);
+            return programme::navigate(state, next);
+        }
+        _ if state.orders.station.active() => {}
         Action::NextSeason(item) if state.orders.season == Some(item) => {
             return following(state, item);
         }

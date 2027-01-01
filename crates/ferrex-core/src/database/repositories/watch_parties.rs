@@ -1,6 +1,7 @@
 //! Watch parties as the hub wrote them down, so that a restart of the server
 //! does not end them. Only the hub knows what is in one.
 
+use super::channels::{PostgresChannelRepository, ProgrammeReport};
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::PgPool;
 use tracing::warn;
@@ -54,6 +55,32 @@ impl WatchParties {
         &self,
         changes: &[(Uuid, Option<Party>)],
     ) -> Result<()> {
+        let mut all = self.pool.begin().await?;
+        Self::write(&mut all, changes).await?;
+        all.commit().await?;
+        Ok(())
+    }
+
+    /// The party snapshot and its installed schedule move together across
+    /// a restart. A released renderer cannot put itself back in the store.
+    pub async fn save_programme<Party: Serialize>(
+        &self,
+        report: ProgrammeReport,
+        party: Option<&Party>,
+    ) -> Result<()> {
+        let channels = PostgresChannelRepository::new(self.pool.clone());
+        let mut tx = self.pool.begin().await?;
+        let accepted = channels.report_programme_on(&mut tx, report).await?;
+        let keep = party.filter(|_| accepted && !report.release);
+        Self::write(&mut tx, &[(report.room, keep)]).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn write<Party: Serialize>(
+        all: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        changes: &[(Uuid, Option<Party>)],
+    ) -> Result<()> {
         let mut over = Vec::new();
         let mut rooms = Vec::new();
         let mut saved = Vec::new();
@@ -66,13 +93,12 @@ impl WatchParties {
                 None => over.push(*room),
             }
         }
-        let mut all = self.pool.begin().await?;
         if !over.is_empty() {
             sqlx::query!(
                 "DELETE FROM watch_parties WHERE room = ANY($1)",
                 &over
             )
-            .execute(&mut *all)
+            .execute(&mut **all)
             .await?;
         }
         if !rooms.is_empty() {
@@ -84,10 +110,9 @@ impl WatchParties {
                 &rooms,
                 &saved
             )
-            .execute(&mut *all)
+            .execute(&mut **all)
             .await?;
         }
-        all.commit().await?;
         Ok(())
     }
 }

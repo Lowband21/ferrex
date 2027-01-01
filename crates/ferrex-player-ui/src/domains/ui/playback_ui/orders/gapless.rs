@@ -11,7 +11,9 @@ pub struct Transition {
 
 fn active(state: &State) -> Option<&Queue> {
     let player = &state.domains.player.state;
-    if !owns(state)
+    // A channel advances on a server directive. A lookahead alone has no authority.
+    if state.orders.station.active()
+        || !owns(state)
         || !offered(state)
         || state.orders.leaving()
         || state.orders.opening.is_some()

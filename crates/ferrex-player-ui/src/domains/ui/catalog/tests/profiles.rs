@@ -6,7 +6,7 @@ use ferrex_presentation::connection_lifecycle::{
     ConnectionFailure, ConnectionState,
 };
 
-async fn remembered(endpoint: &str, ordinary: bool) -> State {
+pub(super) async fn remembered(endpoint: &str, ordinary: bool) -> State {
     use crate::domains::auth::types::{AuthenticationFlow, AuthenticationMode};
     let mut state = State::new(endpoint.to_owned());
     let auth = state.domains.auth.state.auth_service.clone();

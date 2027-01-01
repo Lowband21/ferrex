@@ -1,6 +1,7 @@
 //! Login-scoped catalog transport. Dispatch and completion use the current
 //! access lease. Hosts preserve uncertain commands for reconciliation.
 mod command;
+mod programme;
 mod covers;
 mod watch;
 pub use covers::*;

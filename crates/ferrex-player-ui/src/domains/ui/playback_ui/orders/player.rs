@@ -28,12 +28,15 @@ pub(super) fn bound(state: &State) -> bool {
     })
 }
 
-pub(crate) fn offered(state: &State) -> bool {
+pub(super) fn browsing_allowed(state: &State) -> bool {
     state.is_authenticated
         && bound(state)
         && !state.interface_mode.is_tenfoot()
-        && !crate::remote::party::active(state)
         && !state.endpoint.draining()
+}
+
+pub(crate) fn offered(state: &State) -> bool {
+    browsing_allowed(state) && !crate::remote::party::active(state)
 }
 
 pub(crate) fn owns_attempt(state: &State, attempt: u64) -> bool {
@@ -69,7 +72,10 @@ pub(super) fn request(state: &mut State, launch: Launch, title: String) {
     if state.orders.leaving() || state.orders.opening.is_some() {
         return;
     }
-    if can_offer_switch(state) || state.orders.draft() {
+    if can_offer_switch(state)
+        || state.orders.draft()
+        || state.orders.station.active()
+    {
         state.orders.ask(
             state.domains.player.state.playback_attempt,
             title,
@@ -193,6 +199,10 @@ pub(crate) fn observe(state: &mut State, message: &PlayerMessage) {
     if !owns(state) {
         return;
     }
+    if state.orders.station.active() {
+        programme::observe(state, true);
+        return;
+    }
     let autoplay = !bridge::sleep_after(state);
     let Some(queue) = state.orders.current.as_mut() else {
         return;
@@ -257,6 +267,7 @@ pub(crate) fn failed_video(
 }
 
 fn fail(state: &mut State) {
+    programme::failed(state);
     if let Some(q) = &mut state.orders.current {
         q.after_open = None;
     }
@@ -275,6 +286,9 @@ fn launch(state: &mut State, next: Launch) -> Task<DomainMessage> {
     state.orders.stopping = false;
     state.orders.notice = None;
     match next {
+        Launch::Channel(admission) => {
+            return programme::begin(state, *admission);
+        }
         Launch::Discard(id, revision) => {
             return recent::discard(state, id, revision);
         }
@@ -706,6 +720,9 @@ pub(super) fn ready(state: &State) -> bool {
 }
 
 fn adopt(state: &mut State) {
+    if state.orders.station.active() {
+        return;
+    }
     let p = &state.domains.player.state;
     if !ready(state) {
         return;
@@ -773,6 +790,11 @@ fn adopt(state: &mut State) {
 }
 
 pub(super) fn handoff(state: &mut State) -> Task<DomainMessage> {
+    if state.orders.station.active()
+        && !matches!(state.orders.pending, Some(Launch::Start(_)))
+    {
+        return programme::drive(state, true);
+    }
     if !state.orders.stopping
         && let Some(Launch::Catalog(message)) = &state.orders.pending
         && bridge::launch_title(state, message).is_none()

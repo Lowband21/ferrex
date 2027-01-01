@@ -12,7 +12,11 @@ mod mixed_video;
 mod personal;
 mod personal_source;
 mod presence;
+mod programme;
 pub use presence::ChannelPresence;
+pub use programme::room::{
+    ProgrammeReport, ProgrammeSeat, ProgrammeSeats, ProgrammeTransfer,
+};
 mod private;
 pub use private::{PrivateChannelChange, PrivateProgramme};
 pub(super) mod publication;
@@ -1420,24 +1424,49 @@ impl PostgresChannelRepository {
         stored: &StoredChannel,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<()> {
-        let definition = serde_json::to_value(&stored.definition)?;
-        let definition_revision = i64::try_from(stored.definition.revision)
+        Self::store_channel_document(
+            tx,
+            owner,
+            stored.definition.id,
+            stored.definition.revision,
+            stored.session.lineup.id,
+            serde_json::to_value(stored)?,
+        )
+        .await
+    }
+
+    /// The preview, immutable definition version, accepted lineup, and
+    /// current channel are committed together for both media contracts.
+    async fn store_channel_document(
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        channel_id: Uuid,
+        revision: u64,
+        lineup_id: Uuid,
+        document: Value,
+    ) -> Result<()> {
+        let definition =
+            document.get("definition").ok_or_else(not_found)?.clone();
+        let definition_revision = i64::try_from(revision)
             .map_err(|_| conflict("definition revision exhausted"))?;
         sqlx::query!("INSERT INTO channel_definition_versions(channel_id,revision,owner_id,document) VALUES($1,$2,$3,$4) ON CONFLICT(channel_id,revision,owner_id) DO NOTHING",
-            stored.definition.id, definition_revision, owner, definition).execute(&mut **tx).await?;
+            channel_id, definition_revision, owner, definition).execute(&mut **tx).await?;
         let accepted_definition = sqlx::query_scalar!("SELECT document FROM channel_definition_versions WHERE channel_id=$1 AND revision=$2 AND owner_id=$3",
-            stored.definition.id, definition_revision, owner).fetch_optional(&mut **tx).await?;
+            channel_id, definition_revision, owner).fetch_optional(&mut **tx).await?;
         if accepted_definition.as_ref() != Some(&definition) {
             return Err(conflict(
                 "immutable definition revision cannot change contents",
             ));
         }
-        let lineup = serde_json::to_value(&stored.session.lineup)?;
+        let lineup = document
+            .pointer("/session/lineup")
+            .ok_or_else(not_found)?
+            .clone();
         sqlx::query!("INSERT INTO channel_lineups(id,owner_id,document) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING",
-            stored.session.lineup.id, owner, lineup).execute(&mut **tx).await?;
+            lineup_id, owner, lineup).execute(&mut **tx).await?;
         let accepted = sqlx::query_scalar!(
             "SELECT document FROM channel_lineups WHERE id=$1 AND owner_id=$2",
-            stored.session.lineup.id,
+            lineup_id,
             owner
         )
         .fetch_optional(&mut **tx)
@@ -1447,7 +1476,6 @@ impl PostgresChannelRepository {
                 "immutable lineup identity cannot be reused with different contents",
             ));
         }
-        let document = serde_json::to_value(stored)?;
         let refresh = sqlx::query_scalar!(
             r#"INSERT INTO channels(id,owner_id,document) VALUES($1,$2,$3)
                ON CONFLICT(owner_id,id) DO UPDATE SET document=EXCLUDED.document,updated_at=now()
@@ -1455,11 +1483,10 @@ impl PostgresChannelRepository {
                  channels.document #>> '{definition,revision}'=EXCLUDED.document #>> '{definition,revision}'
                RETURNING (visibility<>'private' AND published_by IS NULL AND
                  viewer_template #>> '{definition,revision}' IS DISTINCT FROM document #>> '{definition,revision}') AS "refresh!""#,
-            stored.definition.id, owner, &document
+            channel_id, owner, &document
         ).fetch_optional(&mut **tx).await?.ok_or_else(||conflict("channel_authority_changed"))?;
         if refresh {
-            publication::refresh(tx, owner, stored.definition.id, &document)
-                .await?;
+            publication::refresh(tx, owner, channel_id, &document).await?;
         }
         Ok(())
     }

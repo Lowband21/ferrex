@@ -297,6 +297,22 @@ pub(crate) fn catalog_transport(
     if !player::offered(state) {
         return None;
     }
+    if state.orders.station.active()
+        && matches!(
+            message,
+            Transport::Shuffle
+                | Transport::Repeat
+                | Transport::Alternatives
+                | Transport::Alternative(_)
+                | Transport::Choose(_)
+                | Transport::Earlier(..)
+                | Transport::PlayNext(_)
+                | Transport::Undo
+                | Transport::Remove(_)
+        )
+    {
+        return Some(DomainUpdateResult::task(Task::none()));
+    }
     if let Transport::Sleep(minutes) = message
         && sleep(state, *minutes)
     {

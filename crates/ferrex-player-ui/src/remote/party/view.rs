@@ -645,7 +645,7 @@ fn in_room<'a>(
     let running = room.timeline.rate_ppm > 0;
     let disconnected = view(state).reconnecting;
     if let Some(programme) = &room.programme
-        && !room.listed()
+        && (!room.listed() || supports_programme_share(state))
         && (programme.live.is_none()
             || (programme.live.is_some_and(|c| c.playlist.is_some())
                 && matches!(state.remote.party.page, Page::Results)))
@@ -658,7 +658,10 @@ fn in_room<'a>(
             body = body.push(style.detail(
                 "Listed for eligible readers of the saved collection.",
             ));
-        } else if p.live.is_none() {
+        }
+        if p.live.is_none()
+            && (!room.listed() || supports_programme_share(state))
+        {
             let people = matches!(state.remote.party.page, Page::People);
             body = body.push(
                 row![
@@ -707,8 +710,8 @@ fn in_room<'a>(
     ]
     .spacing(gap * 0.5)
     .width(Length::Fill);
-    let queue =
-        !room.listed() && matches!(state.remote.party.page, Page::Queue);
+    let queue = (!room.listed() || supports_programme_share(state))
+        && matches!(state.remote.party.page, Page::Queue);
     let mut transport = Vec::new();
     if room.order().is_some() && room.media.is_some() && !disconnected {
         transport.push(style.action(

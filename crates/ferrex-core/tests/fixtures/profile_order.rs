@@ -258,6 +258,89 @@ async fn catalog_profile_order_follows_viewer_without_moving_episode_history(
         .await
         .is_err()
     );
+    // A reviewed schedule expands a series in the owner's viewing order,
+    // even before the desktop has opened any of the episode details.
+    {
+        use ferrex_core::api::types::{
+            channels::programme::{
+                ProgrammeAction, ProgrammeReply, ProgrammeSelection,
+            },
+            collections::{
+                CollectionId, CollectionTarget, EditOrderedCollection,
+                OrderedCollectionEdit,
+            },
+        };
+        use ferrex_core::database::repositories::{
+            catalog::CatalogFeatures, channels::PostgresChannelRepository,
+            collections::PostgresCollectionRepository,
+        };
+        let id = CollectionId::new();
+        let owner = first.account_id();
+        sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id) VALUES($1,$2,'Harbor night','user',$3)")
+            .bind(id.0).bind(id.stable_key()).bind(owner).execute(&pool).await.unwrap();
+        let features = CatalogFeatures {
+            anime: true,
+            ..Default::default()
+        };
+        let lists = PostgresCollectionRepository::new(enabled.clone());
+        let base = lists.ordered_page(owner, id, 0, features).await.unwrap();
+        let target = CollectionTarget::Video {
+            library: series,
+            media_id: collection_video_id("series", show.item.0).unwrap(),
+        };
+        let saved = lists
+            .edit_ordered(
+                owner,
+                id,
+                EditOrderedCollection {
+                    operation_id: Uuid::now_v7(),
+                    expected_revision: base.revision,
+                    observation: base.observation,
+                    edits: vec![OrderedCollectionEdit::Save { target }],
+                    keep_all: false,
+                },
+                features,
+            )
+            .await
+            .unwrap();
+        let channels = PostgresChannelRepository::new(enabled.clone());
+        let request = ProgrammeAction::Preview(ProgrammeSelection {
+            title: "Weekly".into(),
+            collection: id,
+            revision: saved.revision,
+            offset: 0,
+            limit: 50,
+            independent: false,
+        });
+        let ProgrammeReply::Preview(preview) =
+            channels.programme(&first, features, request).await.unwrap()
+        else {
+            panic!("missing schedule")
+        };
+        assert_eq!(preview.cards.len(), preview.entries.len());
+        assert!(preview.cards.iter().zip(&preview.entries).all(
+            |(card, entry)| {
+                card.id == entry.occurrence_id
+                    && card.title == entry.title
+                    && card.music.is_none()
+                    && card.target.is_some_and(|t| {
+                        t.library() == entry.media_id.reference.library
+                    })
+            }
+        ));
+        assert_eq!(
+            preview
+                .entries
+                .iter()
+                .map(|e| e.media_id.reference)
+                .collect::<Vec<_>>(),
+            episodes
+                .iter()
+                .rev()
+                .map(|(item, _)| *item)
+                .collect::<Vec<_>>()
+        );
+    }
     let ep = repo.detail(&first, episodes[2].0).await.unwrap();
     assert_eq!(
         ep.media.unwrap().anime.unwrap().absolute.as_deref(),

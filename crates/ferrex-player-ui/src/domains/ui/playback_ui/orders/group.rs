@@ -24,6 +24,7 @@ pub(crate) fn admit_here(
 }
 
 fn candidate(state: &State) -> Option<Invitation> {
+    // A projected channel order can transfer to the owner's devices.
     if !state.is_authenticated
         || !player::bound(state)
         || state.endpoint.draining()
@@ -49,11 +50,12 @@ fn ready_to_add(state: &State) -> bool {
     candidate(state).is_some()
         && devices(state).is_some()
         && !bridge::uncertain(state)
-        && state
-            .orders
-            .current
-            .as_ref()
-            .is_some_and(Queue::can_checkpoint)
+        && (state.orders.station.active()
+            || state
+                .orders
+                .current
+                .as_ref()
+                .is_some_and(Queue::can_checkpoint))
 }
 
 fn accept_add(state: &mut State) -> Task<DomainMessage> {
@@ -75,7 +77,9 @@ pub(super) fn register(state: &mut State) {
     let accept = ready_to_add(state)
         .then_some(accept_add as fn(&mut State) -> Task<DomainMessage>);
     crate::remote::party::order_add(state, accept);
-    if candidate(state).is_some() {
+    if candidate(state).is_some()
+        && (!state.orders.station.active() || state.orders.invitation.is_some())
+    {
         crate::remote::party::order_receiver(state, Some(joined_group));
     } else {
         crate::remote::party::order_receiver(state, None);
@@ -87,6 +91,9 @@ pub(crate) fn code_action(state: &State) -> Option<UiMessage> {
 }
 
 pub(super) fn can_join(state: &State) -> bool {
+    if state.orders.station.active() {
+        return false;
+    }
     player::offered(state)
         && state.orders.prompt.is_none()
         && state.orders.preview.is_none()
@@ -187,7 +194,14 @@ fn joined_group(state: &mut State) -> Task<DomainMessage> {
     state.orders.stopping = true;
     crate::remote::party::order_add(state, None);
     crate::remote::party::order_receiver(state, None);
-    let checkpoint = persistence::retire(state);
+    // A channel's admitted room now owns its renderer. A late private
+    // Stop would release that very same selection. It also must never
+    // appear as an unrelated recoverable personal queue.
+    let checkpoint = if state.orders.station.active() {
+        Task::none()
+    } else {
+        persistence::retire(state)
+    };
     let stop = if handed_over {
         Task::none()
     } else {
@@ -286,7 +300,17 @@ impl Invitation {
 }
 
 pub(super) fn available(state: &State) -> bool {
-    player::offered(state)
+    (!state.orders.station.active()
+        || (crate::remote::party::supports_programme_share(state)
+            && candidate(state).is_some_and(|r| {
+                state
+                    .orders
+                    .current
+                    .as_ref()
+                    .and_then(|q| state.orders.station.offer(q, r.play))
+                    .is_some()
+            })))
+        && player::offered(state)
         && player::ready(state)
         && player::running_here(state)
         && !state.orders.leaving()
@@ -311,7 +335,10 @@ pub(super) fn begin(
     state: &mut State,
     destination: Destination,
 ) -> Task<DomainMessage> {
-    if !available(state) || state.orders.invitation.is_some() {
+    if !available(state)
+        || state.orders.invitation.is_some()
+        || state.orders.station.active() && destination != Destination::Devices
+    {
         return Task::none();
     }
     player::sample(state);
@@ -375,7 +402,17 @@ pub(super) fn advance(state: &mut State) -> Task<DomainMessage> {
     };
     // A position alone can change continuously. Synchronize the shape
     // and current play, then pass the latest live position separately.
-    if !queue.shared_revision() {
+    let station = state.orders.station.offer(queue, request.play);
+    if station.is_none() && state.orders.station.active() {
+        return cancel(
+            state,
+            "The channel changed. Choose the current item again.",
+        );
+    }
+    if station.is_some() && state.orders.station.waiting() {
+        return Task::none();
+    }
+    if station.is_none() && !queue.shared_revision() {
         return persistence::save(state, true, false);
     }
     let Some(cursor) = queue.order.state().cursor else {
@@ -405,6 +442,18 @@ pub(super) fn advance(state: &mut State) -> Task<DomainMessage> {
             });
     state.orders.invitation = None;
     state.orders.panel = Panel::Closed;
+    if let Some((channel, directive)) = station {
+        state.orders.admission = Some(request);
+        return crate::remote::party::share_programme(
+            state,
+            channel,
+            directive,
+            cursor.position_ms,
+            playing,
+            prior,
+            joined_group,
+        );
+    }
     let start = match request.destination {
         Destination::Invite => crate::remote::party::share_order,
         Destination::Devices => crate::remote::party::share_order_on_devices,

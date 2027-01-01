@@ -6,22 +6,22 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-pub struct ChannelPlaybackTicket {
+pub struct ChannelPlaybackTicket<M = MediaID> {
     pub directive_id: Uuid,
     pub channel_id: Uuid,
     pub session_id: Uuid,
     pub occurrence_id: Uuid,
     pub server_generation: u64,
     pub lease_epoch: Option<u64>,
-    pub media_id: MediaID,
+    pub media_id: M,
     pub resume_position_ms: u64,
 }
 
 /// Confirmed engine observations only; a requested seek offset is not an observation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-pub struct ChannelPlaybackObservation {
-    pub ticket: ChannelPlaybackTicket,
+pub struct ChannelPlaybackObservation<M = MediaID> {
+    pub ticket: ChannelPlaybackTicket<M>,
     pub local_engine_generation: u64,
     pub event_sequence: u64,
     pub position_ms: u64,

@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Turn an ordered set of members into a bounded channel window. The\n-- ordinality lives on the source occurrence, never on the media ID.\nWITH requested AS (\n    SELECT i.member, i.library, i.subject, i.video, i.n\n      FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::bool[])\n           WITH ORDINALITY AS i(member,library,subject,video,n)\n),\nparents AS (\n    SELECT r.*, coalesce(v.item_id,r.subject) AS item,\n           d.library_type AS family, e.kind, pref.watch_order\n      FROM requested r\n      JOIN ferrex.catalog_directory d ON d.library_id=r.library AND d.enabled\n      LEFT JOIN ferrex.catalog_collection_media v\n        ON r.video AND d.library_type='mixed_video'\n       AND v.library_id=r.library AND v.id=r.subject AND v.enabled\n      LEFT JOIN ferrex.catalog_entries e\n        ON e.library_id=r.library AND e.id=coalesce(v.item_id,r.subject)\n      LEFT JOIN ferrex.catalog_viewers pref\n        ON pref.account_id=$1 AND pref.library_id=r.library AND pref.item_id=e.id\n     WHERE ferrex.content_account_can_read_library($1,r.library)\n),\nexpanded AS (\n    SELECT p.*, c.item AS child, c.ord\n      FROM parents p LEFT JOIN LATERAL (\n        SELECT p.item, 1::bigint AS ord\n         WHERE p.kind IN ('film.movie','tv.episode','music.recording','personal.video','creator.video','podcast.episode')\n        UNION ALL\n        SELECT er.id, row_number() OVER(ORDER BY r.priority NULLS LAST, er.season_number, er.episode_number, er.id)\n          FROM ferrex.episode_references er\n          LEFT JOIN ferrex.profile_ranks($1) r ON r.id=er.id\n         WHERE p.family='tvshows'\n           AND coalesce(r.included,er.season_number>0 OR p.kind='tv.season')\n           AND ((p.kind='tv.series' AND er.series_id=p.item)\n             OR (p.kind='tv.season' AND er.season_id=p.item))\n        UNION ALL\n        SELECT o.child_id, o.position::bigint\n          FROM ferrex.catalog_play_order o\n         WHERE o.library_id=p.library AND o.parent_id=p.item\n           AND p.family IN ('music','mixed_video')\n           AND o.scheme = CASE\n               WHEN p.kind='music.release' THEN 'album'\n               WHEN p.kind='music.artist' THEN 'songs'\n               WHEN p.kind='tv.season' THEN 'episode'\n               WHEN p.kind='tv.series' THEN COALESCE((\n                   SELECT pref.scheme FROM ferrex.catalog_play_order pref\n                    WHERE pref.library_id=p.library AND pref.parent_id=p.item\n                      AND pref.scheme=p.watch_order LIMIT 1\n               ), 'story')\n           END\n         ORDER BY ord\n         LIMIT $6\n      ) c ON true\n)\nSELECT p.member AS \"member!\", p.library AS \"library!\", p.family AS \"family!\",\n       p.child AS \"item?\", child.kind AS \"kind?\", child.available AS \"available?\"\n  FROM expanded p\n  LEFT JOIN ferrex.catalog_entries child\n    ON child.library_id=p.library AND child.id=p.child\n ORDER BY p.n,p.ord,p.child\n LIMIT $6\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "member!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "family!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "item?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "available?",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "BoolArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      true,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "677c99364a8ea733875fe2383db9376dca35504f179e2677382f8c90aea61f39"
+}

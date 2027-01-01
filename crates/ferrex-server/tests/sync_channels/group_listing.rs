@@ -2,6 +2,198 @@
 //! sees a programme, room or member until the second check has succeeded.
 use super::*;
 
+async fn two_movies(
+    console: &Console,
+    pool: &PgPool,
+) -> Result<(Uuid, Uuid, Uuid, u64)> {
+    catalog::seed(pool, catalog::Libraries::new(), 2, 0, false).await?;
+    catalog::refresh(pool).await?;
+    let (owner, reader) = accounts(console, pool).await?;
+    let collection = Uuid::new_v4();
+    sqlx::query("INSERT INTO ferrex.collection_definitions(id, stable_key, title, owner_type, owner_user_id, kind, source, scope, visibility)
+        VALUES($1,$2,'Group','user',$3,'manual','manual','user','shared')")
+        .bind(collection).bind(format!("manual-{collection}")).bind(owner).execute(pool).await?;
+    sqlx::query("INSERT INTO ferrex.collection_listening(collection_id, record_listens) VALUES ($1, false)")
+        .bind(collection).execute(pool).await?;
+    for i in 1..=2 {
+        let movie = catalog::id(i);
+        sqlx::query("INSERT INTO ferrex.collection_manual_memberships(collection_id,item_key,media_type,media_id,position_key)
+            VALUES($1,$2,'movie',$3,$4::bigint)")
+            .bind(collection).bind(format!("movie:{movie}")).bind(movie).bind(i as i64).execute(pool).await?;
+    }
+    let revision: i64 = sqlx::query_scalar(
+        "SELECT revision FROM ferrex.collection_definitions WHERE id=$1",
+    )
+    .bind(collection)
+    .fetch_one(pool)
+    .await?;
+    let revision = u64::try_from(revision)?;
+    Ok((owner, reader, collection, revision))
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn private_schedule_moves_only_from_its_installed_screen_and_keeps_the_next_film(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::api::types::{
+        channels::programme::*, collections::CollectionId,
+    };
+    use ferrex_core::database::repositories::channels::ProgrammeSeat;
+    let console = Console::open(&pool).await?;
+    let (owner, _, collection, revision) = two_movies(&console, &pool).await?;
+    let corpus = console
+        .state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(owner)
+        .await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let run = |action| repo.programme(&corpus, Default::default(), action);
+    let ProgrammeReply::Preview(preview) =
+        run(ProgrammeAction::Preview(ProgrammeSelection {
+            title: "Evening".into(),
+            collection: CollectionId(collection),
+            revision,
+            offset: 0,
+            limit: 50,
+            independent: false,
+        }))
+        .await?
+    else {
+        anyhow::bail!("preview")
+    };
+    assert_eq!(preview.entries.len(), 2);
+    assert!(preview.independent() && !preview.source.record_history);
+    let ProgrammeReply::Saved(version) = run(ProgrammeAction::Publish {
+        change: Uuid::new_v4(),
+        preview: preview.id,
+        content_hash: preview.content_hash,
+        accept_subset: false,
+        replace: None,
+    })
+    .await?
+    else {
+        anyhow::bail!("publish")
+    };
+    let channel = version.channel;
+    let read = || run(ProgrammeAction::Read { channel });
+    let ProgrammeReply::Programme(start) = read().await? else {
+        anyhow::bail!("start view")
+    };
+    let mut host =
+        Screen::connect(&console, "anna", SCHEDULED_ROOM_VERSION).await?;
+    let mut other =
+        Screen::connect(&console, "anna", SCHEDULED_ROOM_VERSION).await?;
+    let ServerFrame::Welcome {
+        you,
+        party_version: Some(SCHEDULED_ROOM_VERSION),
+        ..
+    } = host.frame().await?
+    else {
+        anyhow::bail!("no programme renderer")
+    };
+    let ProgrammeReply::Controlled(active) = run(ProgrammeAction::Control {
+        channel,
+        stop_at_boundary: false,
+        request: ProgrammeControl {
+            command_id: Uuid::new_v4(),
+            device_id: you.client_device_id,
+            command: ProgrammeCommand::Start {
+                channel_id: channel,
+            },
+            expected_mode_revision: start.mode.revision,
+            expected_definition_revision: Some(version.revision),
+            expected_session_revision: Some(start.session.revision),
+        },
+    })
+    .await?
+    else {
+        anyhow::bail!("start")
+    };
+    let directive = active.directive.context("local directive")?.directive_id;
+    let transfer = PartyRequest::ShareProgramme {
+        add: None,
+        channel,
+        directive,
+        position_us: 250_000,
+        playing: false,
+        prior_credit: None,
+    };
+    // Being signed into the same account does not confer renderer ownership.
+    unavailable(&mut other, transfer.clone()).await?;
+    let preview = repo
+        .programme_seats(
+            &corpus,
+            Default::default(),
+            channel,
+            Uuid::new_v4(),
+            ProgrammeSeat::Preview {
+                device: you.client_device_id,
+                directive,
+            },
+        )
+        .await
+        .context("installed renderer")?;
+    assert_eq!(preview.playing, Some(preview.entries[0].0));
+    host.request(transfer).await?;
+    let first = host.snapshot(|_| true).await.context("owner handoff")?;
+    let room = first.room;
+    assert!(first.host() && first.code.is_none());
+    assert!(!first.order().context("programme")?.record_history);
+    assert_eq!(first.target().context("first film")?.item, catalog::id(1));
+    assert_eq!(first.timeline.position_us, 250_000);
+    let current = || {
+        repo.programme_seats(
+            &corpus,
+            Default::default(),
+            channel,
+            room,
+            ProgrammeSeat::Current,
+        )
+    };
+    let slots = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(result) = current().await {
+                return result;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("transfer commit")?;
+    assert_eq!(slots.playing, Some(slots.entries[0].0));
+    host.request(first.order_step(OrderAction::Next).context("next film")?)
+        .await?;
+    let second = host
+        .snapshot(|s| s.occurrence() != first.occurrence())
+        .await
+        .context("scheduled advance")?;
+    assert_eq!(second.target().context("second film")?.item, catalog::id(2));
+    host.request(PartyRequest::Stop {
+        room,
+        revision: second.revision,
+    })
+    .await?;
+    host.wait_for_exit(room).await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(ProgrammeReply::Programme(point)) = read().await
+                && point.mode.active_channel_id.is_none()
+                && point.session.ticket.is_none()
+            {
+                assert_eq!(point.session.cursor, 1);
+                assert_eq!(point.session.position_ms, 0);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("release stored the scheduled cursor")?;
+    assert!(current().await.is_err());
+    disconnect([host, other], console, pool).await
+}
+
 async fn unavailable(screen: &mut Screen, request: PartyRequest) -> Result<()> {
     screen.request(request).await?;
     let response = screen.wait_for(|_| true).await?;
@@ -38,29 +230,10 @@ async fn mixed_order_listing_checks_readers_again_and_ends_with_its_host(
     pool: PgPool,
 ) -> Result<()> {
     let console = Console::open(&pool).await?;
-    catalog::seed(&pool, catalog::Libraries::new(), 2, 0, false).await?;
-    catalog::refresh(&pool).await?;
-    let (owner, reader) = accounts(&console, &pool).await?;
-    let collection = Uuid::new_v4();
-    sqlx::query("INSERT INTO ferrex.collection_definitions(id, stable_key, title, owner_type, owner_user_id, kind, source, scope, visibility)
-        VALUES($1,$2,'Group','user',$3,'manual','manual','user','shared')")
-        .bind(collection).bind(format!("manual-{collection}")).bind(owner).execute(&pool).await?;
-    sqlx::query("INSERT INTO ferrex.collection_listening(collection_id, record_listens) VALUES ($1, false)")
-        .bind(collection).execute(&pool).await?;
-    for i in 1..=2 {
-        let movie = catalog::id(i);
-        sqlx::query("INSERT INTO ferrex.collection_manual_memberships(collection_id,item_key,media_type,media_id,position_key)
-            VALUES($1,$2,'movie',$3,$4::bigint)")
-            .bind(collection).bind(format!("movie:{movie}")).bind(movie).bind(i as i64).execute(&pool).await?;
-    }
-    let revision: i64 = sqlx::query_scalar(
-        "SELECT revision FROM ferrex.collection_definitions WHERE id=$1",
-    )
-    .bind(collection)
-    .fetch_one(&pool)
-    .await?;
-    let revision = u64::try_from(revision)?;
-    let mut host = Screen::connect(&console, "anna", LISTED_VERSION).await?;
+    let (owner, reader, collection, revision) =
+        two_movies(&console, &pool).await?;
+    let mut host =
+        Screen::connect(&console, "anna", SCHEDULED_ROOM_VERSION).await?;
     let mut guest = Screen::connect(&console, "ben", LISTED_VERSION).await?;
     let lookup = PartyRequest::FindCollection {
         collection,
@@ -82,7 +255,8 @@ async fn mixed_order_listing_checks_readers_again_and_ends_with_its_host(
         health: PartyHealth::Ready,
     })
     .await?;
-    host.snapshot(|s| s.timeline.rate_ppm > 0)
+    let playing = host
+        .snapshot(|s| s.timeline.rate_ppm > 0)
         .await
         .context("ready")?;
     unavailable(&mut guest, lookup.clone()).await?;
@@ -104,7 +278,9 @@ async fn mixed_order_listing_checks_readers_again_and_ends_with_its_host(
         collection,
         revision: newer.try_into()?,
     };
-    let offer = find(&mut guest, lookup.clone()).await?;
+    let offer = find(&mut guest, lookup.clone())
+        .await
+        .context("reordered source")?;
     sqlx::query(
         "DELETE FROM ferrex.collection_recipients WHERE collection_id=$1",
     )
@@ -113,7 +289,36 @@ async fn mixed_order_listing_checks_readers_again_and_ends_with_its_host(
     .await?;
     unavailable(&mut guest, offer).await?;
     allow().await?;
-    let offer = find(&mut guest, lookup.clone()).await?;
+    // A one-time addition changes the scope of the access preview. A v10
+    // reader can still join after a new check. Its snapshot omits the list.
+    let stale = find(&mut guest, lookup.clone())
+        .await
+        .context("before insertion")?;
+    let library: Uuid = sqlx::query_scalar(
+        "SELECT library_id FROM ferrex.movie_references WHERE id=$1",
+    )
+    .bind(catalog::id(2))
+    .fetch_one(&pool)
+    .await?;
+    host.request(PartyRequest::OrderInsert {
+        room: playing.room,
+        revision: playing.revision,
+        occurrence: playing.occurrence().unwrap(),
+        library,
+        item: catalog::id(2),
+        version: None,
+        episode: Some(false),
+    })
+    .await?;
+    let queued = host
+        .snapshot(|s| s.programme.as_ref().is_some_and(|p| p.queue.len() == 1))
+        .await
+        .context("insertion")?;
+    assert_eq!(queued.occurrence(), first.occurrence());
+    unavailable(&mut guest, stale).await?;
+    let offer = find(&mut guest, lookup.clone())
+        .await
+        .context("after insertion")?;
     guest.request(offer).await?;
     let joined = guest
         .snapshot(|s| s.members.len() == 2)
@@ -122,6 +327,7 @@ async fn mixed_order_listing_checks_readers_again_and_ends_with_its_host(
     assert!(joined.listed() && joined.code.is_none() && !joined.host());
     assert_eq!(joined.occurrence(), first.occurrence());
     assert_eq!(joined.target(), first.target());
+    assert!(joined.programme.as_ref().unwrap().queue.is_empty());
     guest
         .request(PartyRequest::Report {
             room: joined.room,
@@ -135,6 +341,31 @@ async fn mixed_order_listing_checks_readers_again_and_ends_with_its_host(
             .any(|m| !m.yours && m.health == PartyHealth::Ready)
     })
     .await?;
+    host.request(
+        queued
+            .order_step(OrderAction::Next)
+            .context("play the request")?,
+    )
+    .await?;
+    let inserted = host
+        .snapshot(|s| s.occurrence() != first.occurrence())
+        .await?;
+    let heard = guest
+        .snapshot(|s| s.occurrence() == inserted.occurrence())
+        .await?;
+    assert_eq!(heard.target().unwrap().item, catalog::id(2));
+    assert!(heard.programme.as_ref().unwrap().queue.is_empty());
+    host.request(
+        inserted
+            .order_step(OrderAction::Next)
+            .context("return to source")?,
+    )
+    .await?;
+    let scheduled = host
+        .snapshot(|s| s.occurrence() != inserted.occurrence())
+        .await?;
+    assert_eq!(scheduled.target(), inserted.target());
+    assert!(scheduled.listed());
     host.request(PartyRequest::Leave { room: first.room })
         .await?;
     guest.wait_for_exit(first.room).await?;

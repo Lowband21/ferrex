@@ -1549,7 +1549,10 @@ impl PostgresChannelRepository {
             {
                 if Self::personal_kind_on(tx, owner, previous).await? {
                     self.release_personal_on(tx, owner, previous).await?;
-                } else {
+                } else if !self
+                    .release_programme_on(tx, owner, previous)
+                    .await?
+                {
                     let mut finite =
                         self.connected_finite_on(tx, owner, previous).await?;
                     finite.session.ticket = None;
@@ -3130,6 +3133,7 @@ impl PostgresChannelRepository {
         id: Uuid,
     ) -> Result<()> {
         if !Self::personal_kind_on(tx, owner, id).await? {
+            self.release_programme_on(tx, owner, id).await?;
             return Ok(());
         }
         let mut stored = self.load_personal_on(tx, owner, id).await?;

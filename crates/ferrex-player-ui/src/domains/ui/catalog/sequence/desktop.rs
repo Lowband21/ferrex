@@ -72,7 +72,11 @@ impl<'a> Player<'a> {
             )
         };
         let mut steps = row![].spacing(k.px(4.)).align_y(Alignment::Center);
-        if !compact && !self.s.playlist_output && cursor.total > 0 {
+        if !compact
+            && !self.s.playlist_output
+            && !play_order_ui::on_programme(self.state)
+            && cursor.total > 0
+        {
             steps = steps.push(
                 action(
                     k,
@@ -109,7 +113,11 @@ impl<'a> Player<'a> {
                     .on_press(self.send(Transport::Pause)),
             )
             .push(step(false, next));
-        if !compact && !self.s.playlist_output && cursor.total > 0 {
+        if !compact
+            && !self.s.playlist_output
+            && !play_order_ui::on_programme(self.state)
+            && cursor.total > 0
+        {
             let (name, sign) = match cursor.repeat {
                 CatalogRepeat::Off => ("Repeat off", Icon::Repeat),
                 CatalogRepeat::All => ("Repeat all", Icon::Repeat),
@@ -720,7 +728,10 @@ impl<'a> Player<'a> {
                     ))),
             );
         }
-        if !n.related.is_empty() && !party::active(self.state) {
+        if !n.related.is_empty()
+            && !party::active(self.state)
+            && !play_order_ui::on_programme(self.state)
+        {
             tabs = tabs.push(
                 tab("Versions", Icon::Layers)
                     .quiet()

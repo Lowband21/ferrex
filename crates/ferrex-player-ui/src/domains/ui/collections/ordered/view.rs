@@ -261,6 +261,13 @@ pub(crate) fn detail_view(
                 ),
         );
         if e.tools == Some(Tools::More) {
+            if crate::domains::ui::playback_ui::orders::offered(state) {
+                extras=extras.push(action(kit,"Program channel").bare()
+                    .id("ordered-program-channel")
+                    .on_press_maybe((!e.busy).then(||crate::domains::ui::playback_ui::orders::program_collection(
+                        id, base.revision,&base.title
+                    ))));
+            }
             if base.shared_source
                 && base.access.is_none()
                 && !e.rows.is_empty()

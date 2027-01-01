@@ -485,7 +485,7 @@ async fn save_and_edit(state: &mut State, queue: Uuid, play: Uuid) {
         let target = link.item.clone();
         send(
             state,
-            Message::Transport(token, Transport::Alternative(target)),
+            Message::Transport(token, Transport::Alternative(target.clone())),
         )
         .await;
         mixed_ready(state, name, video).await;
@@ -504,6 +504,7 @@ async fn save_and_edit(state: &mut State, queue: Uuid, play: Uuid) {
             .iter()
             .find(|q| q.id == next.id)
             .expect("mixed order remains current");
+        state.orders.check_presentation(next.id, &target, kept);
         assert_eq!((kept.title.as_str(), kept.index, kept.total), (name, 1, 3));
         assert!(kept.target.version.is_some());
         assert_eq!(kept.cursor.unwrap().play, saved.play);
@@ -697,6 +698,8 @@ async fn catalog_mixed_desktop() {
     eprintln!(
         "Joining and leaving a group released only the output lease and kept both personal queues."
     );
+    drop(again);
+    channel_trip(url, episode).await;
 }
 
 async fn start_album(state: &mut State) {
@@ -1260,5 +1263,218 @@ async fn catalog_episode_desktop() {
     assert!(section.following.is_none());
     eprintln!(
         "Direct episode start, automatic advance, explicit next season and a numbering gap passed."
+    );
+}
+
+/// A separate remembered client has a real channel device ID. Programming,
+/// one-time insertion and exit must leave both personal orders untouched.
+async fn channel_trip(
+    endpoint: &str,
+    episode: ferrex_core::api::types::catalog::ItemRef,
+) {
+    use ferrex_core::api::types::channels::programme::{
+        ProgrammeAction, ProgrammeMember, ProgrammeReply,
+    };
+    let mut s = super::profiles::remembered(endpoint, false).await;
+    s.windows.set(
+        crate::domains::ui::windows::WindowKind::Main,
+        iced::window::Id::unique(),
+    );
+    let scope = s.content_access.as_ref().unwrap();
+    let session = s
+        .api_service
+        .collection_authoring_session(scope.account_id, scope.server_id)
+        .await
+        .unwrap();
+    let connection = s
+        .companion_api
+        .catalog_connection(scope.account_id)
+        .unwrap();
+    let grant = connection.grant().unwrap();
+    let list = session
+        .ordered_directory()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|it| it.title == "By the sea")
+        .unwrap();
+    let id = list.collection_id;
+    let saved = session.ordered(id).await.unwrap();
+    let mut shot = order_gallery(&mut s).await;
+    let wide = iced::Size::new(1280., 820.);
+    s.window_size = wide;
+    dispatch(&mut s, private_queue::playlists()).await;
+    click(&mut s, "Editable").await;
+    click(&mut s, &format!("ordered-destination-{id}")).await;
+    click(&mut s, "ordered-tools").await;
+    click(&mut s, "ordered-program-channel").await;
+    click(&mut s, "programme-independent").await;
+    click(&mut s, "programme-preview").await;
+    let display = s.orders.cover_cards(&s).expect("channel preview").2;
+    assert_eq!(display.len(), 3);
+    assert!(
+        display[0].music.as_ref().is_some_and(
+            |m| m.cover_revision.is_some() && m.duration_ms.is_some()
+        )
+    );
+    shot(&mut s, "channel-preview.jpg");
+    s.window_size = iced::Size::new(568., 708.);
+    shot(&mut s, "channel-preview-small.jpg");
+    s.window_size = wide;
+    click(&mut s, "programme-save").await;
+    let channel = private_queue::guide_rows(&s)
+        .iter()
+        .find(|r| r.title == "By the sea")
+        .unwrap()
+        .id;
+    assert!(private_queue::guide_card(&s, channel).unwrap().independent);
+    let read = || async {
+        let reply = connection
+            .channel_programme(&grant, ProgrammeAction::Read { channel })
+            .await
+            .unwrap();
+        let ProgrammeReply::Programme(p) = reply else {
+            panic!("channel")
+        };
+        p
+    };
+    assert_eq!(read().await.session.lineup.entries.len(), 3);
+    click(&mut s, "programme-start").await;
+    mixed_ready(&mut s, "Calibration", false).await;
+    assert!(s.orders.independent());
+    assert!(s.catalog.pending.as_ref().unwrap().independent);
+    let attempt = s.domains.player.state.playback_attempt;
+    queue_event(
+        &mut s,
+        private_queue::Action::AddCatalog(episode, private_queue::Place::Next),
+    )
+    .await;
+    let original = read().await;
+    assert_eq!(original.session.lineup.entries.len(), 3);
+    shot(&mut s, "channel-insertion.jpg");
+    click(&mut s, "channel-play-once").await;
+    assert_eq!(s.domains.player.state.playback_attempt, attempt);
+    let inserted = read().await;
+    let rows = &inserted.session.lineup.entries;
+    assert_eq!(rows.len(), 4);
+    let display = s.orders.cover_cards(&s).expect("channel insertion").2;
+    assert_eq!(display.len(), 4);
+    assert_eq!(display[1].id, rows[1].occurrence_id);
+    assert_eq!(private_queue::guide_card(&s, channel).unwrap().count, 4);
+    assert_eq!(rows[1].source_media_id, ProgrammeMember::Once);
+    assert_eq!(rows[1].media_id.reference, episode);
+    let later = &original.session.lineup.entries[1];
+    queue_event(&mut s, private_queue::Action::Step(true)).await;
+    mixed_ready(&mut s, "Tide", true).await;
+    assert!(s.catalog.pending.as_ref().unwrap().independent);
+    queue_event(&mut s, private_queue::Action::Step(true)).await;
+    mixed_ready(&mut s, "Quiet", false).await;
+    let after = read().await;
+    assert_eq!(after.session.lineup.entries.len(), 3);
+    let card = private_queue::guide_card(&s, channel).unwrap();
+    assert!(private_queue::guide_playing(&s, channel));
+    assert_eq!(s.orders.cover_cards(&s).unwrap().2.len(), 3);
+    assert_eq!((card.position, card.count), (1, 3));
+    let scheduled = &after.session.lineup.entries[1];
+    assert_eq!(scheduled.source_media_id, later.source_media_id);
+    assert_eq!(scheduled.media_id, later.media_id);
+    assert_ne!(scheduled.occurrence_id, later.occurrence_id);
+    assert_eq!(
+        after.session.ticket.as_ref().unwrap().occurrence_id,
+        scheduled.occurrence_id
+    );
+    if minimized(&s) {
+        click(&mut s, "music-expand").await;
+    }
+    if !s.catalog.output().unwrap().sequence.expanded {
+        click(&mut s, "music-queue").await;
+    }
+    shot(&mut s, "channel-lineup.jpg");
+    click(&mut s, "music-channel-lineup").await;
+    shot(&mut s, "channel-playing.jpg");
+    click(&mut s, "programme-leave").await;
+    mixed_settle(&mut s).await;
+    let released = read().await;
+    assert!(
+        released.session.ticket.is_none()
+            && released.mode.active_channel_id.is_none()
+    );
+    assert_eq!(released.session.cursor, 1);
+
+    // Reopen from the guide. Keep the paused song through Add, use a
+    // group-only insertion, and leave on the scheduled episode.
+    dispatch(
+        &mut s,
+        crate::domains::ui::channels::ChannelsMessage::Open.into(),
+    )
+    .await;
+    shot(&mut s, "channel-guide.jpg");
+    click(&mut s, &format!("personal-channel:{channel}")).await;
+    shot(&mut s, "channel-return.jpg");
+    click(&mut s, "programme-start").await;
+    mixed_ready(&mut s, "Quiet", false).await;
+    control(&mut s, PlayerMessage::Pause).await;
+    let waiting = Instant::now();
+    loop {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(8),
+            "channel never paused"
+        );
+        control(&mut s, PlayerMessage::PlaybackEventsReady).await;
+        mixed_settle(&mut s).await;
+        if matches!(
+            read().await.session.status,
+            ferrex_core::api::types::channels::ChannelSessionStatus::Paused
+        ) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    queue_event(&mut s, private_queue::Action::Open).await;
+    super::group::channel_invitation(&mut s, id.0, channel, |state, file| {
+        state.window_size = iced::Size::new(620., 720.);
+        shot(state, file);
+        state.window_size = wide;
+    })
+    .await;
+    drop(shot);
+    let waiting = Instant::now();
+    let released = loop {
+        let snapshot = read().await;
+        if snapshot.mode.active_channel_id.is_none()
+            && snapshot.session.ticket.is_none()
+        {
+            break snapshot;
+        }
+        assert!(
+            waiting.elapsed() < Duration::from_secs(8),
+            "room retained the channel"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    };
+    assert_eq!(released.session.cursor, 2);
+    assert_eq!(released.session.lineup.entries.len(), 3);
+    assert_eq!(
+        released.session.lineup.entries[2].media_id,
+        original.session.lineup.entries[2].media_id
+    );
+    use ferrex_core::api::types::catalog::{OrderAction, OrderReply};
+    let OrderReply::Recent(after) = connection
+        .working_order(&grant, OrderAction::Recent)
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(after.len(), 2);
+    assert!(after.iter().all(|q| !q.active));
+    let current = session.ordered(id).await.unwrap();
+    assert_eq!(current.revision, saved.revision);
+    assert_eq!(
+        current.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
+        saved.entries.iter().map(|e| e.id).collect::<Vec<_>>()
+    );
+    eprintln!(
+        "Created and left an Independent channel. Its one-time episode returned to the next song without editing the saved collection."
     );
 }

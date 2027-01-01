@@ -256,7 +256,7 @@ async fn cancelled_original_http_stays_pending_until_receipt_then_matching_clean
     let (cleanup_release, held_cleanup) = oneshot::channel();
     let mut original = ok(response);
     original.gate = Some(held_original);
-    let mut cleanup = ok(ChannelCommandResponse {
+    let mut cleanup = ok(ChannelCommandResponse::<MediaID> {
         mode: released,
         session: None,
         directive: None,
@@ -1112,7 +1112,7 @@ async fn cancellation_marker_survives_completed_history_pressure_and_late_metada
         device_id: Some(device),
         generation: 1,
     };
-    let mut responses: Vec<_> = vec![ok(ChannelCommandResponse {
+    let mut responses: Vec<_> = vec![ok(ChannelCommandResponse::<MediaID> {
         mode: ChannelMode {
             revision: 2,
             generation: 2,
@@ -1124,7 +1124,7 @@ async fn cancellation_marker_survives_completed_history_pressure_and_late_metada
     responses.extend(
         (0..82)
             .map(|i| {
-                ok(ChannelCommandResponse {
+                ok(ChannelCommandResponse::<MediaID> {
                     mode: ChannelMode {
                         revision: i + 3,
                         active_channel_id: None,
@@ -1311,7 +1311,7 @@ async fn cleanup_rebases_only_after_definite_rejection_and_same_generation_readb
                     },
                 })
             } else {
-                ok(ChannelCommandResponse {
+                ok(ChannelCommandResponse::<MediaID> {
                     mode: release_mode,
                     session: None,
                     directive: None,
@@ -1416,7 +1416,7 @@ async fn finite_automatic_critical_retry_keeps_the_original_request_after_later_
  {
     for case in ["uncertain_rejected", "uncertain_accepted", "all_rejected"] {
         let release = || {
-            ok(ChannelCommandResponse {
+            ok(ChannelCommandResponse::<MediaID> {
                 mode: ChannelMode {
                     revision: 1,
                     generation: 1,
@@ -1719,7 +1719,7 @@ async fn terminal_observed_record_waits_for_actual_native_source_callback_before
         device_id: Some(device),
         generation: 1,
     };
-    let mut exchanges = vec![ok(ChannelCommandResponse {
+    let mut exchanges = vec![ok(ChannelCommandResponse::<MediaID> {
         mode: ChannelMode {
             revision: 2,
             generation: 2,
@@ -1729,7 +1729,7 @@ async fn terminal_observed_record_waits_for_actual_native_source_callback_before
         directive: None,
     })];
     exchanges.extend((0..82).map(|i| {
-        ok(ChannelCommandResponse {
+        ok(ChannelCommandResponse::<MediaID> {
             mode: ChannelMode {
                 revision: i + 3,
                 generation: i + 3,

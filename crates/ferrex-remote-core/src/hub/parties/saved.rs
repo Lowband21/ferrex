@@ -14,6 +14,8 @@ pub(super) const STORE_INTERVAL: u64 = 60 * SECOND;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedParty {
     room: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schedule: Option<orders::Run>,
     live: Option<LiveChannel>,
     code: Text,
     expires_unix_ms: u64,
@@ -64,9 +66,10 @@ struct Seat {
 }
 
 impl Room {
-    fn saved(&self, now: Now) -> SavedParty {
+    pub(super) fn saved(&self, now: Now) -> SavedParty {
         SavedParty {
             room: self.id,
+            schedule: self.order.as_ref().and_then(orders::Run::for_restart),
             live: self.live.clone(),
             code: self.code.clone(),
             expires_unix_ms: now
@@ -129,7 +132,22 @@ impl SavedParty {
                 .is_none_or(|live| self.occurrence == Some(live.occurrence))
             && (1..=MAX_SCREENS).contains(&self.seats.len())
             && self.queue.len() <= PARTY_QUEUE_LIMIT
-            && self.version <= party_protocol()
+            && match &self.schedule {
+                Some(run) => {
+                    self.version == SCHEDULED_ROOM_VERSION
+                        && !self.shared
+                        && !self.automatic
+                        && self.media.is_some()
+                        && self.channel.is_none()
+                        && self.live.is_none()
+                        && run.restartable(self.room, self.host.account_id)
+                        && self
+                            .seats
+                            .iter()
+                            .all(|s| s.key.account_id == self.host.account_id)
+                }
+                None => self.version <= party_protocol(),
+            }
     }
 }
 
@@ -140,16 +158,29 @@ impl HubCore {
         &mut self,
         now: Now,
     ) -> Vec<(Uuid, Option<SavedParty>)> {
+        self.parties
+            .closed_programmes
+            .retain(|id, _| self.parties.unsaved.contains(id));
         std::mem::take(&mut self.parties.unsaved)
             .into_iter()
             .filter_map(|id| {
                 let room = self.parties.rooms.get_mut(&id);
                 // A temporary order has no restartable source or audience proof.
-                if room.as_ref().is_some_and(|r| r.order.is_some()) {
+                // A scheduled channel has its own durable, renderer-bound
+                // authority and is checked anew when a screen returns.
+                if room
+                    .as_ref()
+                    .is_some_and(|r| r.order.is_some() && !r.scheduled())
+                {
                     return None;
                 }
                 let saved = room.map(|r| {
                     r.stored_at = now.us;
+                    if r.programme_cursor().is_some() {
+                        // Give even an otherwise quiet ten-second checkpoint
+                        // a durable ordering across disconnect and restart.
+                        r.sequence = r.sequence.saturating_add(1);
+                    }
                     r.saved(now)
                 });
                 Some((id, saved))
@@ -161,7 +192,7 @@ impl HubCore {
     pub fn all_parties(&self, now: Now) -> Vec<(Uuid, Option<SavedParty>)> {
         let rooms = self.parties.rooms.values();
         rooms
-            .filter(|r| r.order.is_none())
+            .filter(|r| r.order.is_none() || r.scheduled())
             .map(|r| (r.id, Some(r.saved(now))))
             .collect()
     }
@@ -218,7 +249,7 @@ impl HubCore {
             self.parties.rooms.insert(
                 id,
                 Room {
-                    order: None,
+                    order: party.schedule,
                     live: party.live,
                     awaiting_output: party.awaiting_output || party.playing,
                     adrift: party.playing.then_some(party.seen),

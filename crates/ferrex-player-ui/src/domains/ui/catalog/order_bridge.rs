@@ -496,7 +496,8 @@ pub(crate) fn select(
     let session = s.session()?.clone();
     let connection = s.connection.clone();
     let selected = target(item);
-    if state.domains.settings.playback.auto_play_next
+    if !(place == orders::Place::Next && orders::on_programme(state))
+        && state.domains.settings.playback.auto_play_next
         && let Some(direct) =
             sequence::episode::Direct::from_detail(s, &selected)
     {

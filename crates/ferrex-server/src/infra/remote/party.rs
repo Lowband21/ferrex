@@ -6,6 +6,7 @@ mod listed;
 mod live;
 mod orders;
 mod playlist;
+mod programme;
 
 use crate::infra::app_state::AppState;
 use ferrex_core::{
@@ -27,6 +28,9 @@ use uuid::Uuid;
 #[derive(Debug)]
 pub(super) struct Access {
     pub grant: Box<PartyGrant>,
+    pub transfer: Option<
+        ferrex_core::database::repositories::channels::ProgrammeTransfer,
+    >,
     /// What this screen already plays of the title, if that belongs to the
     /// party from now on.
     pub existing: Option<(PartyTarget, (Uuid, Uuid))>,
@@ -309,10 +313,13 @@ async fn look(
     });
     let mut existing = None;
     let mut listening = None;
+    let mut offer = None;
     match check.lookup.as_ref() {
         PartyLookup::Order(action) => {
-            orders::authorize(state, user, action, &mut grant, check.id)
-                .await?;
+            orders::authorize(
+                state, user, key, action, &mut grant, check.id, &mut offer,
+            )
+            .await?;
         }
         PartyLookup::Channel { adopting, .. } => {
             let found = match live::authorize(state, key, user, check).await {
@@ -405,7 +412,14 @@ async fn look(
         }
     }
     still_current(state, corpus).await?;
+    // Take the mode lock only after media, membership and login checks.
+    // A dropped answer rolls the transfer back.
+    let transfer = match offer {
+        Some(preview) => Some(preview.prepare(state, user).await?),
+        None => None,
+    };
     Ok(Access {
+        transfer,
         grant,
         existing,
         listening,

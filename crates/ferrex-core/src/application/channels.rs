@@ -28,10 +28,13 @@ impl std::fmt::Display for ChannelContractError {
 }
 impl std::error::Error for ChannelContractError {}
 #[derive(Debug, Clone)]
-pub struct ChannelTransition {
-    pub response: ChannelCommandResponse,
+pub struct ChannelTransition<
+    M = ferrex_model::MediaID,
+    S = ferrex_model::MediaID,
+> {
+    pub response: ChannelCommandResponse<M, S>,
     /// Only actual confirmed observations; skip/unavailable/preview never invent watch events.
-    pub watch_observation: Option<ChannelPlaybackObservation>,
+    pub watch_observation: Option<ChannelPlaybackObservation<M>>,
 }
 
 /// Recursive object-key normalization; array order remains meaningful.
@@ -69,6 +72,15 @@ pub fn channel_content_hash(
 pub fn channel_lineup_hash(
     entries: &[ChannelEntry],
 ) -> Result<String, ChannelContractError> {
+    programme_lineup_hash(entries)
+}
+
+pub(crate) fn programme_lineup_hash<
+    M: serde::Serialize,
+    S: serde::Serialize,
+>(
+    entries: &[ChannelEntry<M, S>],
+) -> Result<String, ChannelContractError> {
     let content = entries
         .iter()
         .map(|entry| {
@@ -88,17 +100,34 @@ pub fn channel_lineup_hash(
 }
 
 pub fn new_channel_session(definition: &ChannelDefinition) -> ChannelSession {
-    let first = definition.preview.entries.first();
+    new_programme_session(
+        definition.id,
+        definition.revision,
+        &definition.preview.entries,
+    )
+}
+
+/// Source identities and playback identities have independent types. Keep
+/// cursor ownership, handoff and exhaustion identical for both generations.
+pub fn new_programme_session<
+    M: Copy + serde::Serialize,
+    S: Copy + serde::Serialize,
+>(
+    channel_id: Uuid,
+    revision: u64,
+    entries: &[ChannelEntry<M, S>],
+) -> ChannelSession<M, S> {
+    let first = entries.first();
     ChannelSession {
         id: Uuid::now_v7(),
-        channel_id: definition.id,
+        channel_id,
         revision: 0,
         lineup: ChannelLineup {
             id: Uuid::now_v7(),
-            definition_revision: definition.revision,
-            content_hash: channel_lineup_hash(&definition.preview.entries)
+            definition_revision: revision,
+            content_hash: programme_lineup_hash(entries)
                 .expect("typed lineup is serializable"),
-            entries: definition.preview.entries.clone(),
+            entries: entries.to_vec(),
         },
         cursor: 0,
         has_started: false,
@@ -138,10 +167,22 @@ pub(crate) fn apply_channel_command_with_disposition(
     request: &ChannelCommandRequest,
     disposition: CompletionDisposition,
 ) -> Result<ChannelTransition, ChannelContractError> {
+    apply_programme(mode, sessions, request, disposition)
+}
+
+pub(crate) fn apply_programme<
+    M: Copy + Eq + serde::Serialize,
+    S: Copy + Eq + serde::Serialize,
+>(
+    mode: &mut ChannelMode,
+    sessions: &mut [ChannelSession<M, S>],
+    request: &ChannelCommandRequest<M>,
+    disposition: CompletionDisposition,
+) -> Result<ChannelTransition<M, S>, ChannelContractError> {
     if disposition == CompletionDisposition::RetainContinuation
         && !matches!(
             request.command,
-            ChannelCommand::Advance {
+            ProgrammeCommand::Advance {
                 reason: ChannelAdvanceReason::Eof,
                 ..
             }
@@ -152,7 +193,7 @@ pub(crate) fn apply_channel_command_with_disposition(
     let mut next_mode = mode.clone();
     let mut next_sessions = sessions.to_vec();
     let mut request = request.clone();
-    if let ChannelCommand::Advance {
+    if let ProgrammeCommand::Advance {
         ticket,
         reason: ChannelAdvanceReason::Eof,
         observation: Some(observation),
@@ -180,8 +221,8 @@ fn invalid(message: &str) -> ChannelContractError {
 fn conflict(message: &str) -> ChannelContractError {
     ChannelContractError::Conflict(message.into())
 }
-fn index(
-    sessions: &[ChannelSession],
+fn index<M: Copy + Eq + serde::Serialize, S: Copy + Eq + serde::Serialize>(
+    sessions: &[ChannelSession<M, S>],
     id: Uuid,
 ) -> Result<usize, ChannelContractError> {
     sessions
@@ -191,9 +232,12 @@ fn index(
             ChannelContractError::NotFound("channel session not found".into())
         })
 }
-fn check_revision(
-    session: &ChannelSession,
-    request: &ChannelCommandRequest,
+fn check_revision<
+    M: Copy + Eq + serde::Serialize,
+    S: Copy + Eq + serde::Serialize,
+>(
+    session: &ChannelSession<M, S>,
+    request: &ChannelCommandRequest<M>,
 ) -> Result<(), ChannelContractError> {
     if request.expected_session_revision != Some(session.revision) {
         return Err(conflict(
@@ -202,10 +246,13 @@ fn check_revision(
     }
     Ok(())
 }
-fn check_ticket_binding(
+fn check_ticket_binding<
+    M: Copy + Eq + serde::Serialize,
+    S: Copy + Eq + serde::Serialize,
+>(
     mode: &ChannelMode,
-    session: &ChannelSession,
-    ticket: &ChannelPlaybackTicket,
+    session: &ChannelSession<M, S>,
+    ticket: &ChannelPlaybackTicket<M>,
 ) -> Result<(), ChannelContractError> {
     if mode.active_channel_id != Some(session.channel_id)
         || session.ticket.as_ref() != Some(ticket)
@@ -216,10 +263,13 @@ fn check_ticket_binding(
     }
     Ok(())
 }
-fn check_ticket(
+fn check_ticket<
+    M: Copy + Eq + serde::Serialize,
+    S: Copy + Eq + serde::Serialize,
+>(
     mode: &ChannelMode,
-    session: &ChannelSession,
-    ticket: &ChannelPlaybackTicket,
+    session: &ChannelSession<M, S>,
+    ticket: &ChannelPlaybackTicket<M>,
 ) -> Result<(), ChannelContractError> {
     check_ticket_binding(mode, session, ticket)?;
     if !matches!(
@@ -230,10 +280,10 @@ fn check_ticket(
     }
     Ok(())
 }
-fn observe(
+fn observe<M: Copy + Eq + serde::Serialize, S: Copy + Eq + serde::Serialize>(
     mode: &ChannelMode,
-    session: &mut ChannelSession,
-    observation: &ChannelPlaybackObservation,
+    session: &mut ChannelSession<M, S>,
+    observation: &ChannelPlaybackObservation<M>,
     allow_confirmed_control: bool,
 ) -> Result<bool, ChannelContractError> {
     check_ticket(mode, session, &observation.ticket)?;
@@ -280,11 +330,11 @@ fn observe(
     session.last_event_sequence = Some(observation.event_sequence);
     Ok(true)
 }
-fn play(
+fn play<M: Copy + Eq + serde::Serialize, S: Copy + Eq + serde::Serialize>(
     mode: &mut ChannelMode,
-    session: &mut ChannelSession,
+    session: &mut ChannelSession<M, S>,
     device_id: Uuid,
-) -> Result<ChannelPlaybackTicket, ChannelContractError> {
+) -> Result<ChannelPlaybackTicket<M>, ChannelContractError> {
     let entry =
         session.lineup.entries.get(session.cursor).ok_or_else(|| {
             invalid("channel has no playable upcoming entries")
@@ -312,18 +362,21 @@ fn play(
     session.status = ChannelSessionStatus::Playing;
     Ok(ticket)
 }
-fn transition(
+fn transition<
+    M: Copy + Eq + serde::Serialize,
+    S: Copy + Eq + serde::Serialize,
+>(
     mode: &mut ChannelMode,
-    sessions: &mut [ChannelSession],
-    r: &ChannelCommandRequest,
+    sessions: &mut [ChannelSession<M, S>],
+    r: &ChannelCommandRequest<M>,
     disposition: CompletionDisposition,
-) -> Result<ChannelTransition, ChannelContractError> {
+) -> Result<ChannelTransition<M, S>, ChannelContractError> {
     if mode.revision != r.expected_mode_revision {
         return Err(conflict(
             "channel mode revision changed; reload before retrying",
         ));
     }
-    let takeover = matches!(r.command, ChannelCommand::TakeOver { .. });
+    let takeover = matches!(r.command, ProgrammeCommand::TakeOver { .. });
     if !takeover && mode.device_id.is_some_and(|d| d != r.device_id) {
         return Err(conflict("channel_playback_owned_by_another_device"));
     }
@@ -333,12 +386,12 @@ fn transition(
     match &r.command {
         // Only the repository can turn an idle claim into a takeover, while
         // holding the account's mode lock and checking renderer presence.
-        ChannelCommand::AcquireIdle { .. } => {
+        ProgrammeCommand::AcquireIdle { .. } => {
             return Err(conflict("channel_idle_check_required"));
         }
-        ChannelCommand::Start { channel_id }
-        | ChannelCommand::Resume { channel_id }
-        | ChannelCommand::TakeOver { channel_id } => {
+        ProgrammeCommand::Start { channel_id }
+        | ProgrammeCommand::Resume { channel_id }
+        | ProgrammeCommand::TakeOver { channel_id } => {
             let i = index(sessions, *channel_id)?;
             check_revision(&sessions[i], r)?;
             if !takeover
@@ -349,7 +402,7 @@ fn transition(
                 ));
             }
             if sessions[i].status == ChannelSessionStatus::Exhausted {
-                if matches!(&r.command, ChannelCommand::Resume { .. }) {
+                if matches!(&r.command, ProgrammeCommand::Resume { .. }) {
                     return Err(invalid(
                         "channel is exhausted; start again explicitly",
                     ));
@@ -360,7 +413,7 @@ fn transition(
                     entry.resume_position_ms = 0;
                 }
                 sessions[i].lineup.content_hash =
-                    channel_lineup_hash(&sessions[i].lineup.entries)?;
+                    programme_lineup_hash(&sessions[i].lineup.entries)?;
                 sessions[i].cursor = 0;
                 sessions[i].position_ms = 0;
                 sessions[i].duration_ms = sessions[i]
@@ -391,7 +444,7 @@ fn transition(
             sessions[i].revision += 1;
             response_index = Some(i);
         }
-        ChannelCommand::ResumeRetained { ticket } => {
+        ProgrammeCommand::ResumeRetained { ticket } => {
             let i = index(sessions, ticket.channel_id)?;
             check_revision(&sessions[i], r)?;
             if sessions[i].status != ChannelSessionStatus::Paused {
@@ -404,7 +457,7 @@ fn transition(
             sessions[i].revision += 1;
             response_index = Some(i);
         }
-        ChannelCommand::Switch {
+        ProgrammeCommand::Switch {
             channel_id,
             observation,
         } => {
@@ -430,25 +483,25 @@ fn transition(
             sessions[target].revision += 1;
             response_index = Some(target);
         }
-        ChannelCommand::Checkpoint { observation }
-        | ChannelCommand::Pause { observation } => {
+        ProgrammeCommand::Checkpoint { observation }
+        | ProgrammeCommand::Pause { observation } => {
             let i = index(sessions, observation.ticket.channel_id)?;
             check_revision(&sessions[i], r)?;
             if observe(
                 mode,
                 &mut sessions[i],
                 observation,
-                matches!(&r.command, ChannelCommand::Pause { .. }),
+                matches!(&r.command, ProgrammeCommand::Pause { .. }),
             )? {
                 watch = Some(observation.clone());
             }
-            if matches!(&r.command, ChannelCommand::Pause { .. }) {
+            if matches!(&r.command, ProgrammeCommand::Pause { .. }) {
                 sessions[i].status = ChannelSessionStatus::Paused;
             }
             sessions[i].revision += 1;
             response_index = Some(i);
         }
-        ChannelCommand::Exit { observation } => {
+        ProgrammeCommand::Exit { observation } => {
             if let Some(id) = mode.active_channel_id {
                 let i = index(sessions, id)?;
                 check_revision(&sessions[i], r)?;
@@ -474,7 +527,7 @@ fn transition(
                 .checked_add(1)
                 .ok_or_else(|| conflict("channel generation exhausted"))?;
         }
-        ChannelCommand::Advance {
+        ProgrammeCommand::Advance {
             ticket,
             reason,
             observation,
@@ -546,11 +599,11 @@ fn transition(
             sessions[i].revision += 1;
             response_index = Some(i);
         }
-        ChannelCommand::NextItem {
+        ProgrammeCommand::NextItem {
             ticket,
             observation,
         }
-        | ChannelCommand::PreviousItem {
+        | ProgrammeCommand::PreviousItem {
             ticket,
             observation,
         } => {
@@ -577,7 +630,7 @@ fn transition(
                 }
             }
             let previous =
-                matches!(&r.command, ChannelCommand::PreviousItem { .. });
+                matches!(&r.command, ProgrammeCommand::PreviousItem { .. });
             let target = if previous {
                 sessions[i].cursor.checked_sub(1)
             } else {
@@ -604,12 +657,12 @@ fn transition(
             // positions. Navigation versions the whole snapshot before persistence.
             sessions[i].lineup.id = Uuid::now_v7();
             sessions[i].lineup.content_hash =
-                channel_lineup_hash(&sessions[i].lineup.entries)?;
+                programme_lineup_hash(&sessions[i].lineup.entries)?;
             directive = Some(play(mode, &mut sessions[i], r.device_id)?);
             sessions[i].revision += 1;
             response_index = Some(i);
         }
-        ChannelCommand::LoadFailed { ticket } => {
+        ProgrammeCommand::LoadFailed { ticket } => {
             let i = index(sessions, ticket.channel_id)?;
             check_revision(&sessions[i], r)?;
             check_ticket(mode, &sessions[i], ticket)?;
@@ -617,7 +670,7 @@ fn transition(
             sessions[i].revision += 1;
             response_index = Some(i);
         }
-        ChannelCommand::ApplyUpcoming {
+        ProgrammeCommand::ApplyUpcoming {
             channel_id,
             occurrence_ids,
         } => {
@@ -649,7 +702,7 @@ fn transition(
                 ));
             }
             session.lineup.id = Uuid::now_v7();
-            session.lineup.content_hash = channel_lineup_hash(&entries)?;
+            session.lineup.content_hash = programme_lineup_hash(&entries)?;
             session.lineup.entries = entries;
             if protected == 0 {
                 session.position_ms = session

@@ -16,7 +16,27 @@ mod persistence;
 mod saved_switch;
 mod switch;
 pub(crate) use saved_switch::can_switch_copy;
+mod programme;
 mod recent;
+pub(crate) use programme::{
+    ProgrammeGuide, guide_card, guide_playing, guide_rows, load_channels,
+    view_channel,
+};
+pub(crate) fn collection_channels() -> UiMessage {
+    programme::directory()
+}
+pub(crate) fn program_collection(
+    id: ferrex_core::api::types::collections::CollectionId,
+    revision: u64,
+    title: &str,
+) -> UiMessage {
+    programme::preview(id, revision, title)
+}
+/// A channel clock admits changes through its own transport and receipts.
+pub(crate) fn on_programme(state: &State) -> bool {
+    state.orders.station.active()
+}
+
 pub(crate) use recent::{check_source, resume_source};
 mod group;
 pub(crate) use group::admit_here;
@@ -139,6 +159,8 @@ impl Selection {
 
 #[derive(Clone)]
 pub enum Action {
+    Station(Box<programme::Event>),
+    ChannelChoice(Uuid, bool),
     Share(group::Destination),
     GroupItem(PlayTarget, (Uuid, u64)),
     Open,
@@ -329,6 +351,7 @@ impl Queue {
 }
 
 enum Launch {
+    Channel(Box<programme::Admission>),
     Station {
         station: Uuid,
         visit: catalog::Visit,
@@ -344,6 +367,10 @@ enum Launch {
 }
 
 enum Confirmation {
+    ChannelNext(
+        Box<Selection>,
+        std::result::Result<(Uuid, PlayTarget), &'static str>,
+    ),
     Switch(Launch),
     Checking(Launch, Instant),
     Insertion(Selection, u64, Place),
@@ -378,6 +405,7 @@ enum Panel {
 }
 
 pub(crate) struct Controller {
+    station: programme::Controller,
     authority: Option<ContentTaskAuthority>,
     output: Uuid,
     current: Option<Queue>,
@@ -435,6 +463,7 @@ impl std::fmt::Debug for Controller {
 impl Default for Controller {
     fn default() -> Self {
         Self {
+            station: programme::Controller::default(),
             authority: None,
             output: Uuid::new_v4(),
             current: None,
@@ -535,10 +564,12 @@ impl Controller {
         }
     }
     pub(crate) fn independent(&self) -> bool {
-        self.current
-            .as_ref()
-            .and_then(|q| q.order.state().source)
-            .is_some_and(|s| !s.record_history)
+        self.station.independent()
+            || self
+                .current
+                .as_ref()
+                .and_then(|q| q.order.state().source)
+                .is_some_and(|s| !s.record_history)
     }
 
     pub(crate) fn independent_video(&self, id: MediaID) -> bool {
@@ -547,6 +578,37 @@ impl Controller {
                 .opening
                 .as_ref()
                 .is_some_and(|o| o.start.entry.target.video_id() == Some(id))
+    }
+
+    /// Assert the same presentation on both sides of the completed write.
+    #[cfg(test)]
+    pub(crate) fn check_presentation(
+        &self,
+        id: Uuid,
+        target: &str,
+        stored: &RecentOrder,
+    ) {
+        let q = self.current.as_ref().expect("continuing queue");
+        let order = q.order.state();
+        let item = order.current().expect("current item");
+        assert_eq!(order.id, id);
+        assert_eq!(item.target.reference.item.0.to_string(), target);
+        assert!(
+            q.writer.failure.is_none(),
+            "presentation save failed: {:?}",
+            q.writer.failure
+        );
+        assert!(
+            !q.pending(),
+            "unacknowledged presentation at revision {}",
+            q.writer.revision
+        );
+        assert_eq!(q.writer.revision, stored.revision);
+        assert_eq!(
+            item.target, stored.target,
+            "saved target at revision {}",
+            stored.revision
+        );
     }
 
     pub(crate) fn playing_member(&self, collection: Uuid, entry: Uuid) -> bool {
@@ -627,6 +689,10 @@ impl Controller {
     }
 
     fn insert(&mut self, selection: Selection, place: Place) {
+        // A reply from a personal resume prompt cannot edit a channel.
+        if self.station.active() {
+            return;
+        }
         let adds_offer = self.season.is_some_and(|next| {
             selection
                 .entries

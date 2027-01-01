@@ -934,6 +934,51 @@ fn pending_listener(state: &State) -> Option<(Uuid, &'static str)> {
     }
 }
 
+/// The desktop must be able to transfer a bound private renderer. An
+/// older hub still accepts working orders, which would abandon that binding.
+pub fn supports_programme_share(state: &State) -> bool {
+    state.remote.linked && state.remote.party.client.programme_sharing()
+}
+
+pub fn share_programme(
+    state: &mut State,
+    channel: Uuid,
+    directive: Uuid,
+    position_ms: u64,
+    playing: bool,
+    prior_credit: Option<Uuid>,
+    joined_group: fn(&mut State) -> Task<DomainMessage>,
+) -> Task<DomainMessage> {
+    if !supports_programme_share(state)
+        || current(state).is_some()
+        || view(state).joining
+    {
+        return promotion::cancel_order_add(state);
+    }
+    let add = match promotion::take(state) {
+        Ok(value) => value,
+        Err(()) => return Task::none(),
+    };
+    let panel = open(state);
+    state.remote.party.starting_order = Some(orders::Start::capture(
+        state,
+        orders::Destination::Devices,
+        joined_group,
+    ));
+    let task = request(
+        state,
+        PartyRequest::ShareProgramme {
+            add,
+            channel,
+            directive,
+            prior_credit,
+            playing,
+            position_us: position_ms.saturating_mul(1000),
+        },
+    );
+    Task::batch([panel, task])
+}
+
 /// Share an acknowledged play. The private controller retires only when
 /// the server has admitted this attempt and its local renderer still matches.
 #[allow(clippy::too_many_arguments)]
@@ -2259,7 +2304,8 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
         }
         Input::ChannelStep(step) => return channels::navigate(state, step),
         Input::Queue | Input::Find
-            if current(state).is_some_and(PartySnapshot::listed) =>
+            if current(state).is_some_and(PartySnapshot::listed)
+                && !supports_programme_share(state) =>
         {
             return open(state);
         }

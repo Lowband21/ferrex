@@ -288,6 +288,7 @@ impl<'a, Message> Entry<'a, Message> {
     }
 
     /// Adds a number and its unit at the right, one above the other.
+    /// With no unit, the value is centered against the whole entry.
     #[must_use]
     pub fn aside(
         self,
@@ -396,8 +397,9 @@ impl<'a, Message: Clone + 'static> From<Entry<'a, Message>>
             } else {
                 above.ink(Ink::Dim)
             };
-            column![above, label(&kit, below).size(Type::Small).ink(Ink::Dim),]
-                .align_x(Alignment::End)
+            let unit = (!below.is_empty())
+                .then(|| label(&kit, below).size(Type::Small).ink(Ink::Dim));
+            column![above].push(unit).align_x(Alignment::End)
         });
         let sign = entry.icon.map(|sign| icon(&kit, sign).ink(Ink::Dim));
         let content = Row::new()

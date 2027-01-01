@@ -45,6 +45,8 @@ use uuid::Uuid;
 pub struct ChannelsState {
     pub broadcast: broadcast::Live,
     pub(crate) programme_art: programme_art::Cache,
+    pub(crate) collection_guide:
+        crate::domains::ui::playback_ui::orders::ProgrammeGuide,
     #[cfg(test)]
     pub(crate) source_restore_test_port:
         Option<playback_bridge::personal::NativeRestoreTestPort>,
@@ -1001,29 +1003,56 @@ pub(crate) fn activate(state: &mut State) -> DomainUpdateResult {
     DomainUpdateResult::task(personal_root::synchronize(state))
 }
 
-pub(crate) fn tuned(state:&State)->bool{
+pub(crate) fn tuned(state: &State) -> bool {
     personal_playback::selected_for_switch(state).is_some()
 }
 
 /// Resolve only a direct choice from the guide. A delayed confirmation
 /// must still name the same channel, definition and account epoch.
-pub(crate) fn destination(state:&State,message:&ChannelsMessage)->Option<(Uuid,u64,String)>{
+pub(crate) fn destination(
+    state: &State,
+    message: &ChannelsMessage,
+) -> Option<(Uuid, u64, String)> {
     use authoring::personal::Message as Choice;
-    let channels=&state.domains.ui.state.channels;
+    let channels = &state.domains.ui.state.channels;
     match message {
-        ChannelsMessage::Broadcast(action)=>broadcast::destination(state,action),
-        ChannelsMessage::Start|ChannelsMessage::Resume|ChannelsMessage::PlayAlone|ChannelsMessage::Switch=>{
-            let id=channels.selected?;
-            let definition=channels.definitions.iter().find(|d|d.id==id && !d.archived)?;
-            Some((id,definition.revision,definition.preview.request.title.clone()))
+        ChannelsMessage::Broadcast(action) => {
+            broadcast::destination(state, action)
         }
-        ChannelsMessage::Personal(Choice::Play(id)|Choice::PlayAlone(id)|Choice::Resume(id)|
-            Choice::PlayIfIdle(id,_)|Choice::TakeOver(id))=>{
-            channels.personal.boards.get(id).map(|b|(*id,b.definition_revision,b.title.clone()))
-                .or_else(||channels.personal_playback.definition(*id).filter(|d|!d.archived)
-                    .map(|d|(*id,d.revision,d.title)))
+        ChannelsMessage::Start
+        | ChannelsMessage::Resume
+        | ChannelsMessage::PlayAlone
+        | ChannelsMessage::Switch => {
+            let id = channels.selected?;
+            let definition = channels
+                .definitions
+                .iter()
+                .find(|d| d.id == id && !d.archived)?;
+            Some((
+                id,
+                definition.revision,
+                definition.preview.request.title.clone(),
+            ))
         }
-        _=>None,
+        ChannelsMessage::Personal(
+            Choice::Play(id)
+            | Choice::PlayAlone(id)
+            | Choice::Resume(id)
+            | Choice::PlayIfIdle(id, _)
+            | Choice::TakeOver(id),
+        ) => channels
+            .personal
+            .boards
+            .get(id)
+            .map(|b| (*id, b.definition_revision, b.title.clone()))
+            .or_else(|| {
+                channels
+                    .personal_playback
+                    .definition(*id)
+                    .filter(|d| !d.archived)
+                    .map(|d| (*id, d.revision, d.title))
+            }),
+        _ => None,
     }
 }
 
@@ -1061,7 +1090,7 @@ pub fn update(
             ..Default::default()
         };
     }
-    if super::playback_ui::orders::admit_channel(state,&message){
+    if super::playback_ui::orders::admit_channel(state, &message) {
         return DomainUpdateResult::task(Task::none());
     }
     if let ChannelsMessage::Broadcast(message) = message {

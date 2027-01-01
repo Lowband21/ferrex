@@ -314,6 +314,31 @@ fn letting_go_beside_a_control_does_nothing() {
 }
 
 #[test]
+fn duration_is_centered_beside_both_track_lines() {
+    for scale in [1.0, 1.5] {
+        let mut stage = Stage::new(460.0, 140.0);
+        let view = |unit: &'static str| -> Element<'static, Said> {
+            entry(&Kit::new(scale), "Song")
+                .detail("Artist", Ink::Soft)
+                .aside("3:42", unit)
+                .first()
+                .into()
+        };
+        let [name, artist, duration] = ["Song", "Artist", "3:42"]
+            .map(|word| stage.find(view(""), word).unwrap());
+        let middle = (name.y + artist.y + artist.height) / 2.0;
+        assert!(
+            (duration.center_y() - middle).abs() < 1.0,
+            "{scale}× {duration:?} against {name:?} and {artist:?}"
+        );
+
+        let [value, unit] = ["3:42", "left"]
+            .map(|word| stage.find(view("left"), word).unwrap());
+        assert!(value.y + value.height <= unit.y, "{value:?} over {unit:?}");
+    }
+}
+
+#[test]
 fn actions_go_below_a_name_before_they_crowd_it() {
     let mut stage = Stage::new(400.0, 120.0);
     let view = || -> Element<'static, Said> {

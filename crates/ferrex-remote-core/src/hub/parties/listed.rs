@@ -8,6 +8,7 @@ pub(super) struct Offer {
     partial: bool,
     room: Uuid,
     occurrence: Uuid,
+    queue_revision: u64,
     expires: u64,
 }
 
@@ -44,7 +45,6 @@ impl Room {
     pub(super) fn offering(&self) -> bool {
         self.listed()
             && !self.blocked
-            && self.queue.is_empty()
             && self.screens.len() < MAX_SCREENS
             && self
                 .screens
@@ -89,8 +89,9 @@ impl HubCore {
         let room = self.parties.rooms.get(&offer.room)?;
         (now.us < offer.expires
             && room.offering()
-            && room.occurrence == Some(offer.occurrence))
-        .then_some(offer.room)
+            && room.occurrence == Some(offer.occurrence)
+            && room.queue_revision == offer.queue_revision)
+            .then_some(offer.room)
     }
 
     pub(super) fn offer_collection(
@@ -127,6 +128,7 @@ impl HubCore {
                 ticket: grant.member,
                 room,
                 occurrence,
+                queue_revision: active.queue_revision,
                 expires: now.us.saturating_add(30 * SECOND),
                 partial: matches!(
                     grant.live,
@@ -164,6 +166,7 @@ impl HubCore {
                 if now.us >= offer.expires
                     || !room.offering()
                     || room.occurrence != Some(offer.occurrence)
+                    || room.queue_revision != offer.queue_revision
                 {
                     return None;
                 }

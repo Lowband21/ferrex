@@ -114,7 +114,10 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
 ) -> Element<'a, M> {
     let p = c.palette;
     let info = state.guide.facts.get(&channel.id);
-    let current = info.is_some_and(|f| f.selected);
+    let current = info.is_some_and(|f| f.selected)
+        || crate::domains::ui::playback_ui::orders::guide_playing(
+            c.root, channel.id,
+        );
     let remote = c.root.interface_mode.is_tenfoot();
     let text_scale = if remote { 1.5 } else { 1. };
     let density = if remote { 1.4 } else { 1. };
@@ -132,7 +135,35 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
                 .color(if current { p.accent } else { p.muted }),
         )
     } else {
-        c.facts(details(channel, info), 13.)
+        let mut facts = details(channel, info);
+        if let Some(saved) = crate::domains::ui::playback_ui::orders::guide_card(
+            c.root, channel.id,
+        ) {
+            use ferrex_core::api::types::channels::ChannelSessionStatus;
+            let count = saved.count;
+            let item = saved.position.saturating_add(1).min(count);
+            let at = match saved.status {
+                ChannelSessionStatus::Exhausted => {
+                    fact(Icon::Check, "Finished")
+                }
+                ChannelSessionStatus::NeedsAttention => {
+                    fact(Icon::Info, "Check lineup")
+                }
+                _ if current => {
+                    fact(Icon::AudioLines, format!("{item} / {count}")).active()
+                }
+                _ if item > 1 => {
+                    fact(Icon::History, format!("{item} / {count}"))
+                }
+                _ if count == 1 => fact(Icon::Layers, "1 item"),
+                _ => fact(Icon::Layers, format!("{count} items")),
+            };
+            facts.push(at);
+            if saved.independent {
+                facts.push(fact(Icon::Lock, "Independent"));
+            }
+        }
+        c.facts(facts, 13.)
     };
     let name = c
         .label(
@@ -254,6 +285,10 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
     };
     let content = content.map(route);
     if channel.archived
+        && crate::domains::ui::playback_ui::orders::guide_card(
+            c.root, channel.id,
+        )
+        .is_none()
         || state.guide.sending.is_some_and(|(_, a)| a.id == channel.id)
         || remote && channel.personal && state.limits.is_none()
     {
@@ -294,7 +329,10 @@ fn entry<'a>(
     let p = c.palette;
     let guide = &state.guide;
     let info = guide.facts.get(&channel.id);
-    let current = info.is_some_and(|f| f.selected);
+    let current = info.is_some_and(|f| f.selected)
+        || crate::domains::ui::playback_ui::orders::guide_playing(
+            c.root, channel.id,
+        );
     let compact = c.bounds.width < c.scale(390.);
     let offer = guide.offer(channel);
     let sending = guide.sending.is_some_and(|(_, a)| a.id == channel.id);
@@ -548,9 +586,21 @@ pub(super) fn view<'a>(
     c: Context<'a>,
 ) -> Element<'a, Message> {
     let guide = &state.guide;
-    let loading = state.reads.in_flight(&ReadTarget::Directory);
+    let saved_guide = &c.root.domains.ui.state.channels.collection_guide;
+    let desktop = !c.root.interface_mode.is_tenfoot();
+    let loading = state.reads.in_flight(&ReadTarget::Directory)
+        || desktop && saved_guide.loading();
+    let retry = desktop && !loading && saved_guide.refresh_failed();
     let wide = c.bounds.width >= c.scale(910.) && guide.creating;
-    let rows = guide.rows(&state.channels);
+    let saved = crate::domains::ui::playback_ui::orders::guide_rows(c.root);
+    let mut rows = guide.rows(&state.channels);
+    rows.extend(guide.rows(saved));
+    if let Some(i) = rows.iter().position(|row| {
+        crate::domains::ui::playback_ui::orders::guide_playing(c.root, row.id)
+    }) {
+        rows[..=i].rotate_right(1);
+    }
+    let total = state.channels.len() + saved.len();
     let room = c.bounds.width
         - 2. * c.inset()
         - c.scale(16.)
@@ -568,7 +618,7 @@ pub(super) fn view<'a>(
     let unfinished = state.draft.is_some()
         || state.builder.in_progress()
         || finite.has_lineup_changes();
-    let make_now = state.channels.is_empty() && !loading;
+    let make_now = total == 0 && !loading && !retry;
     if !make_now {
         let (word, icon) = if guide.creating {
             ("Show guide", Icon::ArrowLeft)
@@ -599,10 +649,16 @@ pub(super) fn view<'a>(
             row![title.width(Length::Fill), header].align_y(Alignment::Center),
         );
     }
+    if retry {
+        content = content.push(c.muted(
+            "Some lineups couldn’t load. Choose Refresh to try again.",
+            15.,
+        ));
+    }
     if (!wide && guide.creating) || make_now {
         content = content.push(creation(state, c));
     }
-    if loading && state.channels.is_empty() {
+    if loading && total == 0 {
         use crate::domains::ui::views::placeholders::{Page, page_view};
         content = content.push(if c.root.interface_mode.is_tenfoot() {
             c.muted("Checking your channels…", 16.).into()
@@ -610,8 +666,8 @@ pub(super) fn view<'a>(
             page_view::<Message>(c.root, Page::Channels)
         });
     }
-    if !state.channels.is_empty() {
-        if state.channels.len() >= 4 || !guide.query.is_empty() {
+    if total > 0 {
+        if total >= 4 || !guide.query.is_empty() {
             let mut search = row![
                 text_input(
                     if room < c.scale(265.) {
@@ -644,6 +700,7 @@ pub(super) fn view<'a>(
             let count = state
                 .channels
                 .iter()
+                .chain(saved)
                 .filter(|row| filter.includes(row))
                 .count();
             if count != 0 || filter == guide.filter || filter == Filter::All {
@@ -668,7 +725,10 @@ pub(super) fn view<'a>(
         let full = c.measured(Size::new(room, c.bounds.height));
         let mut rows = rows.as_slice();
         if let Some((first, rest)) = rows.split_first()
-            && guide.facts.get(&first.id).is_some_and(|f| f.selected)
+            && (guide.facts.get(&first.id).is_some_and(|f| f.selected)
+                || crate::domains::ui::playback_ui::orders::guide_playing(
+                    c.root, first.id,
+                ))
         {
             content = content.push(entry(state, full, first));
             rows = rest;

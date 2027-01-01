@@ -154,6 +154,7 @@ pub struct PartyClient {
     listening: bool,
     orders: bool,
     collections: bool,
+    programme_sharing: bool,
     pulse: Option<(Uuid, Uuid, u64)>,
     run: Uuid,
     boot: Option<Uuid>,
@@ -191,6 +192,7 @@ impl PartyClient {
             listening: false,
             orders: false,
             collections: false,
+            programme_sharing: false,
             pulse: None,
             run,
             boot: None,
@@ -222,6 +224,10 @@ impl PartyClient {
                     prompt.expected.is_some() && prompt.expected==route.replacing
                 }
             })
+    }
+
+    pub fn programme_sharing(&self) -> bool {
+        self.connected && self.programme_sharing
     }
 
     pub fn collection_groups(&self) -> bool {
@@ -413,6 +419,12 @@ impl PartyClient {
             self.view.problem = Some(PartyProblem::Unavailable);
             return;
         }
+        if matches!(request, PartyRequest::ShareProgramme { .. })
+            && !self.programme_sharing()
+        {
+            self.view.problem = Some(PartyProblem::Unavailable);
+            return;
+        }
         if !self.orders
             && matches!(
                 request,
@@ -498,6 +510,7 @@ impl PartyClient {
             PartyRequest::ListCollection { .. }
             | PartyRequest::FindCollection { .. }
             | PartyRequest::JoinCollection { .. }
+            | PartyRequest::ShareProgramme { .. }
             | PartyRequest::ShareOrder { .. }
             | PartyRequest::PlayQueue { .. }
             | PartyRequest::WatchChannel { .. }
@@ -519,6 +532,7 @@ impl PartyClient {
                         request,
                         PartyRequest::AcceptDevice { .. }
                             | PartyRequest::ShareOrder { add: Some(_), .. }
+                            | PartyRequest::ShareProgramme { add: Some(_), .. }
                     )
                 {
                     self.view.problem = Some(PartyProblem::Busy);
@@ -589,7 +603,8 @@ impl PartyClient {
                             && (!order.listed
                                 || (self.collections
                                     && snapshot.code.is_none()
-                                    && p.queue.is_empty()))
+                                    && (self.programme_sharing
+                                        || p.queue.is_empty())))
                             && p.live.is_none()
                             && p.channel.is_none()
                             && (order.waiting_for_access
@@ -938,7 +953,8 @@ impl PartyClient {
                         self.view.browsing = false;
                         Self::load(&snapshot, out);
                     }
-                    PartyRequest::ShareOrder { .. }
+                    PartyRequest::ShareProgramme { .. }
+                    | PartyRequest::ShareOrder { .. }
                         if !snapshot.listed()
                             && snapshot.order().is_some()
                             && snapshot.host() =>
@@ -1105,12 +1121,16 @@ impl PartyClient {
                 self.connected = true;
                 let waiting = self.waiting_channel.take();
                 let negotiated = version
-                    .filter(|v| (1..=LISTED_VERSION).contains(v))
+                    .filter(|v| {
+                        (1..=LISTED_VERSION).contains(v)
+                            || *v == SCHEDULED_ROOM_VERSION
+                    })
                     .unwrap_or(0);
                 self.presence = negotiated >= PRESENCE_VERSION;
                 self.private_channels = negotiated >= PRIVATE_CHANNEL_VERSION;
                 self.orders = negotiated >= ORDER_VERSION;
                 self.collections = negotiated >= LISTED_VERSION;
+                self.programme_sharing = negotiated >= SCHEDULED_ROOM_VERSION;
                 self.listening = negotiated >= LISTENING_VERSION;
                 self.pulse = None;
                 self.view.channels = negotiated >= CHANNEL_VERSION;
@@ -1143,6 +1163,13 @@ impl PartyClient {
                                         | PartyRequest::JoinCollection { .. }
                                 )
                             })))
+                    || (!self.programme_sharing
+                        && self.pending.as_ref().is_some_and(|p| {
+                            matches!(
+                                p.request,
+                                PartyRequest::ShareProgramme { .. }
+                            )
+                        }))
                     || (!self.orders
                         && (self.pending.as_ref().is_some_and(|p| {
                             matches!(p.request, PartyRequest::ShareOrder { .. })

@@ -228,7 +228,9 @@ pub fn group_insert(
 ) -> Option<Task<DomainMessage>> {
     let (room, revision) = order_scope(state)?;
     let task = open(state);
-    if current(state).is_some_and(PartySnapshot::listed) {
+    if current(state).is_some_and(PartySnapshot::listed)
+        && !supports_programme_share(state)
+    {
         state.remote.party.notice = Some(
             "This group follows the saved collection. Leave to play your own queue.",
         );
@@ -285,6 +287,7 @@ pub(super) fn insert(
         return Task::batch([leave, start]);
     }
     if !own
+        && (!active.listed() || supports_programme_share(state))
         && active.can_control()
         && let Some(occurrence) = active.occurrence()
     {

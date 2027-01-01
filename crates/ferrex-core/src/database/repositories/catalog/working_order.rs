@@ -372,9 +372,6 @@ impl PostgresCatalogRepository {
         revision: i64,
         slots: &[u16],
     ) -> Result<OrderReply> {
-        use crate::api::types::collections::{
-            CollectionTarget, OrderedCollectionEntry,
-        };
         if slots.is_empty()
             || slots.len() > ORDER_WINDOW
             || slots.windows(2).any(|p| p[0] >= p[1])
@@ -419,13 +416,40 @@ impl PostgresCatalogRepository {
                     .ok_or_else(missing)
             })
             .collect::<Result<Vec<_>>>()?;
-        let targets = visible.iter().map(|e| e.target).collect::<Vec<_>>();
+        let rows = visible
+            .into_iter()
+            .map(|entry| (entry.occurrence, entry.target))
+            .collect::<Vec<_>>();
+        let entries = Self::entry_cards(tx, account, &rows).await?;
+        Ok(OrderReply::Cards {
+            id,
+            revision,
+            entries,
+            collection,
+        })
+    }
+
+    /// A caller first authorizes the queue or lineup. Resolve its captions,
+    /// spoiler masks and album art together, in occurrence order.
+    pub(crate) async fn entry_cards(
+        tx: &mut PgConnection,
+        account: Uuid,
+        visible: &[(Uuid, PlayTarget)],
+    ) -> Result<Vec<crate::api::types::collections::OrderedCollectionEntry>>
+    {
+        use crate::api::types::collections::{
+            CollectionTarget, OrderedCollectionEntry,
+        };
+        let targets = visible
+            .iter()
+            .map(|(_, target)| *target)
+            .collect::<Vec<_>>();
         let labels = Self::order_labels(tx, account, &targets, false).await?;
         let mut entries = visible
-            .into_iter()
+            .iter()
+            .copied()
             .zip(labels)
-            .map(|(entry, (title, kind, available))| {
-                let address = entry.target;
+            .map(|((id, address), (title, kind, available))| {
                 let target = kind.as_ref().map(|_| match address.video_id() {
                     Some(media_id) => CollectionTarget::Video {
                         library: address.reference.library,
@@ -436,7 +460,7 @@ impl PostgresCatalogRepository {
                     },
                 });
                 OrderedCollectionEntry {
-                    id: entry.occurrence,
+                    id,
                     target,
                     title,
                     available,
@@ -449,12 +473,7 @@ impl PostgresCatalogRepository {
         super::super::collections::describe_order_media(tx, &mut entries)
             .await?;
 
-        Ok(OrderReply::Cards {
-            id,
-            revision,
-            entries,
-            collection,
-        })
+        Ok(entries)
     }
 
     /// Resolve actual stream types only on an explicit shuffle. Return

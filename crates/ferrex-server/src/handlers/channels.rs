@@ -643,6 +643,56 @@ pub async fn following(
         repo(&state).following(user.id, n).await?,
     )))
 }
+pub async fn programme(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Extension(scope): Extension<
+        ferrex_core::domain::users::auth::domain::value_objects::SessionScope,
+    >,
+    Extension(device): Extension<Option<Uuid>>,
+    Json(input): Json<programme::ProgrammeRequest>,
+) -> Result<
+    Json<ApiResponse<programme::ProgrammeResponse>>,
+    ChannelTransportError,
+> {
+    use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
+    use programme::{PROGRAMME_VERSION, ProgrammeAction, ProgrammeResponse};
+    if scope != SessionScope::Full || user.id != corpus.account_id() {
+        return Err(AppError::forbidden("channel_full_session_required").into());
+    }
+    let scope = ferrex_core::api::types::catalog::Scope {
+        account_id: corpus.account_id(),
+        server_id: corpus.server_id(),
+        policy_revision: corpus.policy_revision(),
+        corpus_revision: corpus.corpus_revision(),
+    };
+    if input.version != PROGRAMME_VERSION || input.expected != scope {
+        return Err(AppError::conflict("channel_authority_changed").into());
+    }
+    let requested_device = match &input.action {
+        ProgrammeAction::Control { request, .. } => Some(request.device_id),
+        ProgrammeAction::Insert(request) => Some(request.device),
+        _ => None,
+    };
+    if let Some(id) = requested_device
+        && id != authenticated_client_device(&state, &user, device).await?
+    {
+        return Err(AppError::forbidden("channel_device_mismatch").into());
+    }
+    let features = crate::infra::config::catalog_features(state.config());
+    let result = repo(&state)
+        .programme(&corpus, features, input.action)
+        .await?;
+    Ok(Json(ApiResponse::success(ProgrammeResponse {
+        version: PROGRAMME_VERSION,
+        scope,
+        result,
+    })))
+}
+
 pub async fn collection_preview(
     State(state): State<AppState>,
     Extension(user): Extension<User>,

@@ -847,8 +847,10 @@ fn order_grant(w: &mut World, start: Vec<Effect>) -> Vec<Effect> {
     let mut host = grant(1);
     host.live = Some(ChannelGrant::Order(Box::new(OrderGrant {
         plan: Some(OrderPlan {
+            programme: None,
             prior_session: None,
             source: OrderSource {
+                programme: None,
                 listed: None,
                 owner: key(1).account_id,
                 collection: None,

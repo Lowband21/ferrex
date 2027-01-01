@@ -77,7 +77,7 @@ pub(super) async fn bounded<T>(
 impl PostgresChannelRepository {
     pub(super) async fn source_transaction(
         &self,
-    ) -> Result<Transaction<'_, Postgres>> {
+    ) -> Result<Transaction<'static, Postgres>> {
         let mut tx = self.pool.begin().await?;
         sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)

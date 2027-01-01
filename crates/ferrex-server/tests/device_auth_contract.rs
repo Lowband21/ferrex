@@ -335,6 +335,7 @@ async fn assert_pin_viewer_bootstrap(
             &film,
         ),
         v1::home::ALBUM_COLLECTION,
+        ferrex_core::api::types::channels::programme::PROGRAMME_PATH,
         v1::home::ATTACH,
         v1::home::DETACH,
     ] {

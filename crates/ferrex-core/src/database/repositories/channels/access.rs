@@ -110,6 +110,7 @@ impl PostgresChannelRepository {
                         Vec::new(),
                     )
                 }
+                Some("collection_order") => continue,
                 _ => return Err(invalid("channel_home_document_invalid")),
             };
             let session_id = row

@@ -135,7 +135,9 @@ pub struct OrderSource {
 impl OrderSource {
     pub fn valid(self) -> bool {
         let identity = match (self.collection, self.revision) {
-            (Some(id), Some(version)) => !id.is_nil() && version > 0,
+            // A collection can already contain titles at its initial
+            // revision. Its revision is independent of the queue's writes.
+            (Some(id), Some(version)) => !id.is_nil() && version >= 0,
             (None, None) => self.station.is_some(),
             _ => false,
         };

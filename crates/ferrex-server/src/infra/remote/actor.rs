@@ -60,6 +60,7 @@ enum Input {
         link: LinkId,
         check: PartyCheck,
         decision: Look<Access>,
+        failures: mpsc::WeakSender<Input>,
     },
 }
 /// Internal socket identity. Never print auth session IDs in actor traces.
@@ -273,6 +274,7 @@ impl RemoteHub {
                 link,
                 check,
                 decision,
+                failures: self.tx.downgrade(),
             })
             .await
             .is_ok()
@@ -430,7 +432,7 @@ async fn run(
         }
         let at = now(clock);
         core.restore_parties(saved, at);
-        store.keep(core.changed_parties(at));
+        store.keep(core.changed_parties(at), &mut core, at);
         party_progress.sync(&core, Instant::now(), None);
         party_progress.expect_all();
         writer = Some(tokio::spawn(store.clone().write()));
@@ -443,6 +445,7 @@ async fn run(
         let stopping;
         let mut opening = None;
         let mut adopted = None;
+        let mut handoff = None;
         let events = tokio::select! {
             biased;
             _ = shutdown.cancelled() => { stopping = true; vec![Event::Shutdown] }
@@ -462,8 +465,9 @@ async fn run(
                         if let Some(name) = display_name.lock().unwrap().clone() { events.push(Event::Rename { key, name }); }
                         events
                     }
-                    Some(Input::PartyAccess { link, check, decision }) => match decision {
+                    Some(Input::PartyAccess { link, check, decision, failures }) => match decision {
                         Ok(access) => {
+                            handoff=access.transfer.map(|pending|(pending,failures));
                             // An expired or superseded check cannot create its
                             // freshly allocated room, so its hint is discarded.
                             opening = access.existing.map(|(_, ids)| (access.grant.room, ids));
@@ -507,9 +511,46 @@ async fn run(
             let now = now(clock);
             // The next server goes on from where every film is now.
             if stopping && let Some(store) = &store {
-                store.keep(core.all_parties(now));
+                store.keep(core.closing_parties(now), &mut core, now);
             }
             let effects = core.step(event, now);
+            // A failed, expired or superseded invitation leaves its private
+            // renderer untouched. Only the server's own fresh room can
+            // consume the transfer. No database wait on the socket hub.
+            if let Some((pending, failures)) = handoff.take() {
+                let room = pending.room();
+                if let Some((mark, snapshot)) =
+                    core.opening_programme(room, now)
+                    && pending.matches(
+                        mark.owner,
+                        mark.channel,
+                        mark.session,
+                        mark.entry,
+                    )
+                {
+                    tokio::spawn(async move {
+                        if !matches!(
+                            tokio::time::timeout(
+                                Duration::from_secs(5),
+                                pending.commit(&snapshot)
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        ) {
+                            tracing::warn!(
+                                "could not commit channel playback to the group"
+                            );
+                            if let Some(tx) = failures.upgrade() {
+                                let _ = tx
+                                    .send(Input::Event(
+                                        Event::ProgrammeAborted { room },
+                                    ))
+                                    .await;
+                            }
+                        }
+                    });
+                }
+            }
             if membership != core.party_membership_revision() {
                 membership = core.party_membership_revision();
                 party_progress.sync(&core, Instant::now(), opening.take());
@@ -526,7 +567,7 @@ async fn run(
             if !stopping {
                 let changes = core.changed_parties(now);
                 if let Some(store) = &store {
-                    store.keep(changes);
+                    store.keep(changes, &mut core, now);
                 }
             }
             // Only keys currently retained by the pure core are observed;

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT document FROM ferrex.channels WHERE owner_id=$1 AND id=$2 AND published_by IS NULL AND document->>'kind'='collection_order'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "document",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a43f9c8919cfc349fbae8ffb01914b3bbfc61a6a0daecf495d53eafc6b00b1e2"
+}

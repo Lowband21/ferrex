@@ -106,8 +106,27 @@ impl Renderer {
             && Uuid::new_v5(&room, self.launch.as_bytes()) == occurrence
     }
 
-    pub(super) fn private(
-        ticket: &ChannelPlaybackTicket,
+    pub(super) fn is_output(&self, launch:Uuid, generation:u64)->bool{
+        self.room.is_none() && self.until!=0 && self.launch==launch && self.generation==generation
+    }
+
+    /// Used only by an authorized room heartbeat. Never manufacture a
+    /// position or revive a released renderer when playing an insert.
+    pub(super) fn holds_room(&self, room: Uuid) -> bool {
+        // A retired renderer cannot renew its own lease.
+        self.room == Some(room) && self.until != 0
+    }
+
+    pub(super) fn renew_room(&mut self, room: Uuid) -> bool {
+        if !self.holds_room(room) {
+            return false;
+        }
+        self.until = Utc::now().timestamp() + ATTACHED_SECONDS;
+        true
+    }
+
+    pub(super) fn private<M>(
+        ticket: &ChannelPlaybackTicket<M>,
         room: Uuid,
         ended: bool,
     ) -> Self {
@@ -118,7 +137,7 @@ impl Renderer {
         }
     }
 
-    pub fn opening(ticket: &ChannelPlaybackTicket) -> Self {
+    pub fn opening<M>(ticket: &ChannelPlaybackTicket<M>) -> Self {
         Self::new(
             ticket.directive_id,
             ticket.server_generation,
@@ -128,8 +147,8 @@ impl Renderer {
 
     // A personal pause advances the generation and removes its executable
     // ticket. The retained player continues to report the original launch.
-    pub fn observed(
-        ticket: &ChannelPlaybackTicket,
+    pub fn observed<M>(
+        ticket: &ChannelPlaybackTicket<M>,
         mode: &ChannelMode,
     ) -> Self {
         Self::new(ticket.directive_id, mode.generation, ATTACHED_SECONDS)

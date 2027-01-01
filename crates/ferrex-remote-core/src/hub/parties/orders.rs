@@ -2,11 +2,13 @@
 //! the original selectors. Every transition asks the authenticated resolver
 //! for the exact cut and a fresh decision for each account.
 use super::*;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderSource {
     /// For native source groups, bind the collection owner and whether
     /// the audience was public. A rename or reorder need not end the run.
+    pub programme: Option<ProgrammeKey>,
     pub listed: Option<(Uuid, bool)>,
     pub owner: Uuid,
     pub collection: Option<Uuid>,
@@ -15,7 +17,7 @@ pub struct OrderSource {
     pub record_history: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderItem {
     pub library: Uuid,
     pub item: Uuid,
@@ -25,8 +27,9 @@ pub struct OrderItem {
     pub position_us: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OrderPlan {
+    pub programme: Option<ProgrammeBinding>,
     /// Server-only session resolved from an acknowledged private receipt.
     pub prior_session: Option<Uuid>,
     pub source: OrderSource,
@@ -41,6 +44,11 @@ pub enum OrderCheck {
     List {
         collection: Uuid,
         revision: u64,
+    },
+    Programme {
+        channel: Uuid,
+        directive: Uuid,
+        prior_credit: Option<Uuid>,
     },
     Start {
         order: Uuid,
@@ -71,17 +79,19 @@ pub struct OrderGrant {
     pub excluded: Vec<Uuid>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Candidate {
     Slot(usize),
     Once(Uuid, OrderItem),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Run {
     pub ordinal: Option<u32>,
     // A brief sync correction on the same host, connection and
     // occurrence does not invalidate the reader's Join choice.
+    // A link only exists in this hub. A restored host must report again.
+    #[serde(skip)]
     pub ready_host: Option<(DeviceKey, LinkId, Uuid)>,
     pub plan: OrderPlan,
     pub music: Option<PlaylistLink>,
@@ -92,13 +102,36 @@ pub(super) struct Run {
 }
 
 impl Run {
+    pub(super) fn for_restart(&self) -> Option<Self> {
+        self.plan.programme.as_ref()?;
+        let mut snapshot = self.clone();
+        snapshot.ready_host = None;
+        Some(snapshot)
+    }
+
+    pub(super) fn restartable(&self, room: Uuid, owner: Uuid) -> bool {
+        let Some(programme) = &self.plan.programme else {
+            return false;
+        };
+        programme.accepts(&self.plan, room, owner)
+            && self.ordinal.is_none()
+            && self.waiting.is_empty()
+            && self.blocked.is_none_or(|blocked| match blocked {
+                Candidate::Slot(i) => i < self.plan.items.len(),
+                Candidate::Once(id, _) => !id.is_nil(),
+            })
+    }
+
     pub(super) fn open(grant: &mut PartyGrant, owner: Uuid) -> Option<Self> {
         let ChannelGrant::Order(answer) = grant.live.take()? else {
             return None;
         };
         let plan = answer.plan?;
         let current = *plan.items.get(plan.index)?;
-        if owner != plan.source.owner
+        if match plan.programme.as_ref() {
+            Some(binding) => !binding.accepts(&plan, grant.room, owner),
+            None => plan.source.programme.is_some(),
+        } || owner != plan.source.owner
             || !answer.excluded.is_empty()
             || grant.media.is_none()
         {
@@ -117,6 +150,10 @@ impl Run {
     }
 
     fn slot(&self, previous: bool, finished: bool) -> Option<Candidate> {
+        // Scheduled progression is forward-only, including during inserts.
+        if previous && self.plan.programme.is_some() {
+            return None;
+        }
         let n = self.plan.items.len();
         let i = self.plan.index;
         let index = if finished && self.plan.repeat_one {
@@ -155,6 +192,12 @@ impl Entry {
 }
 
 impl Room {
+    pub(super) fn scheduled(&self) -> bool {
+        self.order
+            .as_ref()
+            .is_some_and(|r| r.plan.programme.is_some())
+    }
+
     pub(super) fn excluded(&self, key: DeviceKey) -> bool {
         self.order
             .as_ref()
@@ -216,7 +259,12 @@ impl Room {
         self.order.as_ref()?.slot(previous, finished)
     }
 
-    fn consume(&mut self, next: Candidate) {
+    fn consume(&mut self, next: Candidate, skipped: bool) {
+        if let Some(binding) =
+            self.order.as_mut().and_then(|r| r.plan.programme.as_mut())
+        {
+            binding.advanced(!skipped && matches!(next, Candidate::Slot(_)));
+        }
         match next {
             Candidate::Once(..) => self.take_entry(0),
             Candidate::Slot(i) => self.order.as_mut().unwrap().plan.index = i,
@@ -321,15 +369,18 @@ impl HubCore {
             true
         };
         if r.excluded(key)
+            || (r.scheduled() && matches!(request, PartyRequest::Share { .. }))
             || (r.listed()
-                && matches!(
-                    request,
-                    PartyRequest::OrderInsert { .. }
-                        | PartyRequest::Choose { .. }
-                        | PartyRequest::Edit { .. }
-                        | PartyRequest::Find { .. }
-                        | PartyRequest::Transfer { .. }
-                ))
+                && (matches!(request, PartyRequest::Transfer { .. })
+                    || self.devices[&key].party_version
+                        < SCHEDULED_ROOM_VERSION
+                        && matches!(
+                            request,
+                            PartyRequest::OrderInsert { .. }
+                                | PartyRequest::Choose { .. }
+                                | PartyRequest::Edit { .. }
+                                | PartyRequest::Find { .. }
+                        )))
         {
             return reject(self);
         }
@@ -409,7 +460,7 @@ impl HubCore {
                             return reject(self);
                         };
                         let r = self.parties.rooms.get_mut(&id).unwrap();
-                        r.consume(blocked);
+                        r.consume(blocked, true);
                         r.order.as_mut().unwrap().blocked = None;
                         r.revision += 1;
                         r.candidate(false, false)
@@ -468,6 +519,17 @@ impl HubCore {
             _ => return reject(self),
         };
         let Some(next) = next else {
+            // Natural completion or confirmed Skip of the last scheduled
+            // slot. Explicit Stop above keeps the interrupted position.
+            if let Some(binding) = self
+                .parties
+                .rooms
+                .get_mut(&id)
+                .and_then(|r| r.order.as_mut())
+                .and_then(|run| run.plan.programme.as_mut())
+            {
+                binding.advanced(false);
+            }
             self.end_party(id, now);
             return true;
         };
@@ -556,7 +618,7 @@ impl HubCore {
         if let Some((media, answer)) =
             result.filter(|(_, a)| proceed || a.excluded.is_empty())
         {
-            r.consume(next);
+            r.consume(next, false);
             let run = r.order.as_mut().unwrap();
             run.current = entry;
             run.waiting = answer.excluded;

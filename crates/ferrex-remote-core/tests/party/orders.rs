@@ -37,15 +37,33 @@ fn answer_for(
     let PartyLookup::Order(action) = check.lookup.as_ref() else {
         panic!()
     };
+    use ferrex_remote_core::hub::{ProgrammeBinding, ProgrammeKey};
+    let programmed = matches!(action, OrderCheck::Programme { .. });
     let plan = match action {
-        OrderCheck::Start { .. } | OrderCheck::List { .. } => Some(OrderPlan {
+        OrderCheck::Start { .. }
+        | OrderCheck::List { .. }
+        | OrderCheck::Programme { .. } => Some(OrderPlan {
+            programme: programmed.then(|| {
+                ProgrammeBinding::new(
+                    device(screen).account_id,
+                    uuid(1001),
+                    uuid(1002),
+                    vec![uuid(1010), uuid(1011), uuid(1012)],
+                )
+                .unwrap()
+            }),
             prior_session: None,
             source: OrderSource {
+                programme: programmed.then_some(ProgrammeKey {
+                    room: response.room,
+                    channel: uuid(1001),
+                    session: uuid(1002),
+                }),
                 listed: matches!(action, OrderCheck::List { .. })
                     .then_some((uuid(100), false)),
                 owner: device(screen).account_id,
-                collection: Some(uuid(80)),
-                revision: Some(9),
+                collection: (!programmed).then_some(uuid(80)),
+                revision: (!programmed).then_some(9),
                 station: None,
                 record_history: false,
             },
@@ -790,4 +808,127 @@ fn first_ineligible_group_does_not_hide_a_second_eligible_group() {
             ..
         }
     )));
+}
+
+#[test]
+fn private_programme_resumes_on_the_scheduled_repeat_after_an_insert() {
+    let mut hub = HubCore::new(uuid(9900));
+    let open = || PartyRequest::ShareProgramme {
+        add: None,
+        channel: uuid(1001),
+        directive: uuid(1003),
+        prior_credit: None,
+        position_us: 24_000,
+        playing: true,
+    };
+    for n in 1..=2 {
+        let mut hello = hello(idle());
+        hello.party_version = Some(if n == 1 {
+            SCHEDULED_ROOM_VERSION
+        } else {
+            LISTED_VERSION
+        });
+        hub.step(
+            Event::Connect {
+                link: link(n),
+                key: device(n),
+                hello,
+            },
+            now(0),
+        );
+    }
+    assert!(
+        !send(&mut hub, 2, 30, open(), 1)
+            .iter()
+            .any(|e| matches!(e, Effect::CheckParty { .. }))
+    );
+    let lock = pending(&send(&mut hub, 1, 31, open(), 2));
+    let joined = answer(&mut hub, lock, 3, vec![]);
+    let host = snapshot(&joined, 1);
+    let room = host.room;
+    assert!(host.host() && host.code.is_none());
+    let (initial, _) = hub.opening_programme(room, now(3)).unwrap();
+    assert_eq!(initial.entry, Some(uuid(1010)));
+    assert!(initial.position_ms.is_none());
+    assert!(!host.order().unwrap().previous);
+    let ready = PartyRequest::Report {
+        room,
+        revision: host.revision,
+        health: PartyHealth::Ready,
+    };
+    let fresh = send(&mut hub, 1, 32, ready, 4);
+    let host = snapshot(&fresh, 1);
+    let insert = PartyRequest::OrderInsert {
+        room,
+        occurrence: host.occurrence().unwrap(),
+        revision: host.revision,
+        library: uuid(71),
+        item: uuid(501),
+        version: None,
+        episode: Some(true),
+    };
+    let check = pending(&send(&mut hub, 1, 33, insert, 5));
+    let accepted = answer(&mut hub, check, 6, vec![]);
+    let advance = |hub: &mut HubCore, response: &[Effect], id, at| {
+        let step = snapshot(response, 1).order_step(OrderAction::Next).unwrap();
+        let check = pending(&send(hub, 1, id, step, at));
+        answer(hub, check, at + 1, vec![])
+    };
+    let middle = advance(&mut hub, &accepted, 34, 7);
+    let once = snapshot(&middle, 1);
+    assert_eq!(once.target().unwrap().item, uuid(501));
+    let readied = send(
+        &mut hub,
+        1,
+        35,
+        PartyRequest::Report {
+            room,
+            revision: once.revision,
+            health: PartyHealth::Ready,
+        },
+        9,
+    );
+    let mark = hub.programme_mark(room, now(10)).unwrap();
+    assert_eq!(mark.entry, Some(uuid(1011)));
+    assert_eq!(mark.position_ms, None);
+    let saved = hub
+        .changed_parties(now(11))
+        .into_iter()
+        .find(|v| v.0 == room)
+        .unwrap()
+        .1
+        .unwrap();
+    let mut restarted = HubCore::new(uuid(9901));
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("ready_host"));
+    let restored = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved, restored, "restart must discard the transient link");
+    let saved = restored;
+    restarted.restore_parties(vec![saved], now(12));
+    let back = restarted.programme_mark(room, now(13)).unwrap();
+    assert_eq!((back.entry, back.position_ms), (mark.entry, None));
+    let scheduled = advance(&mut hub, &readied, 36, 14);
+    let second = snapshot(&scheduled, 1);
+    assert_eq!(second.target(), once.target());
+    assert_ne!(second.occurrence(), once.occurrence());
+    assert_eq!(
+        hub.programme_mark(room, now(15)).unwrap().entry,
+        Some(uuid(1011))
+    );
+    let last = advance(&mut hub, &scheduled, 37, 16);
+    let latest = snapshot(&last, 1);
+    assert_eq!(latest.target().unwrap().item, uuid(502));
+    send(
+        &mut hub,
+        1,
+        38,
+        PartyRequest::Stop {
+            room,
+            revision: latest.revision,
+        },
+        18,
+    );
+    let ended = hub.programme_mark(room, now(19)).unwrap();
+    assert_eq!(ended.entry, Some(uuid(1012)));
+    assert!(hub.programme_mark(room, now(20)).is_none());
 }

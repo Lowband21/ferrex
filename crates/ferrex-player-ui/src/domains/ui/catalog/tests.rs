@@ -105,6 +105,7 @@ async fn drive(state: &mut State, task: Task<DomainMessage>) {
                     | UiMessage::Shell(_)
                     | UiMessage::Settings(_)
                     | UiMessage::Collections(_)
+                    | UiMessage::Channels(_)
                     | UiMessage::Library(_)),
                 ) => crate::domains::ui::update::update_ui(state, input).task,
                 DomainMessage::Remote(input) => {
@@ -250,6 +251,7 @@ fn press(state: &State, label: &str) -> UiMessage {
                 input @ (UiMessage::Settings(_)
                 | UiMessage::Playback(_)
                 | UiMessage::Collections(_)
+                | UiMessage::Channels(_)
                 | UiMessage::Catalog(_)
                 | UiMessage::Library(_)
                 | UiMessage::Interaction(

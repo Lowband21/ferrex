@@ -3,6 +3,7 @@ pub mod builder;
 pub mod collection_source;
 pub mod directory;
 pub mod personal;
+pub mod programme;
 pub mod selection_activity;
 pub mod standard_desktop;
 use super::collections::{CollectionId, DynamicCollectionRule};
@@ -68,13 +69,13 @@ pub struct ChannelPreviewRequest {
     pub policy: ChannelPolicy,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ChannelEntry {
+pub struct ChannelEntry<M = MediaID, S = MediaID> {
     pub occurrence_id: Uuid,
-    pub media_id: MediaID,
+    pub media_id: M,
     pub title: String,
     pub duration_ms: Option<u64>,
     pub resume_position_ms: u64,
-    pub source_media_id: MediaID,
+    pub source_media_id: S,
     #[serde(default)]
     pub locked: bool,
 }
@@ -159,11 +160,11 @@ pub struct ChannelDefinition {
     pub collection_source_state: Option<CollectionSourceState>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ChannelLineup {
+pub struct ChannelLineup<M = MediaID, S = MediaID> {
     pub id: Uuid,
     pub definition_revision: u64,
     pub content_hash: String,
-    pub entries: Vec<ChannelEntry>,
+    pub entries: Vec<ChannelEntry<M, S>>,
 }
 #[derive(
     Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq,
@@ -177,11 +178,11 @@ pub enum ChannelSessionStatus {
     NeedsAttention,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ChannelSession {
+pub struct ChannelSession<M = MediaID, S = MediaID> {
     pub id: Uuid,
     pub channel_id: Uuid,
     pub revision: u64,
-    pub lineup: ChannelLineup,
+    pub lineup: ChannelLineup<M, S>,
     pub cursor: usize,
     /// Keeps the current occurrence protected after Exit clears its ticket.
     #[serde(default)]
@@ -189,7 +190,7 @@ pub struct ChannelSession {
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     pub status: ChannelSessionStatus,
-    pub ticket: Option<ChannelPlaybackTicket>,
+    pub ticket: Option<ChannelPlaybackTicket<M>>,
     pub last_engine_generation: Option<u64>,
     pub last_event_sequence: Option<u64>,
 }
@@ -212,9 +213,12 @@ pub enum ChannelAdvanceReason {
     UserSkip,
     Unavailable,
 }
+/// Unversioned consumers continue to send and read ordinary video IDs.
+pub type ChannelCommand = ProgrammeCommand<MediaID>;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ChannelCommand {
+pub enum ProgrammeCommand<M> {
     Start {
         channel_id: Uuid,
     },
@@ -223,7 +227,7 @@ pub enum ChannelCommand {
     },
     /// Resume a still-retained paused occurrence without cold resume advancement.
     ResumeRetained {
-        ticket: ChannelPlaybackTicket,
+        ticket: ChannelPlaybackTicket<M>,
     },
     /// Resume an idle selection only if the previous renderer has expired.
     /// Supported with channel admission v5. Never retry as an explicit move.
@@ -236,55 +240,55 @@ pub enum ChannelCommand {
     },
     Switch {
         channel_id: Uuid,
-        observation: Option<ChannelPlaybackObservation>,
+        observation: Option<ChannelPlaybackObservation<M>>,
     },
     Pause {
-        observation: ChannelPlaybackObservation,
+        observation: ChannelPlaybackObservation<M>,
     },
     Exit {
-        observation: Option<ChannelPlaybackObservation>,
+        observation: Option<ChannelPlaybackObservation<M>>,
     },
     Checkpoint {
-        observation: ChannelPlaybackObservation,
+        observation: ChannelPlaybackObservation<M>,
     },
     Advance {
-        ticket: ChannelPlaybackTicket,
+        ticket: ChannelPlaybackTicket<M>,
         reason: ChannelAdvanceReason,
-        observation: Option<ChannelPlaybackObservation>,
+        observation: Option<ChannelPlaybackObservation<M>>,
     },
     /// Explicit item navigation never reports natural completion.
     NextItem {
-        ticket: ChannelPlaybackTicket,
-        observation: Option<ChannelPlaybackObservation>,
+        ticket: ChannelPlaybackTicket<M>,
+        observation: Option<ChannelPlaybackObservation<M>>,
     },
     PreviousItem {
-        ticket: ChannelPlaybackTicket,
-        observation: Option<ChannelPlaybackObservation>,
+        ticket: ChannelPlaybackTicket<M>,
+        observation: Option<ChannelPlaybackObservation<M>>,
     },
     ApplyUpcoming {
         channel_id: Uuid,
         occurrence_ids: Vec<Uuid>,
     },
     LoadFailed {
-        ticket: ChannelPlaybackTicket,
+        ticket: ChannelPlaybackTicket<M>,
     },
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct ChannelCommandRequest {
+pub struct ChannelCommandRequest<M = MediaID> {
     pub command_id: Uuid,
     pub expected_mode_revision: u64,
     pub expected_session_revision: Option<u64>,
     #[serde(default)]
     pub expected_definition_revision: Option<u64>,
     pub device_id: Uuid,
-    pub command: ChannelCommand,
+    pub command: ProgrammeCommand<M>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ChannelCommandResponse {
+pub struct ChannelCommandResponse<M = MediaID, S = MediaID> {
     pub mode: ChannelMode,
-    pub session: Option<ChannelSession>,
-    pub directive: Option<ChannelPlaybackTicket>,
+    pub session: Option<ChannelSession<M, S>>,
+    pub directive: Option<ChannelPlaybackTicket<M>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChannelCapabilities {
