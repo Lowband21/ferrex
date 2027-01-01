@@ -1,6 +1,6 @@
 ---
 title: Choose a Ferrex player
-description: Check desktop graphics requirements, Android versions and iPhone support before connecting to your server.
+description: Check desktop graphics requirements, Android versions, iPhone support and LG TV requirements before connecting to your server.
 sidebar:
   order: 2
   label: Players and platforms
@@ -32,6 +32,7 @@ If browsing works but the renderer cannot start, check the package and graphics 
 ## Phone and TV
 
 - **Android 9 or later** has separate builds for phones and Android TV. Choose the TV build for remote navigation. You can [set up a TV with your phone](/start/#set-up-android-tv).
+- **LG C6H with webOS 26** uses the native [LG TV player](/start/lg-tv/). Install through Homebrew Channel and sign in with a phone.
 - **iPhone** requires iOS 17 or later and a signed build. The [Apple client guide](https://github.com/Lowband21/ferrex/blob/main/mobile/ios/README.md) covers building and testing from source.
 
 For Android build instructions see the [Android client guide](https://github.com/Lowband21/ferrex/blob/main/mobile/android/README.md). Once installed, [connect to your server](/start/).

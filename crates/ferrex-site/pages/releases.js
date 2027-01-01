@@ -17,6 +17,9 @@ function chooseBuilds(rows) {
     const files = new Set(row.assets
       .filter(a => a.state === "uploaded" && a.size > 0 && a.browser_download_url === path + a.name)
       .map(a => a.name));
+    // An interrupted publication must not offer an orphaned TV list or IPK.
+    const tv = ["ferrex-webos.json", "ferrex-player-webos-arm.ipk", "ferrex-webos-media.tar.gz"];
+    if (!tv.every(name => files.has(name))) tv.forEach(name => files.delete(name));
     if (!files.has("SHA256SUMS") || !playerFiles.some(name => files.has(name))) continue;
     const build = { tag, path, files, published };
     if (daily) nightly = build;

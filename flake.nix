@@ -1253,6 +1253,14 @@
           ferrex-guide-truenas = ferrexGuideTrials.truenas;
           ferrex-guide-unraid = ferrexGuideTrials.unraid;
 
+          # LG native release and project Homebrew Channel repository.
+          ferrex-player-webos = (webosFor system).release {
+            inherit crane src;
+            cargoVendorDir = stableCargoVendorDir;
+            version = releaseVersion;
+            revision = releaseRevision;
+          };
+
           # Windows release: ferrex-player-windows-x86_64.zip and its -setup.exe installer.
           ferrex-player-windows = (windowsFor system).release {
             inherit src;

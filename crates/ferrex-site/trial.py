@@ -109,6 +109,19 @@ def check_release_choice(browser):
         const redirected = await publishedBuilds();
         window.fetch = async () => { throw new TypeError("Offline"); };
         const offline = await publishedBuilds();
+        const tv = row("v3.0.0");
+        tv.assets.shift();
+        const add = name => tv.assets.push({
+            state: "uploaded", size: 321, name,
+            browser_download_url: releases + "/download/v3.0.0/" + name,
+        });
+        playerFiles.push("ferrex-webos.json", "ferrex-player-webos-arm.ipk");
+        add("ferrex-webos.json");
+        if (chooseBuilds([tv]).selected) throw new Error("orphaned TV list");
+        add("ferrex-player-webos-arm.ipk");
+        if (chooseBuilds([tv]).selected) throw new Error("missing TV media sources");
+        add("ferrex-webos-media.tar.gz");
+        if (!chooseBuilds([tv]).selected) throw new Error("complete TV release missing");
         const rows = [
             [daily], [first], [daily, next, first], [wrong, daily],
             [{ ...first, draft: true }, { ...next, assets: next.assets.slice(0, 1) }],
@@ -132,8 +145,8 @@ def check_downloads(page):
     section = page.locator("#players")
     offers = section.locator("a.download:visible")
     fallback = section.locator("[data-release=fallback]")
-    expect(section.locator("dd a.inline")).to_have_count(5)
-    expect(section.locator("[data-package]")).to_have_count(6)
+    expect(section.locator("dd a.inline")).to_have_count(6)
+    expect(section.locator("[data-package]")).to_have_count(8)
     if not offers.count():
         expect(fallback).to_be_visible()
         expect(fallback.locator("a")).to_have_attribute("href", base)

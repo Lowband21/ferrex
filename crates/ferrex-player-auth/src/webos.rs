@@ -40,6 +40,25 @@ pub(crate) fn profile() -> Option<&'static Path> {
     ROOT.get().map(PathBuf::as_path)
 }
 
+// Homebrew launches the ELF directly, with no environment wrapper.
+pub(crate) fn release_version(exe: &Path) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Build {
+        version: String,
+    }
+
+    let file = fs::File::open(exe.with_file_name("build-info.json")).ok()?;
+    let Build { version } = serde_json::from_reader(file.take(4096)).ok()?;
+    let mut numbers = version.split('.');
+    for _ in 0..3 {
+        let part = numbers.next()?;
+        if part.len() > 9 || part.parse::<u32>().ok()?.to_string() != part {
+            return None;
+        }
+    }
+    numbers.next().is_none().then_some(version)
+}
+
 fn private(metadata: &fs::Metadata) -> bool {
     metadata.uid() == geteuid().as_raw() && metadata.mode() & 0o077 == 0
 }
@@ -226,6 +245,26 @@ mod tests {
         fs::hard_link(real.join(KEY_FILE), tmp.path().join("exposed")).unwrap();
         assert!(login_key(&cache, false).is_err());
         assert!(login_key(&cache, true).is_err());
+    }
+
+    #[test]
+    fn reads_the_release_identity_beside_the_player() {
+        let tmp = tempfile::tempdir().unwrap();
+        let player = tmp.path().join("ferrex-player");
+        let info = tmp.path().join("build-info.json");
+        assert_eq!(release_version(&player), None);
+        for version in
+            ["1.02.3", "1.2", "1.2.3.4", "1.2.3-foo", "0.0.0000010000"]
+        {
+            fs::write(
+                &info,
+                serde_json::json!({"version":version}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(release_version(&player), None);
+        }
+        fs::write(info, r#"{"version":"1.23.4","revision":"abcd"}"#).unwrap();
+        assert_eq!(release_version(&player).as_deref(), Some("1.23.4"));
     }
 
     #[test]

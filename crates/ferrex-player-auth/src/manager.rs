@@ -517,9 +517,19 @@ impl AuthManager {
             device_id: identity.id,
             device_name: identity.name.clone(),
             platform: get_current_platform(),
-            // The release version from the package wrapper, else the crate version.
+            // Read the wrapper's release identity or the native TV package.
+            // A local development build falls back to the crate version.
             app_version: std::env::var("FERREX_VERSION")
                 .ok()
+                .or_else(|| {
+                    #[cfg(target_os = "linux")]
+                    if crate::webos::profile().is_some() {
+                        return crate::webos::release_version(
+                            &std::env::current_exe().ok()?,
+                        );
+                    }
+                    None
+                })
                 .filter(|version| {
                     !version.is_empty() && version != "unversioned"
                 })

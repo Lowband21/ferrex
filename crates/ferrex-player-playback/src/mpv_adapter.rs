@@ -790,6 +790,20 @@ impl MpvPlaybackAdapter {
             #[cfg(ferrex_webos)]
             let config = {
                 let mut packets = MpvSessionConfig::packets(output.clone());
+                // The cross-built TLS library cannot use a build host's
+                // certificate path on the television.
+                if let Some(roots) = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| {
+                        exe.parent().map(|dir| dir.join("ca-bundle.crt"))
+                    })
+                    .filter(|path| path.is_file())
+                {
+                    packets = packets.with_option(
+                        "tls-ca-file",
+                        roots.to_string_lossy().as_ref(),
+                    );
+                }
                 if let Some(fonts) = std::env::current_exe()
                     .ok()
                     .and_then(|exe| exe.parent().map(|dir| dir.join("fonts")))

@@ -100,7 +100,7 @@ def verify(pages, *, cloudflare=False):
         for label in page.elements("label"):
             assert label.get("for") in page.ids, label
     packages = [a for a in pages["/get-started/"].elements("a") if "data-package" in a]
-    assert len({a["data-package"] for a in packages}) == 6
+    assert len({a["data-package"] for a in packages}) == 8
     for a in packages:
         assert "hidden" in a and a["href"] == "https://github.com/Lowband21/ferrex/releases", a
     tree = ElementTree.parse(SITE / "sitemap.xml")

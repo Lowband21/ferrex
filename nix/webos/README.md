@@ -64,3 +64,53 @@ copies. The build checks both the imports and the exported names.
 The new mpv drivers are available under LGPL-2.1-or-later. The packet build
 disables GPL options. FFmpeg enables version 3 for OpenSSL. Retain the matching
 sources, build recipe and notices for distribution.
+
+## Building an installable player
+
+```sh
+nix build .#ferrex-player-webos
+ls -lh result/
+```
+
+The result has three files. Keep them together when publishing a build.
+
+* `ferrex-player-webos-arm.ipk` contains one native app, `org.ferrexmedia.player`.
+* `ferrex-webos.json` is the project's [Homebrew Channel repository](https://github.com/webosbrew/docs/blob/main/test/repo.json).
+  It names the adjacent IPK and includes the exact SHA-256 and byte count.
+* `ferrex-webos-media.tar.gz` contains the corresponding media sources,
+  packet drivers and build recipe. The unpacked sources are from the same
+  derivations as the binary. Use the Ferrex revision in the installed
+  `build-info.json` for the rest of the tree.
+
+The same [build identity](../build-info/README.md) as the other packages
+sets the version in the repository, IPK control file, app and device list.
+Unversioned local builds use `0.0.0`. Use a higher three-part version to
+test an upgrade. Check [appinfo.json](https://webostv.developer.lge.com/develop/references/appinfo-json)
+and the [access groups](https://webostv.developer.lge.com/develop/guides/acg-guide)
+before adding a direct platform service call. The native app needs no such
+call, so its required list is empty. It launches as a normal application
+and has no service, root requirement or installation script.
+
+The build runs the ARM loader on the staged app, checks its library search
+path and reads back the IPK with `ar` and Python's tar reader. The checks
+include the architecture, executable permissions, absence of the test
+driver, application identity, icons, repository hash and version. No TV,
+developer account or proprietary SDK is needed to create the IPK.
+
+### Rebuilding the media library
+
+To replace the media library, apply changes in this checkout to the matching source or its Nix derivation and run
+
+```sh
+nix build .#legacyPackages.x86_64-linux.webos.packetTV
+nix develop .#webos-cross -c bash scripts/qa/tv-decoder
+nix develop .#ferrex-player -c bash scripts/qa/tv-shell --webos --decoder
+nix build .#ferrex-player-webos
+```
+
+The packet API has to match. The decoder test exercises both the host and
+emulated target against a stand-in for the system player. Append `--long`
+to seek between hour marks under QEMU and play a three-hour generated film
+with an accelerated test clock on Linux. The shell test needs Mesa EGL and
+a working OpenGL ES software backend. Use an actual set for the video plane,
+HDR switching, audio routing and remote control.

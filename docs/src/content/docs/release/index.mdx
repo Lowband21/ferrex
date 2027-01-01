@@ -32,6 +32,7 @@ The [image workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workf
 | Linux desktop | Test `nix build .#ferrex-player` and the [Flatpak bundle](/release/flathub-submission/) separately. Verify the bundled playback libraries and play a file on supported hardware. |
 | Windows | `nix build .#ferrex-player-windows` on x86-64 Linux produces the ZIP and installer. The manual [development workflow](https://github.com/Lowband21/ferrex/blob/main/.github/workflows/windows-dist.yml) uploads a ZIP. |
 | macOS | Build `.#ferrex-player-macos-zip` on Apple silicon. Run [the app and archive checks](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-player/README.md#macos). |
+| LG TV | On x86-64 Linux, run `nix build .#ferrex-player-webos`. Keep the [Homebrew list, IPK and media sources](https://github.com/Lowband21/ferrex/tree/main/nix/webos) together. Confirm the checksum and [install from the list](/start/lg-tv/). |
 | Android and TV | [Build and test both variants](https://github.com/Lowband21/ferrex/blob/main/mobile/android/README.md). Check application IDs, signing and version codes for distribution. |
 | iPhone | Use the [Apple release build](https://github.com/Lowband21/ferrex/blob/main/mobile/ios/README.md#distribution). The output IPA still requires signing and provisioning. |
 

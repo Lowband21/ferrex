@@ -81,6 +81,15 @@ pub(super) fn Setup() -> Element {
                                 a { class: "inline", href: "{REPO}/blob/main/mobile/android/README.md#build-debug-apks", "Build the APKs" }
                             }
                         }
+                        dt { "LG TV" }
+                        dd {
+                            "LG C6H with webOS 26. Add the Ferrex list to Homebrew Channel, then sign in with a phone."
+                            div { class: "packages",
+                                Package { file: "ferrex-webos.json", label: "Homebrew list" }
+                                Package { file: "ferrex-player-webos-arm.ipk", label: "TV app (IPK)" }
+                                a { class: "inline", href: "{DOCS}start/lg-tv/", "Install on LG TV" }
+                            }
+                        }
                         dt { "iPhone" }
                         dd {
                             "iOS 17 or later with a signed build."

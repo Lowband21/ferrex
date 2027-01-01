@@ -169,7 +169,10 @@ mod tests {
         }
         assert!(html.contains("read-only"));
         assert!(html.contains(shell::RELEASES));
-        assert_eq!(html.matches("data-package=").count(), 6);
+        assert_eq!(html.matches("data-package=").count(), 8);
+        assert!(html.contains("ferrex-webos.json"));
+        assert!(html.contains("ferrex-player-webos-arm.ipk"));
+        assert!(html.contains("/start/lg-tv/"));
         assert!(!html.contains("releases/download/"));
         assert!(html.contains("https://ferrexmedia.org/get-started/"));
     }
