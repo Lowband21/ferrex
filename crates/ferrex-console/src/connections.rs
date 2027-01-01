@@ -37,6 +37,12 @@ pub const VISIT: &str = "/api/v1/admin/connections/programs/look";
 /// Where a connected program tells what it did, with a key of its own. Any
 /// message will do that names a folder or a file.
 pub const EVENTS: &str = "/api/v1/connections/{id}/events";
+/// What the field is called that says where a program finds this server. The
+/// server names it when somebody has to fill it in.
+pub const REACH: &str = "It finds Ferrex at";
+/// The code of a refusal because a program cannot reach this server. An
+/// address in that field can help.
+pub const CUT_OFF: &str = "program_is_cut_off";
 /// The longest name that something may have.
 pub const LONGEST_NAME: usize = 60;
 

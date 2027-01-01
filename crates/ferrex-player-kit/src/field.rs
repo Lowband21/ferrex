@@ -6,7 +6,7 @@ use crate::focus::holds_input;
 use crate::label::{icon, label, prose};
 use crate::paint::{self, Edges, Paint, Side, outline};
 use crate::press::{Press, press};
-use crate::surface::surface;
+use crate::surface::{rule, surface};
 use crate::tip::tip;
 use crate::tokens::{Ink, Kit, Type, height, space, tone};
 use iced::advanced::text::{IntoFragment, LineHeight};
@@ -122,6 +122,7 @@ pub struct Field<'a, Message> {
     locked: bool,
     problem: Option<Cow<'a, str>>,
     validates: bool,
+    marked: bool,
 }
 
 crate::opaque_debug!(Field);
@@ -144,6 +145,7 @@ impl<'a, Message> Field<'a, Message> {
             locked: false,
             problem: None,
             validates: false,
+            marked: false,
         }
     }
 
@@ -246,6 +248,13 @@ impl<'a, Message> Field<'a, Message> {
             validates: true,
             ..self
         }
+    }
+
+    /// Has an edge as with a [`Self::problem`], if what is wrong with the
+    /// whole form can be put right here. Its [`explanation`] says how.
+    #[must_use]
+    pub fn marked(self, marked: bool) -> Self {
+        Self { marked, ..self }
     }
 }
 
@@ -400,7 +409,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
                 Length::Fixed(kit.px(height::CONTROL))
             },
             flat,
-            problem: self.problem.is_some(),
+            problem: self.problem.is_some() || self.marked,
             on_key,
         };
         if flat {
@@ -435,6 +444,56 @@ pub fn guidance<'a, Message: Clone + 'static>(
         .spacing(kit.px(space::SMALL))
         .height(lines)
         .into()
+}
+
+/// The room in units for a field with its name above it and a line below it.
+const FIELD: f32 = 94.0;
+
+/// Says above the buttons of a form why nothing came of it, and what to do.
+/// Whatever stands on further lines is quieter, for whoever wants to know more.
+///
+/// It keeps room for two lines and takes as many as it needs, up to fourteen.
+/// That moves neither the fields, which scroll above it, nor the buttons. In a
+/// low window it scrolls as well, so that a field and the buttons stay there.
+pub fn explanation<'a, Message: Clone + 'static>(
+    kit: &Kit,
+    words: Option<impl IntoFragment<'a>>,
+) -> Element<'a, Message> {
+    let (_, line) = kit.type_size(Type::Small);
+    let (edge, above) = (kit.px(space::EDGE), kit.px(space::SMALL));
+    let seam = match &words {
+        Some(_) => tone::seam(),
+        None => Color::TRANSPARENT,
+    };
+    let words = words.map(|words| {
+        let words = words.into_fragment();
+        let (first, more) = match words.split_once('\n') {
+            Some((first, more)) => (first, Some(more)),
+            None => (&*words, None),
+        };
+        let say = |words: &str, ink| {
+            prose(kit, words.to_owned(), Type::Small, ink).width(Length::Fill)
+        };
+        let all = Column::new()
+            .push(say(first, Ink::Attention))
+            .push(more.map(|more| say(more, Ink::Soft)))
+            .spacing(kit.px(space::TINY))
+            .padding(Padding::ZERO.right(edge));
+        let all = crate::scroll(kit, all).height(Length::Shrink);
+        let all = iced::widget::container(all)
+            .width(Length::Fill)
+            .max_height(14.0 * line);
+        let sign = icon(kit, Icon::TriangleAlert)
+            .size(14.0)
+            .ink(Ink::Attention);
+        row![sign, all].spacing(kit.px(space::SMALL))
+    });
+    let all = surface(Paint::none(), words)
+        .padding(Padding::from([above, 0.0]).left(edge))
+        .width(Length::Fill)
+        .at_least(2.0 * (line + above))
+        .leaving(kit.px(FIELD + height::ACTIONS));
+    Column::new().push(rule(seam)).push(all).into()
 }
 
 /// Where the words of an empty search and its shortcut go. The shortcut

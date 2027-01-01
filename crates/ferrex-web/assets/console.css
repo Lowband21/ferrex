@@ -457,6 +457,13 @@ button.entry:hover, .setup-link:hover .entry { background: var(--hover); }
 .steps .sign { width: 14px; height: 14px; }
 .problem { font-size: 13px; line-height: 18px; color: var(--attention); margin-top: 4px; height: 36px; flex-shrink: 0; overflow: auto; overflow-wrap: anywhere; }
 .form-guidance { margin: 6px 0 10px; padding-inline: var(--edge); }
+/* Above the buttons of a form, whose fields scroll, it takes the lines it needs, but leaves room
+   for the field that it may speak of. */
+.scroll.form { min-height: min(132px, 24vh); }
+.scroll.form + .form-guidance { box-sizing: content-box; flex-shrink: 1; height: auto; min-height: 36px; max-height: 252px; margin: 0; padding-block: 7px 8px; border-top: 1px solid transparent; }
+.scroll.form + .form-guidance:not(:empty) { border-color: var(--seam); }
+.form-guidance span { display: block; color: var(--soft); }
+.form-guidance span:first-of-type { margin-top: 4px; }
 .alone .form-guidance { padding-inline: 0; height: 54px; }
 
 .switch { display: inline-flex; align-items: center; gap: 10px; height: 36px; }
@@ -539,6 +546,8 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 /* It takes nothing while it is being saved. Mostly that is over at once. */
 .form[aria-busy="true"] { opacity: .6; transition-delay: .3s; }
 .form label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--dim); }
+/* Comes into view with its name above it and the start of what helps below it. */
+.form input { scroll-margin-block: 32px; }
 .form h3 { font-size: 13px; margin: 20px 0 4px; }
 .choose { display: flex; align-items: center; justify-content: space-between; }
 .explained { font-size: 13px; margin: -2px 0 8px; }

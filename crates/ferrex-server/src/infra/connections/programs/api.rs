@@ -81,8 +81,10 @@ pub(super) struct Lists {
 /// Why it does not tell this server what it does.
 #[derive(Debug)]
 pub(super) enum Untold {
-    /// It does not get through to the address that it was given.
-    NoWay(Failure),
+    /// It cannot reach the address that it was given. It may say why.
+    NoWay(Option<String>),
+    /// It only fails. Many do that as well if nothing answers at the address.
+    Fails(Failure),
     /// Something else, which no other address would change.
     Other(Failure),
 }
@@ -188,6 +190,13 @@ pub(super) fn ids(
 struct Wrong {
     property_name: Option<String>,
     error_message: String,
+}
+
+/// What it says when it fails. Beside that, it tells where in its own code,
+/// which helps nobody here.
+#[derive(Deserialize)]
+struct Fault {
+    message: String,
 }
 
 impl Api {
@@ -299,7 +308,7 @@ impl Api {
             StatusCode::OK => Ok(first == Some(b'[')),
             StatusCode::UNAUTHORIZED => Err(wrong_key()),
             status if status.is_server_error() => {
-                Err(reach::unexpected(status))
+                Err(Failure::of(&self.name, status))
             }
             _ => Ok(false),
         }
@@ -373,7 +382,20 @@ impl Api {
                 self.name
             ))),
             StatusCode::UNAUTHORIZED => Err(wrong_key()),
-            _ => Err(answer.unexpected()),
+            _ => Err(self.unexpected(&answer)),
+        }
+    }
+
+    /// Why an answer that nobody expects is of no use. If the program failed,
+    /// it often says itself why.
+    fn unexpected(&self, answer: &Answer) -> Failure {
+        if !answer.status.is_server_error() {
+            return answer.unexpected();
+        }
+        let failure = Failure::of(&self.name, answer.status);
+        match answer.read::<Fault>() {
+            Some(fault) => failure.with(&fault.message),
+            None => failure,
         }
     }
 
@@ -418,7 +440,7 @@ impl Api {
         // does not answer.
         let answer = sent.map_err(|why| {
             if why.passes {
-                Untold::NoWay(self.no_way(""))
+                Untold::NoWay(None)
             } else {
                 Untold::Other(why)
             }
@@ -426,7 +448,10 @@ impl Api {
         match answer.status {
             status if status.is_success() => {}
             StatusCode::BAD_REQUEST => return Err(self.refused(&answer)),
-            _ => return Err(Untold::Other(answer.unexpected())),
+            status if status.is_server_error() => {
+                return Err(Untold::Fails(self.unexpected(&answer)));
+            }
+            _ => return Err(Untold::Other(self.unexpected(&answer))),
         }
         // A second one would tell everything twice.
         for hook in ours {
@@ -518,13 +543,10 @@ impl Api {
             .timeout(PATIENCE)
             .json(hook);
         let answer = send(request, &self.key, LONG).await?;
-        match answer.status {
-            status if status.is_success() => Ok(()),
-            StatusCode::BAD_REQUEST => match self.refused(&answer) {
-                Untold::NoWay(why) | Untold::Other(why) => Err(why),
-            },
-            _ => Err(answer.unexpected()),
+        if answer.status.is_success() {
+            return Ok(());
         }
+        Err(self.unexpected(&answer))
     }
 
     /// Takes away the webhooks that lead to a connection of ours.
@@ -542,7 +564,7 @@ impl Api {
         match answer.status {
             StatusCode::NOT_FOUND => Ok(()),
             status if status.is_success() => Ok(()),
-            _ => Err(answer.unexpected()),
+            _ => Err(self.unexpected(&answer)),
         }
     }
 
@@ -550,23 +572,19 @@ impl Api {
     fn refused(&self, answer: &Answer) -> Untold {
         let wrong = answer.read::<Vec<Wrong>>().unwrap_or_default();
         let Some(wrong) = wrong.into_iter().next() else {
-            return Untold::Other(answer.unexpected());
+            return Untold::Other(self.unexpected(answer));
         };
         let url = wrong
             .property_name
             .is_some_and(|property| property.eq_ignore_ascii_case("url"));
         if url {
-            return Untold::NoWay(self.no_way(&wrong.error_message));
+            return Untold::NoWay(reach::one_line(&wrong.error_message));
         }
         let name = &self.name;
-        let why = format!("{name} does not accept a webhook to this server");
+        let why = format!(
+            "{name} does not accept a webhook to this server. {BY_HAND}"
+        );
         Untold::Other(Failure::lasting(why).with(&wrong.error_message))
-    }
-
-    pub fn no_way(&self, says: &str) -> Failure {
-        let name = &self.name;
-        let why = format!("{name} does not get through to this server");
-        Failure::passing(why).with(says)
     }
 }
 

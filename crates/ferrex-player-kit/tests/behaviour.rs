@@ -16,7 +16,7 @@ use ferrex_player_kit::workbench::{
     Room, inspector_seam, list_seam, workbench,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, above, action, alone, artwork, attention, bar, cell,
+    Icon, Ink, Kit, Type, above, action, alone, artwork, attention, bar, cell,
     changes, choice, decision, dialog, ends, entry, focus, framed, item, label,
     menu, notice::News, on_picture, over, picture, pin, popup, press, reaching,
     ruled, scroll, segments, setting, slider, split, statement, surface,
@@ -437,8 +437,9 @@ fn a_part_comes_into_view_while_the_keyboard_stays() {
         let tries = action(&kit, "Try it").on_press(Said::Inner);
         let lines = (0..30).map(|at| label(&kit, format!("Line {at}")).into());
         let answer = container(label(&kit, "It works")).id("answer");
-        let all = Column::new().push(tries).extend(lines).push(answer);
-        scroll(&kit, all).into()
+        let name = field::text(&kit, "").id("name").on_input(Said::Text);
+        let all = Column::new().push(tries).push(name).extend(lines);
+        scroll(&kit, all.push(answer)).into()
     };
     let mut stage = Stage::new(300.0, 200.0);
     stage.operate(view(), focus::next::<()>());
@@ -450,6 +451,11 @@ fn a_part_comes_into_view_while_the_keyboard_stays() {
     // Where there is no such part, nothing moves.
     stage.operate(view(), focus::show::<()>("question"));
     assert!(stage.find(view(), "It works").is_some());
+    let name = Id::new("name");
+    assert!(stage.find(view(), name.clone()).is_none(), "far above");
+    stage.operate(view(), focus::show::<()>("name"));
+    assert!(stage.find(view(), name).is_some());
+    assert_eq!(stage.key(view(), Named::Enter, NONE), [Said::Inner]);
 }
 
 #[test]
@@ -1179,6 +1185,44 @@ fn neither_a_toast_nor_field_guidance_moves_a_form_or_takes_its_keyboard() {
             [Said::Text("a".into())]
         );
     }
+}
+
+#[test]
+fn an_explanation_takes_its_lines_from_the_fields_above_it() {
+    let mut stage = Stage::new(420., 700.);
+    let page = |why: Option<String>| -> Element<'static, Said> {
+        let kit = kit();
+        let input = field::text(&kit, "").id("draft").on_input(Said::Text);
+        Column::new()
+            .push(scroll(&kit, input))
+            .push(field::explanation(&kit, why))
+            .push(action(&kit, "Save").on_press(Said::Close))
+            .into()
+    };
+    let (_, line) = kit().type_size(Type::Small);
+    let input = Id::new("draft");
+    let usual = stage.find(page(None), input.clone()).unwrap();
+    let save = stage.find(page(None), "Save").unwrap();
+    for (often, lines) in [(1, 1.0..=1.0), (8, 4.0..=9.0), (90, 14.0..=14.0)] {
+        let why = "This is what to do about it. ".repeat(often);
+        let page = || page(Some(why.clone()));
+        let shown = stage.find(page(), &*why).unwrap().height / line;
+        assert!(lines.contains(&shown.round()), "{shown} lines");
+        assert_eq!(stage.find(page(), "Save"), Some(save));
+        assert_eq!(stage.find(page(), input.clone()), Some(usual));
+    }
+    // In a low window the field that it may speak of and the button stay.
+    let mut low = Stage::new(420., 220.);
+    let page_of = |often| page(Some("This is what to do. ".repeat(often)));
+    let button = low.find(page_of(90), "Save").unwrap();
+    assert_eq!(button.height, save.height);
+    let field = low.find(page_of(90), input.clone()).unwrap();
+    assert_eq!(field.height, usual.height);
+    let page = || page(Some("Do this.\nHere it failed.\nThere too.".into()));
+    let first = stage.find(page(), "Do this.").unwrap();
+    let more = stage.find(page(), "Here it failed.\nThere too.").unwrap();
+    assert_eq!((more.height / line).round(), 2.0);
+    assert!(more.y >= first.y + first.height, "a line of its own");
 }
 
 #[test]

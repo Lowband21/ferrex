@@ -6,7 +6,7 @@
 //! let nobody look at them, so they are left alone.
 
 use super::{
-    Checked, DAY, Has, Program, Trouble, Webhook,
+    Checked, DAY, Has, Program, Trouble, Unheard, Webhook,
     api::{Api, goes_by},
     find_folders, leave, libraries, lock, places, register, remember_titles,
 };
@@ -241,16 +241,7 @@ async fn enter(
     let known = [Some(program.reach.clone()), None];
     let places = places(state, Some(api), known).await;
     let registered = register(all, api, id, &places).await;
-    let (reach, expected) = registered.map_err(|no| {
-        if no.tried.is_empty() {
-            return no.why;
-        }
-        let why = format!(
-            "{}. Change the connection and enter where it finds Ferrex",
-            no.why.why
-        );
-        Failure { why, ..no.why }
-    })?;
+    let (reach, expected) = registered.map_err(Unheard::told_later)?;
     let hash = expected.hash.clone();
     let webhook = Webhook { reach, hash };
     let saved = all.learn(|all| {

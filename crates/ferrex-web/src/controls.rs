@@ -579,10 +579,15 @@ pub fn switch(
 }
 
 /// Feedback for a form occupies the same space while editing and on submit.
+/// Whatever stands on further lines is quieter, for whoever wants to know more.
 pub fn guidance(words: Option<String>) -> Element {
+    let words = words.unwrap_or_default();
+    let mut lines = words.lines();
+    let first = lines.next().unwrap_or_default();
     rsx! {
         p { class: "problem form-guidance", "aria-live": "polite", "aria-atomic": "true",
-            if let Some(words) = words { "{words}" }
+            "{first}"
+            for (at, line) in lines.enumerate() { span { key: "{at}", "{line}" } }
         }
     }
 }
@@ -598,6 +603,8 @@ pub struct Field {
     pub unit: String,
     pub wrong: Option<String>,
     pub validates: bool,
+    /// Whether what is wrong with the whole form can be put right here.
+    pub marked: bool,
     pub locked: bool,
     /// Shows dots, unless it is `shown`.
     pub secret: bool,
@@ -618,6 +625,7 @@ impl Field {
             "text"
         };
         let bench = consume_context::<Bench>();
+        let wrong = self.marked || self.wrong.is_some();
         let reveal = self.secret.then(|| {
             let (word, name) = if self.shown {
                 ("Hide", "eye-off")
@@ -653,14 +661,14 @@ impl Field {
             div { class: "holder",
                 div {
                     class: "field",
-                    class: if self.wrong.is_some() { "wrong" },
+                    class: if wrong { "wrong" },
                     class: if self.locked { "locked" },
                     if let Some(name) = self.sign { {sign(name)} }
                     input {
                         id: "{self.id}",
                         r#type: kind,
                         "aria-label": "{self.name}",
-                        "aria-invalid": "{self.wrong.is_some()}",
+                        "aria-invalid": "{wrong}",
                         "aria-describedby": if self.validates { "{self.id}-guidance" },
                         value: "{self.text}",
                         placeholder: "{self.placeholder}",

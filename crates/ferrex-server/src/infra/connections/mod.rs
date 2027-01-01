@@ -24,7 +24,7 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ferrex_console::{
     capital,
-    connections::{LONGEST_NAME, Part},
+    connections::{CUT_OFF, LONGEST_NAME, Part},
     health::{Remedy, Weight},
 };
 use ferrex_core::domain::server_changes::Author;
@@ -145,6 +145,10 @@ pub enum ChangeError {
     /// It makes no sense. This is for the person who wants it.
     #[error("{0}")]
     Refused(String),
+    /// A program cannot reach this server at any address that is known. This
+    /// is for the person who can enter another one.
+    #[error("{0}")]
+    CutOff(String),
     /// Somebody else removed it in the meantime.
     #[error("It is not there any more")]
     Gone,
@@ -170,12 +174,18 @@ impl ChangeError {
 impl From<ChangeError> for AppError {
     fn from(error: ChangeError) -> Self {
         let status = match &error {
-            ChangeError::Refused(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            ChangeError::Refused(_) | ChangeError::CutOff(_) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             ChangeError::Gone => StatusCode::NOT_FOUND,
             ChangeError::Broken(_) => StatusCode::CONFLICT,
             ChangeError::Files { .. } => StatusCode::INSUFFICIENT_STORAGE,
         };
-        Self::new(status, error.to_string())
+        let code = matches!(error, ChangeError::CutOff(_));
+        Self {
+            code: code.then_some(CUT_OFF),
+            ..Self::new(status, error.to_string())
+        }
     }
 }
 

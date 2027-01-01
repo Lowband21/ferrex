@@ -146,6 +146,20 @@ impl Trouble {
         }
     }
 
+    /// What kind of refusal it is, if the server says so for a console that
+    /// can help with it.
+    pub fn code(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Coded {
+            error: Code,
+        }
+        #[derive(Deserialize)]
+        struct Code {
+            code: Option<String>,
+        }
+        serde_json::from_str::<Coded>(&self.body).ok()?.error.code
+    }
+
     /// The account may not do this.
     pub fn is_denied(&self) -> bool {
         matches!(self.status, Some(401 | 403))

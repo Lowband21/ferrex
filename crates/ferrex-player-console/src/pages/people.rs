@@ -333,7 +333,7 @@ fn form<'a>(
         let turn = |on| Message::EditAccount(Edit::Active(on));
         choose(kit, "Sign in".into(), draft.active, true, turn)
     });
-    let wrong = field::guidance(
+    let wrong = field::explanation(
         kit,
         draft
             .wrong

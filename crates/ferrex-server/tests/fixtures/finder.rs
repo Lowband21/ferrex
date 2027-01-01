@@ -14,6 +14,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::{net::TcpListener, task::AbortHandle};
+use url::{Host, Url};
 
 /// The key that opens it.
 pub const KEY: &str = "2d0f4b6c8a1e4f3b9d7c5a6e8f0b1c2d";
@@ -37,6 +38,21 @@ struct Inner {
     titles: Value,
     key: Mutex<String>,
     hooks: Mutex<BTreeMap<i64, Value>>,
+    /// Names of machines with a port, and where they lead. It knows no
+    /// others, and asks nobody.
+    names: Mutex<BTreeMap<String, String>>,
+    /// Below this path, it cannot do its work.
+    broken: Mutex<Option<&'static str>>,
+}
+
+/// Why a message did not arrive.
+#[derive(Debug)]
+enum Lost {
+    /// Something answered with an error.
+    Refused(String),
+    /// Nothing answered. No such program counts on that, so that it fails
+    /// itself over it.
+    Unheard(String),
 }
 
 impl Finder {
@@ -68,6 +84,8 @@ impl Finder {
             titles,
             key: Mutex::new(KEY.into()),
             hooks: Mutex::new(BTreeMap::from([(1, other)])),
+            names: Mutex::default(),
+            broken: Mutex::default(),
         });
         let (address, runs) = Arc::clone(&inner).answer_all().await;
         Self {
@@ -105,6 +123,17 @@ impl Finder {
         set(ours.unwrap(), name, value);
     }
 
+    /// Tells it where a name such as `nas:3000` leads.
+    pub fn learn(&self, name: &str, address: &str) {
+        let mut names = self.inner.names.lock().unwrap();
+        names.insert(name.into(), address.into());
+    }
+
+    /// From now on, something in there is broken.
+    pub fn break_at(&self, path: &'static str) {
+        *self.inner.broken.lock().unwrap() = Some(path);
+    }
+
     pub fn change_key(&self) {
         *self.inner.key.lock().unwrap() = "another".into();
     }
@@ -117,7 +146,7 @@ impl Finder {
     /// Tells everybody with a webhook, as when something happened to a file.
     pub async fn tell(&self, message: &Value) {
         for hook in self.hooks() {
-            send(&hook, message).await.unwrap();
+            self.inner.send(&hook, message).await.unwrap();
         }
     }
 }
@@ -173,6 +202,9 @@ impl Inner {
                 "version": "3.14.2", "urlBase": self.base,
             }))
             .into_response(),
+            ("rootfolder", _) if get && self.is_broken(path) => {
+                fail("database disk image is malformed")
+            }
             ("rootfolder", _) if get => {
                 let folders = self.folders.iter().zip(1..);
                 let folders = folders.map(|(path, id)| {
@@ -215,7 +247,7 @@ impl Inner {
                 let known = body["id"].as_i64();
                 match self.test(known, body).await {
                     Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                    Err(why) => refuse("Url", &why),
+                    Err(lost) => lost.into_response(),
                 }
             }
             (_, Some(id)) if method == Method::PUT => {
@@ -231,6 +263,10 @@ impl Inner {
         }
     }
 
+    fn is_broken(&self, path: &str) -> bool {
+        *self.broken.lock().unwrap() == Some(path)
+    }
+
     /// Takes a webhook, once it got through to where it leads.
     async fn keep(&self, id: Option<i64>, hook: Value) -> Response {
         let same = |(other, one): (&i64, &Value)| {
@@ -243,8 +279,11 @@ impl Inner {
         }
         let mut hook = match self.test(id, hook).await {
             Ok(hook) => hook,
-            Err(why) => return refuse("Url", &why),
+            Err(lost) => return lost.into_response(),
         };
+        if self.is_broken("notification") {
+            return fail("attempt to write a readonly database");
+        }
         let mut hooks = self.hooks.lock().unwrap();
         let id = id.unwrap_or_else(|| {
             hooks.keys().last().copied().unwrap_or_default() + 1
@@ -258,7 +297,7 @@ impl Inner {
         &self,
         id: Option<i64>,
         mut hook: Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Lost> {
         // It gets a password back that it has hidden itself.
         let known =
             id.and_then(|id| self.hooks.lock().unwrap().get(&id).cloned());
@@ -290,10 +329,58 @@ impl Inner {
                 },
             }),
         };
-        let sent = send(&hook, &message).await;
-        sent.map(|()| hook)
-            .map_err(|why| format!("The test message does not arrive: {why}"))
+        self.send(&hook, &message).await.map(|()| hook)
     }
+
+    /// Sends a message to a webhook as it says.
+    async fn send(&self, hook: &Value, message: &Value) -> Result<(), Lost> {
+        let mut url: Url = field(hook, "url").parse().unwrap();
+        let port = url.port_or_known_default().unwrap();
+        let place = format!("{}:{port}", url.host_str().unwrap());
+        if let Some(Host::Domain(_)) = url.host() {
+            let known = self.names.lock().unwrap().get(&place).cloned();
+            let Some(address) = known else {
+                let why = format!("Name or service not known ({place})");
+                return Err(Lost::Unheard(why));
+            };
+            let mut there: Url = address.parse().unwrap();
+            there.set_path(url.path());
+            url = there;
+        }
+        let request = reqwest::Client::new()
+            .post(url)
+            .basic_auth(field(hook, "username"), Some(field(hook, "password")))
+            .json(message);
+        let answer = request.send().await.map_err(|error| {
+            assert!(error.is_connect(), "{error:?}");
+            Lost::Unheard(format!("Connection refused ({place})"))
+        })?;
+        if !answer.status().is_success() {
+            let why = format!("HTTP request failed: [{}]", answer.status());
+            return Err(Lost::Refused(why));
+        }
+        Ok(())
+    }
+}
+
+impl IntoResponse for Lost {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Refused(why) => {
+                refuse("Url", &format!("Unable to send test message: {why}"))
+            }
+            Self::Unheard(why) => fail(&why),
+        }
+    }
+}
+
+/// What such a program answers if it did not count on something.
+fn fail(why: &str) -> Response {
+    let fault = json!({
+        "message": why,
+        "description": format!("Some.Exception: {why}\n   at Some.Code()"),
+    });
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(fault)).into_response()
 }
 
 fn refuse(property: &str, why: &str) -> Response {
@@ -302,22 +389,6 @@ fn refuse(property: &str, why: &str) -> Response {
         "severity": "error",
     }]);
     (StatusCode::BAD_REQUEST, Json(wrong)).into_response()
-}
-
-/// Sends a message to a webhook as it says.
-async fn send(hook: &Value, message: &Value) -> Result<(), String> {
-    let request = reqwest::Client::new()
-        .post(field(hook, "url"))
-        .basic_auth(field(hook, "username"), Some(field(hook, "password")))
-        .json(message);
-    let answer = request.send().await.map_err(|error| {
-        // Of a failure, it only says what the network said.
-        format!("Connection refused ({})", error.is_connect())
-    })?;
-    if !answer.status().is_success() {
-        return Err(format!("HTTP request failed: [{}]", answer.status()));
-    }
-    Ok(())
 }
 
 pub fn field<'a>(hook: &'a Value, name: &str) -> &'a str {

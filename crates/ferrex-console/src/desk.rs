@@ -1304,6 +1304,8 @@ impl Desk {
         if drafts.into_iter().flatten().any(Source::has_news) {
             effects.push(Effect::Reveal(ANSWER));
         }
+        let field = self.connection.as_mut().and_then(Link::leads);
+        effects.extend(field.map(Effect::Reveal));
         effects
     }
 

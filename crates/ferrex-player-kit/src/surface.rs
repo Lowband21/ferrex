@@ -19,6 +19,8 @@ pub(crate) struct Frame {
     pub height: Length,
     pub narrowest: f32,
     pub lowest: f32,
+    /// What it leaves of the height there is to others.
+    pub leaves: f32,
     /// The most room that the content gets from left to right.
     pub measure: f32,
     pub padding: Padding,
@@ -33,6 +35,7 @@ impl Default for Frame {
             height: Length::Shrink,
             narrowest: 0.0,
             lowest: 0.0,
+            leaves: 0.0,
             measure: f32::INFINITY,
             padding: Padding::ZERO,
             across: Alignment::Start,
@@ -51,8 +54,10 @@ impl Frame {
         limits: &layout::Limits,
         content: impl FnOnce(&layout::Limits) -> layout::Node,
     ) -> layout::Node {
+        let highest = (limits.max().height - self.leaves).max(self.lowest);
+        let limits = limits.max_height(highest).min_height(self.lowest);
         layout::positioned(
-            &limits.min_height(self.lowest).min_width(self.narrowest),
+            &limits.min_width(self.narrowest),
             self.width,
             self.height,
             self.padding,
@@ -134,6 +139,15 @@ impl<Message> Surface<'_, Message> {
     #[must_use]
     pub fn at_least(mut self, height: f32) -> Self {
         self.frame.lowest = height;
+        self
+    }
+
+    /// Leaves so much of the height there is to its neighbours in a column, in
+    /// logical pixels. It only takes more than the rest to have its least
+    /// height, see [`Self::at_least`].
+    #[must_use]
+    pub fn leaving(mut self, height: f32) -> Self {
+        self.frame.leaves = height;
         self
     }
 

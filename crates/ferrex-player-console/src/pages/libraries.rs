@@ -530,7 +530,7 @@ fn form<'a>(
         .push(chooser)
         .push(title(kit, "Scanning"))
         .push(rules);
-    let wrong = field::guidance(
+    let wrong = field::explanation(
         kit,
         draft
             .wrong

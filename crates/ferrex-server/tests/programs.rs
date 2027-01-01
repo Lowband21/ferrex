@@ -450,34 +450,91 @@ async fn what_is_wrong_is_said_plainly(pool: PgPool) -> Result<()> {
     // This server is another program as well.
     let why = ask(&here, KEY, &here).await;
     assert!(why.ends_with("connect it by hand"), "{why}");
-    let unheard = |place: &str| {
+    let unheard = |place: &str, how: &str| {
         format!(
-            "Film finder does not get through to this server at {place}. \
-             Enter where it finds Ferrex, such as http://192.168.1.5:3000, \
-             or http://ferrex:3000 between containers"
+            "Film finder cannot reach this server. Under \"It finds Ferrex \
+             at\", enter an address of this server that works from where \
+             Film finder runs, such as http://192.168.1.5:3000, or \
+             http://ferrex:3000 between containers.\nAt {place} {how}"
         )
     };
     let nobody = "http://127.0.0.1:1";
     let why = ask(nobody, KEY, &here).await;
     assert!(why.contains("For Ferrex, localhost is only"), "{why}");
     let why = ask(&finder.address, KEY, nobody).await;
-    let says = ". It says: The test message does not arrive";
-    assert!(why.starts_with(&(unheard(nobody) + says)), "{why}");
+    let says = "it says: Connection refused";
+    assert_eq!(why, unheard(nobody, says));
     // Another program there takes everything that comes.
     let why = ask(&finder.address, KEY, &other.address).await;
-    assert_eq!(why, unheard(&other.address));
-    // Where browsers find this server is the last place to try. This name is
-    // too long to be one, so nobody is asked for it.
-    let web = format!("https://{}.invalid", "a".repeat(64));
-    let change = json!({"key": ADDRESS.name(), "value": web});
+    assert_eq!(why, unheard(&other.address, "something else answers"));
+    // Its own faults are no reason to look at an address.
+    let broken = Finder::films(&[], json!([])).await;
+    let fault = |says: &str| {
+        format!(
+            "Film finder has a problem of its own (error 500). Try it again \
+             in a while. If that does not help, restart it or look into its \
+             log. It says: {says}"
+        )
+    };
+    broken.break_at("notification");
+    let why = ask(&broken.address, KEY, &here).await;
+    assert_eq!(why, fault("attempt to write a readonly database"));
+    broken.break_at("rootfolder");
+    let why = ask(&broken.address, KEY, &here).await;
+    assert_eq!(why, fault("database disk image is malformed"));
+    assert!(console.programs().await.is_empty());
+    assert!(finder.hooks().is_empty());
+    Ok(())
+}
+
+/// Somebody opens the console at an address that the program does not know,
+/// as over a VPN. All it says about that is that it fails.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_address_that_the_program_does_not_know_is_passed_over(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let finder = Finder::films(&[], json!([])).await;
+    let ask = async |path: &str, what: &Value| {
+        let request = console.server.post(path).json(what);
+        let request = request.add_header("authorization", &console.bearer);
+        let request = request.add_header("host", "ferrex.vpn.test");
+        // Nobody has told this server about the proxy.
+        request.add_header("x-forwarded-proto", "https").await
+    };
+    let program = json!({"address": finder.address, "key": KEY});
+    let visit = json!({"id": null, "program": program});
+    let sight: Sight = data(ask(connections::VISIT, &visit).await.json());
+    assert_eq!(sight.reach, "https://ferrex.vpn.test");
+
+    let refused = ask(connections::PROGRAMS, &program).await;
+    refused.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    let error = refused.json::<Value>()["error"].clone();
+    assert_eq!(error["code"], connections::CUT_OFF);
+    let why = error["message"].as_str().unwrap();
+    let says = "At https://ferrex.vpn.test it says: Name or service not known";
+    assert!(why.lines().any(|line| line.starts_with(says)), "{why}");
+    assert!(!why.contains(":443"), "{why}");
+    assert!(!why.contains("Some.Code"), "{why}");
+    assert!(finder.hooks().is_empty());
+
+    // It knows another one, which nobody has to enter.
+    let home = "http://nas.test:3000";
+    finder.learn("nas.test:3000", &console.address());
+    let change = json!({"key": ADDRESS.name(), "value": home});
     let change = json!({"changes": [change]});
     let request = console.server.put(wire::SETTINGS).json(&change);
     let changed = request.add_header("authorization", &console.bearer).await;
     changed.assert_status_ok();
-    let why = ask(&finder.address, KEY, "").await;
-    assert!(why.contains(&format!(" or {web}. Enter where")), "{why}");
-    assert!(console.programs().await.is_empty());
-    assert!(finder.hooks().is_empty());
+    let done = ask(connections::PROGRAMS, &program).await;
+    done.assert_status_ok();
+    let done: Connected = data(done.json());
+    assert_eq!(done.connections.programs[0].reach, home);
+    assert_eq!(finder.hooks().len(), 1);
+    finder
+        .tell(&told("Download", "Ronin (1998)", "Ronin.mkv"))
+        .await;
+    assert!(console.programs().await[0].heard_at.is_some());
     Ok(())
 }
 
@@ -894,7 +951,7 @@ async fn a_problem_lasts_until_a_message_comes_here(
     let again = connections::TRY_PROGRAM.replace("{id}", &id);
     let _: Connections = console.post(&again, &Value::Null).await;
     let problem = async || console.programs().await.remove(0).problem;
-    let unheard = "Film finder does not get through to this server";
+    let unheard = "Film finder cannot reach this server";
 
     // Nobody is there any more. To save the same again changes nothing.
     task.abort();

@@ -300,7 +300,7 @@ fn form<'a>(
             .push(title(kit, "It hears when"))
             .push(padded(Column::with_children(wishes)));
     }
-    let answer = field::guidance(
+    let answer = field::explanation(
         kit,
         draft
             .wrong
@@ -379,6 +379,7 @@ fn blank<'a>(
     };
     let control = control
         .placeholder(draft.example(one))
+        .marked(draft.mends == Some(blank))
         .id(id)
         .on_input(move |text| Message::EditConnection(Edit::Text(blank, text)))
         .on_submit(submit);

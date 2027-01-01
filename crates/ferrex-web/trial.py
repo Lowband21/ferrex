@@ -42,6 +42,17 @@ KINDS = {
 NOW = 1_798_225_080_000
 OURS = "x-ferrex-console"
 CONNECTIONS = "/api/v1/admin/connections"
+# What the server says about a program that cannot reach it. The code is the one in
+# crates/ferrex-console/src/connections.rs.
+CUT_OFF = {
+    "code": "program_is_cut_off",
+    "message": "Film finder cannot reach this server. Under \"It finds Ferrex at\", enter an "
+    "address of this server that works from where Film finder runs, such as "
+    "http://192.168.1.5:3000, or http://ferrex:3000 between containers.\n"
+    "At http://ferrex.tail1a2b.example.net it says: Name or service not known.\n"
+    "At http://10.0.0.5:3000 it says: Connection refused.\n"
+    "At https://ferrex.example.org it gets no answer",
+}
 SOURCES = "/api/v1/admin/origins"
 LIVE_TV = "/api/v1/admin/live-tv"
 SHARES = "/api/v1/admin/shares"
@@ -272,6 +283,8 @@ class Server(ThreadingHTTPServer):
         self.set = {}
         # The programs that are connected, and those that have told nothing yet.
         self.programs, self.quiet = {"Series finder"}, set()
+        # Whether a program cannot reach any address that the server knows.
+        self.cut_off = False
         # The sources that are connected, and the shares that there are.
         self.sources = {"North TV", "Old account", "Cinema Berg"}
         self.shares = {"Mira and family", "Theo", "Dana", "Old neighbours"}
@@ -334,8 +347,8 @@ class Handler(BaseHTTPRequestHandler):
     def tell(self, data):
         self.answer(200, json.dumps({"status": "success", "data": data}).encode())
 
-    def refuse(self, status, message):
-        self.answer(status, json.dumps({"error": {"message": message}}).encode())
+    def refuse(self, status, message, code=None):
+        self.answer(status, json.dumps({"error": {"code": code, "message": message}}).encode())
 
     def do_GET(self):
         address = urlsplit(self.path)
@@ -606,6 +619,10 @@ class Handler(BaseHTTPRequestHandler):
                             "password": "right", "two_factor_code": "012345"}, body
             self.server.factor, self.server.signed_in = True, False
             return self.tell({"recovery_codes": ["ONE-TIME-CODE"], "signed_out": True})
+        # Only a program that Ferrex sets up tries the way back before it is saved.
+        tries = path == f"{CONNECTIONS}/programs" and body["address"] and not body["reach"]
+        if tries and self.server.cut_off:
+            return self.refuse(422, **CUT_OFF)
         if path.startswith(CONNECTIONS):
             return self.tell(self.connections(path, body))
         if path.startswith((SOURCES, SHARES)):
@@ -722,7 +739,7 @@ def visitor(browser, server, picture, **device):
         context.close()
     # Some requests are refused on purpose, and nobody here has artwork. Everything else is
     # a fault.
-    known = ("401", "403", "404", "410", "428", "503", OF_THE_TEST)
+    known = ("401", "403", "404", "410", "422", "428", "503", OF_THE_TEST)
     faults = [line for line in said if not any(one in line for one in known)]
     own = urlsplit(server.url).netloc
     faults = [line for line in faults if not (own in line and LEFT_BEHIND in line)]
@@ -952,6 +969,27 @@ def connect(page, server, pictures, engine):
     album.keep_all("connections-found")
     write(page, "What /movies-4k is called here", "/mnt/media/uhd")
     expect(details.get_by_text("In no library.")).to_be_visible()
+
+    # It may not be able to reach the server. Nobody has to scroll to read why and what to do,
+    # or to find the field for it, on any screen.
+    server.cut_off = True
+    why = details.locator(".form-guidance")
+    place = details.get_by_label("It finds Ferrex at")
+    words = f"It does not work yet. {CUT_OFF['message']}."
+    for size, area in [("phone", PHONE), ("large-text", LARGE_TEXT), ("", USUAL)]:
+        page.set_viewport_size(area)
+        choose(page, "Connect")
+        expect(why).to_have_text(words, use_inner_text=True)
+        # First what to do, and then a line for each address.
+        expect(why.locator("span")).to_have_count(3)
+        hidden = why.evaluate("one => one.scrollHeight - one.clientHeight")
+        assert hidden <= 1, f"{hidden} pixels of the message are out of sight {size}"
+        expect(place).to_have_attribute("aria-invalid", "true")
+        assert is_seen(place), f"the field that helps is out of sight {size}"
+        album.keep("-".join(filter(None, ["connections-cut-off", size])))
+    write(page, "It finds Ferrex at", "http://192.168.1.5:3000")
+    expect(why).to_have_text("")
+    expect(place).to_have_attribute("aria-invalid", "false")
     choose(page, "Connect")
     # Its details take the place of the form.
     expect(details.get_by_role("button", name="Disconnect")).to_be_visible()
@@ -961,6 +999,7 @@ def connect(page, server, pictures, engine):
     assert (method, path) == ("POST", f"{CONNECTIONS}/programs"), path
     folders = {"/movies": "/mnt/media/films", "/movies-4k": "/mnt/media/uhd"}
     assert (body["key"], body["folders"]) == ("0123456789abcdef", folders), body
+    assert body["reach"] == "http://192.168.1.5:3000", body
 
     # One that Ferrex cannot set up gets an address, and that can be seen once.
     choose(page, "Connect one")
@@ -969,7 +1008,6 @@ def connect(page, server, pictures, engine):
     details.get_by_role("radio", name="By hand").click()
     expect(details.get_by_text("may call that a webhook")).to_be_visible()
     expect(details.get_by_label("API key")).to_have_count(0)
-    place = details.get_by_label("It finds Ferrex at")
     expect(place).to_have_attribute("placeholder", "http://192.168.1.5:3000")
     expect(details.get_by_text("You see the address once")).to_be_visible()
     album.keep_all("connections-name")

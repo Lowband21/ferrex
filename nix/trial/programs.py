@@ -10,6 +10,8 @@ import time
 
 # As in default.nix.
 KEY = "0123456789abcdef0123456789abcdef"
+# The machine has this address in its network, but nothing answers at the port.
+NOWHERE = "192.168.1.1:4000"
 # What each of them brings, its service, its port, and what makes it take in a
 # download.
 EXAMPLES = {
@@ -135,6 +137,8 @@ names = {
 }
 
 with subtest("An address and a key are enough"):
+    # As in a browser, a session belongs to the address that is open.
+    sign_in(owner(), at=NOWHERE)
     for brings, (_, port, _) in EXAMPLES.items():
         program = {"address": f"127.0.0.1:{port}", "key": KEY}
         visit = {"id": None, "program": program}
@@ -146,7 +150,19 @@ with subtest("An address and a key are enough"):
         assert folder["here"] == folder["there"] == here, folder
         assert folder["library"], folder
         assert finder(brings, "GET", "/notification") == [], "it was a look"
-        done = ask("POST", "/admin/connections/programs", program)
+        # Such a program only says that it fails if it cannot reach Ferrex.
+        lost = program | {"reach": f"http://{NOWHERE}"}
+        why = why_not("POST", "/admin/connections/programs", lost)
+        print(f"TRIAL {brings}: {why}")
+        assert why.startswith(f"{names[brings]} cannot reach this server"), why
+        assert "It finds Ferrex at" in why, why
+        says = f"At http://{NOWHERE} it says: Connection refused"
+        assert why.splitlines()[-1] == says, why
+        assert finder(brings, "GET", "/notification") == [], "it was refused"
+        # Somebody has the console open at such an address, and enters none.
+        # Ferrex goes on to the next one that it knows.
+        done = ask("POST", "/admin/connections/programs", program, at=NOWHERE)
+        assert connected(names[brings])["reach"] == "http://127.0.0.1:3000"
         assert done["enter"] is None, "nobody has to enter anything there"
         [hook] = finder(brings, "GET", "/notification")
         events = {name for name in hook if name.startswith("on")}

@@ -39,22 +39,38 @@ def owner():
     return "ben" if machine.name == "friend" else "anna"
 
 
-def ask(method, path, body=None, wanted=range(200, 300), jar=None):
-    """Asks the server and returns what it says."""
+def answer(method, path, body=None, jar=None, at=None):
+    """Asks the server, as a browser does that has it open at this address.
+    Returns the status and the text."""
     jar = jar or f"/tmp/{owner()}"
     sent = "" if body is None else f"--json {shlex.quote(json.dumps(body))}"
+    host = f"-H 'Host: {at}'" if at else ""
     said = machine.succeed(
         f"curl -sS -X {method} -b {jar} -c {jar} -H 'x-ferrex-console: 1' "
-        f"-w '\\n%{{http_code}}' {sent} '{API}{path}'"
+        f"-w '\\n%{{http_code}}' {host} {sent} '{API}{path}'"
     )
     text, code = said.rsplit("\n", 1)
-    assert int(code) in wanted, f"{method} {path}: {code} {text}"
+    return int(code), text
+
+
+def ask(method, path, body=None, wanted=range(200, 300), jar=None, at=None):
+    """Asks the server and returns what it says."""
+    code, text = answer(method, path, body, jar, at)
+    assert code in wanted, f"{method} {path}: {code} {text}"
     return json.loads(text).get("data") if text.strip() else None
 
 
-def sign_in(name):
+def why_not(method, path, body=None):
+    """Asks the server for something that it refuses, and returns why."""
+    code, text = answer(method, path, body)
+    assert code == 422, f"{method} {path}: {code} {text}"
+    return json.loads(text)["error"]["message"]
+
+
+def sign_in(name, at=None):
     login = {"username": name, "password": PASSWORD}
-    return ask("POST", "/auth/browser/login", login, jar=f"/tmp/{name}")
+    jar = f"/tmp/{name}"
+    return ask("POST", "/auth/browser/login", login, jar=jar, at=at)
 
 
 def setting(key):

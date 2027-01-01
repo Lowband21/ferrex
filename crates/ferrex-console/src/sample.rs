@@ -1173,6 +1173,24 @@ pub fn sight() -> Sight {
     }
 }
 
+/// How a server refuses a program that cannot reach it.
+pub fn cut_off() -> String {
+    let why = format!(
+        "Film finder cannot reach this server. Under \"{}\", enter an address \
+         of this server that works from where Film finder runs, such as \
+         http://192.168.1.5:3000, or http://ferrex:3000 between containers.\n\
+         At http://ferrex.tail1a2b.example.net it says: Name or service not \
+         known.\n\
+         At http://10.0.0.5:3000 it says: Connection refused.\n\
+         At https://ferrex.example.org it gets no answer",
+        connections::REACH
+    );
+    let code = connections::CUT_OFF;
+    let error =
+        serde_json::json!({"code": code, "message": why, "status": 422});
+    serde_json::json!({ "error": error }).to_string()
+}
+
 /// A key that was just made.
 pub fn new_key() -> NewKey {
     NewKey {

@@ -21,8 +21,8 @@ use ferrex_console::{
     people::Edit,
     question::Question,
     sample::{
-        NOW, answer, changes, connections, coverage, devices, history, jobs,
-        key, libraries, news, offers, only_people, only_reads, origins,
+        NOW, answer, changes, connections, coverage, cut_off, devices, history,
+        jobs, key, libraries, news, offers, only_people, only_reads, origins,
         overview, people, place, poster, reply, settings, shares, statistics,
         unclear,
     },
@@ -30,7 +30,7 @@ use ferrex_console::{
     sources::{catalogue, draft, rules, viewers::Who},
 };
 use ferrex_player_console::{Effect, Message, Window};
-use ferrex_player_kit::{Kit, Panes, focus};
+use ferrex_player_kit::{Kit, Panes, Type, focus, prose_height};
 use ferrex_settings::Value;
 use iced::{
     Event, Point, Size,
@@ -348,6 +348,14 @@ fn tour(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     let effects = act(&mut desk, Do::TryDraft);
     settle(&mut desk, effects);
     show("connections-found", &desk, &kit, tall);
+    is_cut_off(&mut desk);
+    show("connections-cut-off", &desk, &kit, tall);
+    show(
+        "connections-cut-off-small",
+        &desk,
+        &kit,
+        Size::new(900.0, 640.0),
+    );
     let family = connections().targets[1].id.clone();
     act(
         &mut desk,
@@ -1271,6 +1279,53 @@ fn a_place_for_messages_is_tried_and_added() {
     assert_eq!(asked(&effects), [sent]);
     let effects = press(&mut stage, &mut desk, "Save");
     assert_eq!(asked(&effects), ["POST /api/v1/admin/connections/notify"]);
+}
+
+/// Connects the program of the open form, which cannot reach this server.
+/// Returns what the desk does about it.
+fn is_cut_off(desk: &mut Window) -> Vec<desk::Effect> {
+    let effects = act(desk, Do::SaveConnection);
+    let [desk::Effect::Ask(connect)] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    let refused = Ok((422, cut_off()));
+    act(desk, Do::Answered(connect.ask.clone(), refused))
+}
+
+#[test]
+fn whoever_is_told_what_to_enter_reads_all_of_it_and_finds_the_field() {
+    let mut desk = desk();
+    act(&mut desk, Do::Open(Page::Connections));
+    act(&mut desk, Do::Connect(Part::Program));
+    act(&mut desk, typed(Blank::Address, "http://nas:8080"));
+    act(&mut desk, typed(Blank::Key, "0123456789abcdef"));
+    go(&mut desk, Do::TryDraft);
+    let field = Blank::Reach.id();
+    let effects = is_cut_off(&mut desk);
+    assert_eq!(effects, [desk::Effect::Reveal(field)]);
+    let (title, why) = desk.connection.as_ref().unwrap().wrong.clone().unwrap();
+    let why = format!("{title}. {why}.");
+    for (size, text) in [
+        (Size::new(1440.0, 900.0), USUAL),
+        (Size::new(900.0, 640.0), USUAL),
+        (Size::new(1440.0, 900.0), LARGE),
+        (Size::new(900.0, 640.0), LARGE),
+    ] {
+        let kit = Kit::new(text);
+        let mut stage = Stage::new(size.width, size.height);
+        // Where there is no room for all of it, it scrolls, and the field for
+        // it can still be seen.
+        let fits = text == USUAL || size.width > 1000.0;
+        for part in why.splitn(2, '\n').filter(|_| fits) {
+            let seen = stage.find(desk.view(&kit), part).unwrap();
+            let whole = prose_height(&kit, part, Type::Small, seen.width);
+            let hidden = whole - seen.height;
+            assert!(hidden < 1.0, "{hidden} hidden at {size:?}: {part}");
+        }
+        stage.operate(desk.view(&kit), focus::show::<()>(field));
+        let there = stage.find(desk.view(&kit), Id::new(field)).unwrap();
+        assert!(there.height >= kit.px(30.0), "{there:?} at {size:?}");
+    }
 }
 
 #[test]

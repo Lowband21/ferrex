@@ -34,7 +34,8 @@ use axum::body::Bytes;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::{
     connections::{
-        self as shared, EVENTS, Folder, Heard, Part, Sight, WantedProgram,
+        self as shared, EVENTS, Folder, Heard, Part, REACH, Sight,
+        WantedProgram,
     },
     health::Weight,
     libraries::Kind,
@@ -64,7 +65,7 @@ use tokio::{
     net::UdpSocket, sync::Notify, task::spawn_blocking, time::timeout,
 };
 use tracing::warn;
-use url::Host;
+use url::{Host, Url};
 
 /// A program that is restarted or updated is back within this time.
 const PATIENCE: TimeDelta = TimeDelta::minutes(10);
@@ -74,8 +75,11 @@ const DISK: Duration = Duration::from_secs(8);
 /// folders are found later then.
 const TITLES: Duration = Duration::from_secs(8);
 /// The same goes for all places together where a program looks for this
-/// server.
+/// server, and for a single one of them.
 const PLACES: Duration = Duration::from_secs(16);
+const PLACE: Duration = Duration::from_secs(8);
+/// Even a small machine gets through in this time if there is a way.
+const LEAST: Duration = Duration::from_secs(2);
 /// After this time, everything that a program knows is read again.
 const DAY: Duration = Duration::from_secs(24 * 3_600);
 const HOUR: Duration = Duration::from_secs(3_600);
@@ -855,11 +859,13 @@ async fn places(
     let there = api.map_or(ELSEWHERE, |api| &api.address);
     let way = way_to(state, there).await;
     let web = address::web(&state.settings());
-    // The machine only knows its own part of the way to somewhere else.
     let others = if api.is_some() {
-        [way, web]
+        // A program in a container knows nothing of a VPN through which its
+        // machine answers. Both are often at home in the same network.
+        [way, way_to(state, ELSEWHERE).await, web]
     } else {
-        [web, way]
+        // The machine only knows its own part of the way to somewhere else.
+        [web, way, None]
     };
     for place in known.into_iter().chain(others).flatten() {
         // What somebody wrote into the file can be any text.
@@ -987,7 +993,7 @@ pub async fn connect(
         let (reach, expected) = registered.map_err(|no| {
             // The webhook that worked so far may be gone.
             all.look_soon();
-            ChangeError::Refused(no.told())
+            no.told()
         })?;
         program.reach = reach;
         program.hash.clone_from(&expected.hash);
@@ -1186,31 +1192,69 @@ async fn stays<'a>(
 }
 
 /// Why a program does not tell this server what it does.
-struct Unheard {
-    why: Failure,
-    /// The places that it did not get through to.
-    tried: Vec<String>,
+enum Unheard {
+    /// It cannot reach this server at any address that Ferrex knows. This says
+    /// for each of them what happened there.
+    CutOff { name: String, tried: Vec<String> },
+    /// Something else, which no other address would change.
+    Other(Failure),
 }
 
 impl Unheard {
-    /// Everything about it, for whoever is connecting the program.
-    fn told(&self) -> String {
-        if self.tried.is_empty() {
-            return self.why.told();
-        }
-        let tried = self.tried.join(" or ");
-        let why = format!(
-            "{} at {tried}. Enter where it finds Ferrex, such as \
-             http://192.168.1.5:3000, or http://ferrex:3000 between \
-             containers",
-            self.why.why
+    /// Everything about it and what to do, for whoever is connecting the
+    /// program.
+    fn told(self) -> ChangeError {
+        let why = self.why();
+        let Self::CutOff { name, tried } = self else {
+            return ChangeError::Refused(why.told());
+        };
+        let mut told = format!(
+            "{}. Under \"{REACH}\", enter an address of this server that \
+             works from where {name} runs, such as http://192.168.1.5:3000, \
+             or http://ferrex:3000 between containers",
+            why.why
         );
-        Failure {
-            why,
-            ..self.why.clone()
+        for place in tried {
+            told.push_str(".\n");
+            told.push_str(&place);
         }
-        .told()
+        ChangeError::CutOff(told)
     }
+
+    /// The same for somebody who finds out later.
+    fn told_later(self) -> Failure {
+        let why = self.why();
+        if let Self::Other(_) = self {
+            return why;
+        }
+        let told = format!(
+            "{}. Change the connection and enter another address under \
+             \"{REACH}\"",
+            why.why
+        );
+        Failure { why: told, ..why }
+    }
+
+    fn why(&self) -> Failure {
+        match self {
+            Self::Other(why) => why.clone(),
+            Self::CutOff { tried, .. } if tried.is_empty() => {
+                Failure::lasting("Ferrex does not know its own address")
+            }
+            Self::CutOff { name, .. } => {
+                Failure::passing(format!("{name} cannot reach this server"))
+            }
+        }
+    }
+}
+
+/// What a program says about a place that it cannot reach, without the place.
+/// Many name it again at the end.
+fn without_place<'a>(says: &'a str, place: &Url) -> &'a str {
+    let host = place.host_str().unwrap_or_default();
+    let port = place.port_or_known_default().unwrap_or_default();
+    let again = format!(" ({host}:{port})");
+    says.strip_suffix(&again).unwrap_or(says)
 }
 
 /// Has the program tell this server what it does, with a key of its own.
@@ -1221,41 +1265,46 @@ async fn register<'a>(
     id: &'a str,
     places: &[String],
 ) -> Result<(String, Expected<'a>), Unheard> {
-    let key = keys::make_up();
-    // The program tries the key at once, before it can be in the file.
-    let expected = all.expect(id, &key);
-    let (mut last, mut tried) = (None, Vec::new());
-    let patience = PLACES / places.len().max(2) as u32;
-    for place in places {
-        if let Err(why) = reach::web_address(place) {
-            return Err(Unheard {
-                why: Failure::lasting(why),
-                tried,
-            });
-        }
-        let why = match api.tell(id, place, &key, patience).await {
+    let (begin, mut tried) = (Instant::now(), Vec::new());
+    for (place, left) in places.iter().zip((1..=places.len() as u32).rev()) {
+        let url = reach::web_address(place);
+        let url = url.map_err(|why| Unheard::Other(Failure::lasting(why)))?;
+        // What one of them leaves over is there for the others.
+        let patience = PLACES.saturating_sub(begin.elapsed()) / left;
+        let patience = patience.clamp(LEAST, PLACE);
+        // The program tries the key at once, before it can be in the file. A
+        // message to an earlier place may still come, and has another one.
+        let key = keys::make_up();
+        let expected = all.expect(id, &key);
+        let (says, otherwise) = match api.tell(id, place, &key, patience).await
+        {
             Ok(()) if expected.came() => {
                 return Ok((place.clone(), expected));
             }
             Ok(()) => {
                 // Another program was glad to hear of it.
                 let _ = api.stop_telling(id).await;
-                api.no_way("")
+                (None, "something else answers")
             }
-            Err(Untold::NoWay(why)) => why,
-            Err(Untold::Other(why)) => {
-                return Err(Unheard {
-                    why,
-                    tried: Vec::new(),
-                });
+            Err(Untold::NoWay(says)) => (says, "it gets no answer"),
+            // It sends the message before it does anything else.
+            Err(Untold::Fails(why)) if !expected.came() => {
+                (why.more, "it fails and does not say why")
+            }
+            Err(Untold::Fails(why) | Untold::Other(why)) => {
+                return Err(Unheard::Other(why));
             }
         };
-        tried.push(place.clone());
-        last = Some(why);
+        tried.push(match says {
+            Some(says) => {
+                let says = without_place(&says, &url);
+                format!("At {place} it says: {says}")
+            }
+            None => format!("At {place} {otherwise}"),
+        });
     }
-    let nowhere = || Failure::lasting("Ferrex does not know its own address");
-    Err(Unheard {
-        why: last.unwrap_or_else(nowhere),
+    Err(Unheard::CutOff {
+        name: api.name.clone(),
         tried,
     })
 }
@@ -1472,6 +1521,31 @@ mod tests {
              folders = {folders}\n"
         );
         written(home, &lines)
+    }
+
+    #[test]
+    fn whoever_hears_that_a_program_is_cut_off_learns_what_to_do() {
+        let tried = ["At http://ferrex.home it gets no answer"; 2];
+        for (tried, begins) in [
+            (&tried[..], "Film finder cannot reach this server. "),
+            (&[], "Ferrex does not know its own address. "),
+        ] {
+            let no = || Unheard::CutOff {
+                name: "Film finder".into(),
+                tried: tried.iter().map(ToString::to_string).collect(),
+            };
+            let ChangeError::CutOff(told) = no().told() else {
+                panic!("the console would not know which field helps");
+            };
+            let mut lines = told.split(".\n");
+            let first = lines.next().unwrap();
+            let todo = format!("{begins}Under \"{REACH}\", enter an address");
+            assert!(first.starts_with(&todo), "{first}");
+            assert_eq!(lines.collect::<Vec<_>>(), tried);
+            let later = no().told_later().why;
+            let todo = format!("{begins}Change the connection and enter");
+            assert!(later.starts_with(&todo), "{later}");
+        }
     }
 
     #[test]

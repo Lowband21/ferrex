@@ -192,7 +192,10 @@ async fn a_webhook_gets_names_that_stay_the_same() {
 
     let program = Fake::saying(500, "a stack trace with secrets").await;
     let said = why(wanted(By::Webhook, program.address.clone())).await;
-    assert_eq!(said, "It has a problem of its own (error 500)");
+    let wanted = "What should answer there has a problem of its own (error \
+                  500). Try it again in a while. If that does not help, \
+                  restart it or look into its log";
+    assert_eq!(said, wanted);
 }
 
 async fn library(pool: &PgPool, name: &str, kind: &str) -> Result<Uuid> {

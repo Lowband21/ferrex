@@ -23,6 +23,8 @@ pub type AppResult<T> = Result<T, AppError>;
 #[derive(Debug)]
 pub struct AppError {
     pub status: StatusCode,
+    /// Lets a client do something about it. Only some have one.
+    pub code: Option<&'static str>,
     pub message: String,
 }
 
@@ -30,6 +32,7 @@ impl AppError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {
             status,
+            code: None,
             message: message.into(),
         }
     }
@@ -100,9 +103,10 @@ impl IntoResponse for AppError {
             )
                 .into_response();
         }
-        let body = Json(ApiErrorBody::new(self.status.as_u16(), self.message));
+        let mut body = ApiErrorBody::new(self.status.as_u16(), self.message);
+        body.error.code = self.code.map(str::to_owned);
 
-        (self.status, body).into_response()
+        (self.status, Json(body)).into_response()
     }
 }
 

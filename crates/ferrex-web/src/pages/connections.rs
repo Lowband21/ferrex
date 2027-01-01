@@ -296,6 +296,7 @@ fn blank(bench: Bench, draft: &Draft, one: &Asked) -> Element {
         placeholder: draft.example(one).into(),
         secret: blank.is_secret(),
         shown: desk.revealed.as_deref() == Some(id),
+        marked: draft.mends == Some(blank),
         ..Field::default()
     };
     let submit = match draft.needs_a_look() {

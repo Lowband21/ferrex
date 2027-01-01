@@ -77,7 +77,8 @@ pub fn reveal<T: Send + 'static>() -> impl Operation<T> {
     Find::default()
 }
 
-/// Scrolls a container into view, wherever the keyboard is. That stays there.
+/// Scrolls a container or a control into view, wherever the keyboard is. That
+/// stays there.
 pub fn show<T: Send + 'static>(target: impl Into<Id>) -> impl Operation<T> {
     Find {
         target: Some(target.into()),
@@ -211,8 +212,8 @@ struct Area {
     offset: Vector,
 }
 
-/// Looks for the control that holds the keyboard, or for a container, and the
-/// areas around it.
+/// Looks for the control that holds the keyboard, or for what has a name, and
+/// the areas around it.
 #[derive(Debug, Default)]
 struct Find {
     target: Option<Id>,
@@ -257,11 +258,15 @@ impl<T: Send + 'static> Operation<T> for Find {
 
     fn focusable(
         &mut self,
-        _id: Option<&Id>,
+        id: Option<&Id>,
         bounds: Rectangle,
         state: &mut dyn Focusable,
     ) {
-        if self.target.is_none() && state.is_focused() {
+        let is_it = match &self.target {
+            Some(target) => id == Some(target),
+            None => state.is_focused(),
+        };
+        if is_it {
             self.found = Some((bounds, self.around.clone()));
         }
     }

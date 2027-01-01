@@ -16,7 +16,7 @@ Choose **Programs → Connect one**. A connected program can tell Ferrex when it
 
 1. Choose **By Ferrex**. Enter the program's [address](#which-address) and its API key. Choose **Look** to check compatibility without saving.
 2. Check **Folders**. If the program sees `/films` and Ferrex sees `/media/Films`, enter `/media/Films` for that folder.
-3. Check **It finds Ferrex at** and choose **Connect**. Ferrex registers a webhook, an address for the program to send updates to.
+3. Choose **Connect**. Ferrex registers a webhook, an address for the program to send updates to. Leave **It finds Ferrex at** empty unless [the program cannot reach Ferrex](#if-a-program-cannot-reach-ferrex).
 
 Ferrex uses the program's title IDs during a scan. [Review conflicting matches](/operator/libraries/#how-ferrex-chooses-a-title) in the console. A match you confirmed takes priority.
 
@@ -39,6 +39,19 @@ Use this option for scripts or when **Look** reports an incompatible program.
 ### Which address
 
 Both programs must reach each other. For automatic setup, Ferrex can also suggest the [configured web address](/operator/configuration/#network-and-https). In a container, `localhost` points to that container. On a shared Docker network, try service names like `http://film-finder:8080` for the other program and `http://ferrex:3000` for **It finds Ferrex at**. Otherwise use a reachable host name or LAN address. Check firewalls and proxies that require an interactive sign-in.
+
+### If a program cannot reach Ferrex
+
+When you choose **Connect**, the program sends a test to Ferrex. Ferrex has it try each address of this server that it knows. If none of them works, the console lists them with what the program says about each.
+
+Under **It finds Ferrex at**, enter an address of the Ferrex server that works from where the program runs. In the same home network, that is its LAN address with the port, such as `http://192.168.1.5:3000`. Then choose **Connect** again.
+
+| What the program says | What to do |
+| --- | --- |
+| It does not know the name | Use the LAN address. Containers often cannot look up names from a VPN or a router. |
+| The connection is refused | Check the port. In a container, `localhost` is the container itself. |
+| Nothing, or that it took too long | Check the firewall, and that both are in the same network. |
+| No secure connection is possible | It does not trust the certificate. Use `http://` at home, or a certificate that it knows. |
 
 ## Keys
 

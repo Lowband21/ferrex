@@ -63,12 +63,29 @@ impl Failure {
         }
     }
 
-    /// Adds what the other side says, as one short line.
+    /// Something that should answer, but only fails. Its name begins the
+    /// sentence.
+    pub fn of(name: &str, status: StatusCode) -> Self {
+        let status = status.as_u16();
+        // That is mostly what a proxy in front of it says.
+        let is_off = matches!(status, 502..=504);
+        Self::passing(if is_off {
+            format!(
+                "{name} is not running, or is still starting (error \
+                 {status}). Check that, and try it again in a while"
+            )
+        } else {
+            format!(
+                "{name} has a problem of its own (error {status}). Try it \
+                 again in a while. If that does not help, restart it or look \
+                 into its log"
+            )
+        })
+    }
+
+    /// Adds what the other side says.
     pub fn with(self, more: &str) -> Self {
-        let words = more.split_whitespace().collect::<Vec<_>>().join(" ");
-        let words: String = words.chars().take(300).collect();
-        let more = words.trim_end_matches('.');
-        let more = (!more.is_empty()).then(|| more.to_owned());
+        let more = one_line(more);
         Self { more, ..self }
     }
 
@@ -105,7 +122,10 @@ impl Failure {
             }
             next = one.source();
         }
-        Self::passing("The connection broke off")
+        Self::passing(
+            "The connection broke off. Try it again. If that does not help, \
+             check the address and the port",
+        )
     }
 
     fn of_network(error: &io::Error) -> Option<Self> {
@@ -137,7 +157,8 @@ impl Failure {
         Self::lasting(match error {
             TlsError::InvalidCertificate(why) => match why {
                 Expired | ExpiredContext { .. } => {
-                    "Its certificate has expired"
+                    "Its certificate has expired. Renew it, or use http:// \
+                     inside your home"
                 }
                 NotValidForName | NotValidForNameContext { .. } => {
                     "Its certificate is for another name. Use the name that \
@@ -148,12 +169,18 @@ impl Failure {
                      does not know. Add the authority to the machine, or use \
                      http:// inside your home"
                 }
-                _ => "Its certificate cannot be trusted",
+                _ => {
+                    "Its certificate cannot be trusted. Get it another one, \
+                     or use http:// inside your home"
+                }
             },
             TlsError::InvalidMessage(InvalidMessage::InvalidContentType) => {
                 "It speaks no TLS at this port. Use http:// or another port"
             }
-            _ => "It accepts no secure connection of the kind Ferrex offers",
+            _ => {
+                "It accepts no secure connection of the kind Ferrex offers. \
+                 Update it, or use http:// inside your home"
+            }
         })
     }
 
@@ -215,26 +242,38 @@ impl Answer {
     }
 }
 
-/// Why an answer that nobody expects is of no use.
-pub fn unexpected(status: StatusCode) -> Failure {
+/// Why an answer that nobody expects is of no use, and what to do.
+fn unexpected(status: StatusCode) -> Failure {
     match status.as_u16() {
         300..=399 => Failure::lasting(
             "It sends us on to another address. Enter that one instead",
         ),
         status @ (401 | 403) => Failure::lasting(format!(
-            "It does not let Ferrex in (error {status})"
+            "It does not let Ferrex in (error {status}). Check the password \
+             or the key"
         )),
-        404 => Failure::lasting("There is nothing at this address (error 404)"),
+        404 => Failure::lasting(
+            "There is nothing at this address (error 404). Check all of it",
+        ),
         status @ (408 | 425 | 429) => Failure::passing(format!(
-            "It wants to be left alone for a while (error {status})"
+            "It wants to be left alone for a while (error {status}). Try it \
+             again later"
         )),
-        status @ 500..=599 => Failure::passing(format!(
-            "It has a problem of its own (error {status})"
-        )),
+        500..=599 => Failure::of("What should answer there", status),
         status => Failure::lasting(format!(
-            "It refuses what Ferrex sends (error {status})"
+            "It refuses what Ferrex sends (error {status}). Check that the \
+             address is the right one for this"
         )),
     }
+}
+
+/// What the other side says about something, as one short line. Nothing, if
+/// it says nothing.
+pub fn one_line(text: &str) -> Option<String> {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: String = words.chars().take(300).collect();
+    let words = words.trim_end_matches('.');
+    (!words.is_empty()).then(|| words.to_owned())
 }
 
 /// Sends a request and reads only how the answer begins.
@@ -267,7 +306,8 @@ pub async fn send(
     while let Some(piece) = answer.chunk().await.map_err(failed)? {
         if body.len() + piece.len() > most {
             return Err(Failure::lasting(
-                "Its answer is far longer than it should be",
+                "Its answer is far longer than it should be. Check that the \
+                 address is the right one",
             ));
         }
         body.extend_from_slice(&piece);
@@ -293,7 +333,10 @@ fn explain(error: &reqwest::Error) -> Failure {
         next = one.source();
     }
     if error.is_builder() {
-        return Failure::lasting("This is no address that Ferrex can use");
+        return Failure::lasting(
+            "This is no address that Ferrex can use. It needs one such as \
+             http://nas:8080",
+        );
     }
     Failure::on_the_way(error)
 }
@@ -415,7 +458,7 @@ mod tests {
         let port =
             answering(b"HTTP/1.1 200 OK\r\ncontent-length: 5000\r\n\r\n");
         let long = why(format!("http://127.0.0.1:{}/", port.await)).await;
-        assert_eq!(long, "The connection broke off");
+        assert!(long.starts_with("The connection broke off. Try"), "{long}");
     }
 
     #[tokio::test]
@@ -432,6 +475,26 @@ mod tests {
         let told = failure.told();
         assert!(told.ends_with("go to https://192.0.2.1/secret"), "{told}");
         assert!(!failure.why.contains("192"), "this goes into the log");
+    }
+
+    #[test]
+    fn whatever_fails_is_named_and_says_what_to_do() {
+        let told = |status: u16| {
+            let status = StatusCode::from_u16(status).unwrap();
+            unexpected(status).why
+        };
+        let broken = told(500);
+        let begins = "What should answer there has a problem of its own";
+        assert!(broken.starts_with(begins), "{broken}");
+        assert!(broken.ends_with("restart it or look into its log"));
+        for off in [502, 503, 504] {
+            let off = told(off);
+            assert!(off.contains("is not running, or is still"), "{off}");
+        }
+        for status in [302, 401, 403, 404, 418, 429, 500, 503] {
+            let told = told(status);
+            assert!(told.contains(". "), "nothing to do about it: {told}");
+        }
     }
 
     #[test]

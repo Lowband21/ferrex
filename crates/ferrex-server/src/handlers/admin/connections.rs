@@ -289,10 +289,12 @@ fn found_at(state: &AppState, asked: &Parts) -> Option<String> {
     if address::means_itself(&url) {
         return None;
     }
-    let proxy = state.config().security.trust_proxy_headers;
-    let secure = headers.get("x-forwarded-proto").filter(|_| proxy);
-    let scheme = match secure {
-        Some(scheme) if scheme == "https" => "https",
+    // What a proxy says about the way here counts even if nobody has told
+    // Ferrex to trust it. Whoever asks may enter any address themselves.
+    let scheme = headers.get("x-forwarded-proto");
+    let scheme = scheme.and_then(|scheme| scheme.to_str().ok());
+    let scheme = match scheme.and_then(|all| all.split(',').next()) {
+        Some(one) if one.trim().eq_ignore_ascii_case("https") => "https",
         Some(_) => "http",
         None => address::scheme(state),
     };

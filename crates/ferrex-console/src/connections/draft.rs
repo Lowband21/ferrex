@@ -1,9 +1,9 @@
 //! What somebody types about something that they connect, or change.
 
 use super::{
-    By, Connections, Folder, KEY, KEYS, May, PROGRAM, PROGRAMS, Part, Sight,
-    TARGET, TARGETS, TRY_PROGRAM, TRY_TARGET, Trial, VISIT, Visit, WantedKey,
-    WantedProgram, WantedTarget, Wish,
+    By, CUT_OFF, Connections, Folder, KEY, KEYS, May, PROGRAM, PROGRAMS, Part,
+    REACH, Sight, TARGET, TARGETS, TRY_PROGRAM, TRY_TARGET, Trial, VISIT,
+    Visit, WantedKey, WantedProgram, WantedTarget, Wish,
 };
 use crate::{
     ask::{Ask, Method, Request, Trouble},
@@ -140,9 +140,9 @@ const PROGRAM_ASKS: &[Asked] = &[
         "In the settings of the program, often under General",
     ),
 ];
-const REACH: Asked = ask(
+const TELLS_AT: Asked = ask(
     Blank::Reach,
-    "It finds Ferrex at",
+    REACH,
     "",
     "It tells Ferrex there what it has downloaded. Leave this empty unless \
      connecting fails",
@@ -150,7 +150,7 @@ const REACH: Asked = ask(
 /// The same for a program that nobody can ask whether it gets through.
 const LEADS_TO: Asked = ask(
     Blank::Reach,
-    "It finds Ferrex at",
+    REACH,
     "",
     "The address begins like this. Leave it empty unless the program needs \
      another way to this server",
@@ -306,7 +306,8 @@ pub struct Draft {
     kept: Option<bool>,
     /// Whether it belongs to a name.
     of_a_name: bool,
-    /// Where a program finds this server, as far as the server knows.
+    /// Where a program finds this server, as far as the server knows, or an
+    /// example.
     place: String,
     /// What is known of the program, from the server or from a look at it.
     pub found: Option<Sight>,
@@ -320,6 +321,10 @@ pub struct Draft {
     pub arrived: bool,
     /// What is wrong, and why or what to do.
     pub wrong: Option<(&'static str, String)>,
+    /// The field that puts it right, if it is only one.
+    pub mends: Option<Blank>,
+    /// Whether nobody has been led there yet.
+    leads: bool,
     /// Whether it is being tried.
     pub trying: bool,
     /// Whether it is on its way to the server.
@@ -400,6 +405,8 @@ impl Draft {
             made: Vec::new(),
             arrived: false,
             wrong: None,
+            mends: None,
+            leads: false,
             trying: false,
             sending: false,
             number: 0,
@@ -496,7 +503,7 @@ impl Draft {
     pub fn asks_more(&self) -> &'static [Asked] {
         match (self.part, self.way) {
             (Part::Program, Way::Ferrex) if self.found.is_some() => {
-                &[NAME, REACH]
+                &[NAME, TELLS_AT]
             }
             (Part::Target, _) => &[NAME],
             _ => &[],
@@ -675,6 +682,7 @@ impl Draft {
             return;
         }
         self.wrong = None;
+        self.mends = None;
         self.arrived = false;
         // Whatever is on its way was about something else, unless it only
         // says where this server is.
@@ -759,6 +767,7 @@ impl Draft {
             Ok(body) => {
                 self.trying = true;
                 self.wrong = None;
+                self.mends = None;
                 self.number = number;
                 Some(Request {
                     ask: Ask::Trial(number),
@@ -797,6 +806,7 @@ impl Draft {
         self.sending = true;
         self.trying = false;
         self.wrong = None;
+        self.mends = None;
         self.number = number;
         let (method, route) = self.part.saved_at(self.id.is_some());
         let id = self.id.as_deref().unwrap_or_default();
@@ -850,7 +860,21 @@ impl Draft {
 
     /// The server does not take it, and says why.
     pub(crate) fn refused(&mut self, trouble: Trouble) {
+        let cut_off = trouble.code().as_deref() == Some(CUT_OFF);
+        if cut_off {
+            // The one that the field suggests has just failed.
+            self.place = "http://192.168.1.5:3000".into();
+        }
+        self.mends = cut_off.then_some(Blank::Reach);
+        self.leads = cut_off;
         self.wrong = Some((REFUSED, trouble.message));
+    }
+
+    /// The name of the field that puts it right, if nobody has been led
+    /// there yet. That is so once.
+    pub(crate) fn leads(&mut self) -> Option<&'static str> {
+        let leads = mem::take(&mut self.leads);
+        self.mends.filter(|_| leads).map(Blank::id)
     }
 
     /// A test was sent.
@@ -983,7 +1007,7 @@ impl Folder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sample;
+    use crate::{ask::read, sample};
 
     fn typed(draft: &mut Draft, texts: &[(Blank, &str)]) {
         for (blank, text) in texts {
@@ -1073,9 +1097,47 @@ mod tests {
         assert_eq!(body.key.as_deref(), Some("01234"));
         assert_eq!(body.name, "", "nobody chose one");
         // The address of this server is there to be read, not to be sent.
-        assert_eq!(draft.example(&REACH), "http://192.168.1.5:3000");
+        assert_eq!(draft.example(&TELLS_AT), "http://192.168.1.5:3000");
         assert_eq!(body.reach, None);
         assert!(!format!("{draft:?}").contains("01234"));
+    }
+
+    #[test]
+    fn a_program_that_is_cut_off_needs_an_address_of_this_server() {
+        let mut draft = Draft::new(Part::Program);
+        let program = [(Blank::Address, "nas:8080"), (Blank::Key, "0123")];
+        typed(&mut draft, &program);
+        draft.try_it(1).unwrap();
+        let guess = "http://10.0.0.5:3000";
+        draft.looked(Ok(Sight {
+            reach: guess.into(),
+            ..sample::sight()
+        }));
+        assert_eq!(draft.example(&TELLS_AT), guess);
+        let refuse = |draft: &mut Draft, body: String| {
+            draft.save(2).unwrap();
+            draft.sending = false;
+            let refused = read::<()>(Ok((422, body))).unwrap_err();
+            draft.refused(refused);
+        };
+        refuse(&mut draft, sample::cut_off());
+        let (_, why) = draft.wrong.clone().unwrap();
+        assert!(why.contains(REACH), "{why}");
+        let asks = draft.asks_more();
+        let asked = asks.iter().find(|one| Some(one.blank) == draft.mends);
+        let asked = asked.unwrap();
+        assert_eq!(asked.name, REACH);
+        // The address that has just failed is no example.
+        assert_eq!(draft.example(asked), "http://192.168.1.5:3000");
+        let field = Blank::Reach.id();
+        assert_eq!((draft.leads(), draft.leads()), (Some(field), None));
+
+        typed(&mut draft, &[(Blank::Reach, "http://nas:3000")]);
+        assert_eq!((&draft.wrong, draft.mends), (&None, None));
+        let other = r#"{"error": {"message": "It is there already"}}"#;
+        refuse(&mut draft, other.into());
+        assert!(draft.wrong.is_some());
+        assert_eq!((draft.mends, draft.leads()), (None, None));
     }
 
     fn program(request: Request) -> WantedProgram {
@@ -1235,7 +1297,7 @@ mod tests {
         let mut draft = Draft::of(&all, Part::Program, &id).unwrap();
         assert!(!draft.needs_a_look());
         assert_eq!(draft.text(Blank::Reach), "", "nobody entered that");
-        assert_eq!(draft.example(&REACH), all.programs[0].reach);
+        assert_eq!(draft.example(&TELLS_AT), all.programs[0].reach);
         typed(&mut draft, &[(Blank::Address, "http://other:8080")]);
         assert!(draft.needs_a_look());
         assert_eq!(Draft::of(&all, Part::Key, &all.keys[0].id), None);
