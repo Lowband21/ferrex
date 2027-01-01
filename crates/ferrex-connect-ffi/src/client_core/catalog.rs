@@ -122,6 +122,11 @@ pub enum CatalogListAction {
     Delete {
         list: CatalogPlaylist,
     },
+    ReviseRule {
+        list: CatalogPlaylist,
+        name: String,
+        rule: CatalogRule,
+    },
 }
 
 #[uniffi::remote(Record)]

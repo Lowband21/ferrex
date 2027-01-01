@@ -57,6 +57,9 @@ impl CollectionAuthoringSession {
                 || next.total != page.total
                 || next.observation != page.observation
                 || next.access != page.access
+                || next.shared_source != page.shared_source
+                || next.library_playlist != page.library_playlist
+                || next.record_listens != page.record_listens
                 || next.editable != page.editable
                 || next.duplicate_policy != page.duplicate_policy
                 || next.entries.is_empty()
@@ -124,12 +127,28 @@ impl CollectionAuthoringSession {
     pub async fn ordered_directory(
         &self,
     ) -> Result<Vec<OrderedCollectionSummary>, AuthoringError> {
+        self.directory(false).await
+    }
+
+    pub async fn playlist_directory(
+        &self,
+    ) -> Result<Vec<OrderedCollectionSummary>, AuthoringError> {
+        self.directory(true).await
+    }
+
+    async fn directory(
+        &self,
+        with_cards: bool,
+    ) -> Result<Vec<OrderedCollectionSummary>, AuthoringError> {
         let mut results = Vec::new();
         let mut after: Option<Uuid> = None;
         loop {
-            let query = after
+            let mut query = after
                 .map(|id| vec![("after", id.to_string())])
                 .unwrap_or_default();
+            if with_cards {
+                query.push(("cards", "true".to_owned()));
+            }
             let page: Vec<OrderedCollectionSummary> = self
                 .client
                 .native_request(
@@ -183,5 +202,66 @@ impl CollectionAuthoringSession {
             ));
         }
         Ok(result.collection.summary.identity.id)
+    }
+}
+
+impl CollectionAuthoringSession {
+    pub async fn listening(
+        &self,
+        id: CollectionId,
+        request: &CollectionListeningAction,
+    ) -> Result<ListeningPreview, AuthoringError> {
+        let path = LISTENING_PATH.replace("{collection_id}", &id.to_string());
+        let bytes = serde_json::to_vec(request)
+            .map_err(|_| HistoryError::local(HistoryFailure::InvalidRequest))?;
+        let writes =
+            matches!(request, CollectionListeningAction::Update { .. });
+        let result: ListeningPreview = self
+            .client
+            .native_request_bounded(
+                &self.lineage,
+                Method::POST,
+                &path,
+                &[],
+                Some(&bytes),
+                writes,
+                2 * 1024 * 1024,
+            )
+            .await?;
+        let consistent = match request {
+            CollectionListeningAction::Inspect => true,
+            CollectionListeningAction::Page {
+                revision,
+                digest,
+                library,
+                offset,
+            } => {
+                result.revision == *revision
+                    && &result.digest == digest
+                    && result
+                        .projections
+                        .iter()
+                        .any(|p| p.library == *library && p.offset == *offset)
+            }
+            CollectionListeningAction::Update {
+                revision,
+                record_listens,
+                libraries,
+                ..
+            } => {
+                Some(result.revision) == revision.checked_add(1)
+                    && result.record_listens == *record_listens
+                    && result.projections.iter().filter(|p| p.enabled).count()
+                        == libraries.len()
+                    && result
+                        .projections
+                        .iter()
+                        .all(|p| p.enabled == libraries.contains(&p.library))
+            }
+        };
+        if !result.valid(id) || !consistent {
+            return Err(HistoryError::read(HistoryFailure::Protocol));
+        }
+        Ok(result)
     }
 }

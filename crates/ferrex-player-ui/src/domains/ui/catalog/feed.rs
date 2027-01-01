@@ -7,7 +7,9 @@ use iced::{
     widget::{button, column, container, row, scrollable, text},
 };
 
+mod attached;
 mod continue_card;
+pub(crate) use attached::attached_card;
 
 #[derive(Default)]
 pub(super) struct Feed {
@@ -17,6 +19,7 @@ pub(super) struct Feed {
     paused: bool,
     pub(super) query: Option<String>,
     rows: Vec<CatalogShelf>,
+    attached_visit: Option<Uuid>,
     selected: usize,
     covers: HashMap<String, image::Handle>,
     loaded: Option<Instant>,
@@ -80,6 +83,11 @@ pub(super) fn invalidate(controller: &mut Controller) {
 }
 
 pub(super) fn sync(state: &mut State) -> Task<DomainMessage> {
+    let normal = sync_feed(state);
+    Task::batch([normal, attached::refresh(state)])
+}
+
+fn sync_feed(state: &mut State) -> Task<DomainMessage> {
     let owner = active(state).filter(|_| eligible(state)).map(|s| s.id);
     if owner != Some(state.catalog.feed.owner)
         && !state.catalog.feed.id.is_nil()
@@ -118,19 +126,13 @@ pub(super) fn sync(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     };
     if query.is_none() {
+        if let Some(saved) = state.catalog.home.take() {
+            state.catalog.feed = *saved;
+        }
         if !libraries(state)
             .any(|(_, f)| f.family == "mixed_video" && !f.is_private)
         {
-            // Search still covers music. A music-only installation has a
-            // direct library action even before its first published album.
-            state.catalog.home = None;
-            if !state.catalog.feed.id.is_nil() {
-                state.catalog.feed = Feed::default();
-            }
-            return Task::none();
-        }
-        if let Some(saved) = state.catalog.home.take() {
-            state.catalog.feed = *saved;
+            return attached::standalone(state, owner);
         }
     } else if state.catalog.feed.query.is_none()
         && !state.catalog.feed.rows.is_empty()
@@ -341,8 +343,16 @@ pub(super) fn update(
             feed.loaded = Some(Instant::now());
             done(reconcile(state))
         }
-        Event::Rows(Ok(rows)) => {
+        Event::Rows(Ok(mut rows)) => {
             let feed = &mut state.catalog.feed;
+            if feed.query.is_none() {
+                rows.extend(
+                    feed.rows
+                        .iter()
+                        .filter(|s| attached::is_placed(s))
+                        .cloned(),
+                );
+            }
             // While an in-place refresh is in flight the old cards remain
             // usable. Retire those buttons before any slot changes its target.
             if !feed.rows.is_empty() && !same_slots(&feed.rows, &rows) {
@@ -451,6 +461,9 @@ pub(super) fn update(
                     .and_then(|tabs| tabs.row(state))
                     != Some(index)
             {
+                return none();
+            }
+            if !attached::valid_visit(state, &feed.rows[index]) {
                 return none();
             }
             let play = matches!(event, Event::Play(..));
@@ -607,7 +620,13 @@ pub(crate) fn home_rows(state: &State) -> &[CatalogShelf] {
     if state.interface_mode.is_tenfoot() || subject(state) != Some(None) {
         return &[];
     }
-    current(state).map_or(&[], |(_, rows)| rows)
+    current(state).map_or(&[], |(_, rows)| {
+        let end = rows
+            .iter()
+            .position(attached::is_placed)
+            .unwrap_or(rows.len());
+        &rows[..end]
+    })
 }
 
 fn shown<'a>(

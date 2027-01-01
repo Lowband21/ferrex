@@ -33,7 +33,7 @@ use ferrex_client_core::{
         HomeChannelArtwork, HomeChannelList, HomeChannelPlacement,
         HomeChannelWindow, HomeChannelsConfig, HomeEnrollment, HomeItem,
         HomeItemPlayback, HomeItemWatch, HomeMediaKind, HomePlayHint, HomeRead,
-        HomeRow, HomeRowSource, HomeRowSources, HomeRowStatus, HomeRowType,
+        HomeCatalogSlot, HomeRow, HomeRowSource, HomeRowSources, HomeRowStatus, HomeRowType,
         HomeRowWindow, HomeSuggestions, HomeSummary, HomeWatchStatus,
     },
     watch::{
@@ -701,9 +701,17 @@ pub struct HomeItem {
     pub reason: Option<String>,
 }
 
+/// One qualified media item placed alongside the Home row's ordinary cards.
+#[uniffi::remote(Record)]
+pub struct HomeCatalogSlot {
+    pub position: u16,
+    pub title: ferrex_client_core::catalog::CatalogTitle,
+}
+
 /// One row, with its items (at most the read's item limit).
 #[uniffi::remote(Record)]
 pub struct HomeRow {
+    pub catalog: Vec<HomeCatalogSlot>,
     pub row_key: String,
     pub row_type: HomeRowType,
     pub title: String,

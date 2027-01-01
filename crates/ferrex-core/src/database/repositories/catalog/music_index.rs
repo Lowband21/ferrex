@@ -222,7 +222,7 @@ impl PostgresCatalogRepository {
             return Err(missing());
         }
         let rows = sqlx::query!(
-            r#"WITH eligible AS MATERIALIZED (
+            r#"WITH legacy AS MATERIALIZED (
                   SELECT p.id,p.name,p.library_id,p.owner_id,p.created_at,p.revision,
                          CASE WHEN p.rule IS NULL THEN p.changed_at ELSE statement_timestamp() END AS changed_at,
                          p.rule, p.rule#>>'{filter,view}' AS mode
@@ -232,11 +232,25 @@ impl PostgresCatalogRepository {
                        OR (p.visibility='public' AND p.music_assistant AND p.owner_id IS NOT NULL
                            AND ferrex.content_account_can_read_library(p.owner_id,$1)))
                    ORDER BY lower(p.name),p.id LIMIT 4096
+                ), eligible AS MATERIALIZED (
+                  SELECT * FROM (
+                     SELECT l.*, false AS native FROM legacy l
+                     UNION ALL
+                     SELECT c.id,c.title,$1::uuid,NULL::uuid,c.created_at,c.revision,
+                            c.updated_at,NULL::jsonb,NULL::text,true
+                       FROM ferrex.public_audio_collections($3,$1) c
+                      WHERE $2::uuid IS NULL OR c.id=$2
+                  ) choices ORDER BY lower(name),id LIMIT 4096
                 ), ordered AS (
                   SELECT p.id,e.item_id,e.position::bigint AS position
                     FROM eligible p JOIN ferrex.catalog_playlist_entries e
                       ON e.library_id=p.library_id AND e.playlist_id=p.id
-                   WHERE p.rule IS NULL
+                   WHERE p.rule IS NULL AND NOT p.native
+                  UNION ALL
+                  SELECT p.id,m.item,m.n::bigint
+                    FROM (SELECT * FROM eligible WHERE native) p
+                    CROSS JOIN LATERAL ferrex.collection_audio_members(p.id,$1)
+                        WITH ORDINALITY m(member,item,position_key,track,duration_ms,n)
                   UNION ALL
                   SELECT p.id,m.item,CASE WHEN $2::uuid IS NOT NULL
                         THEN row_number() OVER (ORDER BY
@@ -258,7 +272,9 @@ impl PostgresCatalogRepository {
                        CASE WHEN $2 IS NOT NULL THEN array_agg(e.item_id ORDER BY e.position) FILTER(WHERE $2 IS NOT NULL) ELSE '{}'::uuid[] END AS "ids!"
                   FROM eligible p JOIN ordered e ON e.id=p.id
                   JOIN ferrex.catalog_music_audio a ON a.library_id=p.library_id AND a.id=e.item_id
-                 GROUP BY p.id,p.name,p.created_at,p.changed_at,p.revision ORDER BY lower(p.name),p.id"#,
+                 GROUP BY p.id,p.name,p.created_at,p.changed_at,p.revision,p.native
+                HAVING NOT p.native OR count(*)<=32768
+                 ORDER BY lower(p.name),p.id"#,
             library.0, id, corpus.account_id()
         ).fetch_all(&mut *tx).await?;
         tx.commit().await?;
@@ -369,6 +385,8 @@ impl PostgresCatalogRepository {
             SELECT FROM ferrex.readable_playlists($1,$2) p WHERE p.id=$3 AND p.revision=$4 AND ((p.source_key IS NOT NULL AND p.owner_id IS NULL)
                     OR (p.visibility='public' AND p.music_assistant AND p.owner_id IS NOT NULL
                         AND ferrex.content_account_can_read_library(p.owner_id,$2)))
+            UNION ALL
+            SELECT FROM ferrex.public_audio_collections($1,$2) c WHERE c.id=$3 AND c.revision=$4
         ) AS "found!""#,corpus.account_id(),library.0,id,revision).fetch_one(&mut *tx).await?;
         tx.commit().await?;
         Ok(found)

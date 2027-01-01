@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n            SELECT FROM ferrex.readable_playlists($1,$2) p WHERE p.id=$3 AND p.revision=$4 AND ((p.source_key IS NOT NULL AND p.owner_id IS NULL)\n                    OR (p.visibility='public' AND p.music_assistant AND p.owner_id IS NOT NULL\n                        AND ferrex.content_account_can_read_library(p.owner_id,$2)))\n            UNION ALL\n            SELECT FROM ferrex.public_audio_collections($1,$2) c WHERE c.id=$3 AND c.revision=$4\n        ) AS \"found!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "found!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0ea6acf6058a256515ccb49d608d241c1f5a94d59cf26f00e6a85caf8d15af2e"
+}

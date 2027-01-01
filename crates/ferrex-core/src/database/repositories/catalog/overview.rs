@@ -3,6 +3,16 @@
 use super::*;
 use uuid::Uuid;
 
+const EPISODE_ORDERS: [&str; 7] = [
+    "story",
+    "episode",
+    "absolute",
+    "broadcast",
+    "disc",
+    "release",
+    "chronological",
+];
+
 impl PostgresCatalogRepository {
     pub(super) async fn overview_on(
         tx: &mut PgConnection,
@@ -16,17 +26,9 @@ impl PostgresCatalogRepository {
         let mut info = CatalogOverview::default();
         match title.kind.as_str() {
             "tv.series" | "tv.season" | "tv.franchise" => {
-                let mut choices = [
-                    "story",
-                    "episode",
-                    "absolute",
-                    "broadcast",
-                    "disc",
-                    "release",
-                    "chronological",
-                ]
-                .into_iter()
-                .filter(|s| schemes.iter().any(|name| name == s));
+                let mut choices = EPISODE_ORDERS
+                    .into_iter()
+                    .filter(|s| schemes.iter().any(|name| name == s));
                 let Some(scheme) = choices
                     .clone()
                     .find(|s| Some(*s) == preference)
@@ -165,6 +167,28 @@ impl PostgresCatalogRepository {
             )
             .fetch_all(&mut *tx)
             .await?;
+            if title.kind == "tv.episode" && title.available {
+                let mut series =
+                    links.iter().filter(|row| row.kind == "tv.series");
+                if let (Some(show), None) = (series.next(), series.next()) {
+                    info.episode_order = sqlx::query_file!(
+                        "src/database/repositories/catalog/episode_order.sql",
+                        library,
+                        show.id,
+                        id,
+                        account,
+                        &EPISODE_ORDERS as &[&str]
+                    )
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .map(|row| CatalogEpisodeOrder {
+                        parent: ItemId(show.id),
+                        revision: show.snapshot,
+                        scheme: row.scheme,
+                        position: row.position as u32,
+                    });
+                }
+            }
             let container = match title.kind.as_str() {
                 "tv.episode" => Some("tv.season"),
                 "music.recording" => Some("music.release"),

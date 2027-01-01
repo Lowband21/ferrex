@@ -3,6 +3,16 @@ use super::*;
 use crate::api::types::catalog::PlaylistAccess;
 use ferrex_model::catalog::ItemRef;
 
+/// A library-scoped collection retains its station, shared audience and
+/// existing entry IDs. A rule never grants a viewer access to its criteria.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryPlaylist {
+    pub library: LibraryId,
+    pub imported: bool,
+    pub smart: bool,
+    pub owned: bool,
+}
+
 pub const ORDERED_COLLECTION_LIMIT: usize = 32_768;
 pub const ORDERED_PAGE: usize = 250;
 pub const ORDERED_BATCH: usize = 2048;
@@ -30,6 +40,8 @@ impl CollectionTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderedCollectionEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<CollectionMusic>,
     pub id: Uuid,
     /// A withheld target never conveys a title or a playable identifier.
     pub target: Option<CollectionTarget>,
@@ -42,6 +54,15 @@ pub struct OrderedCollectionEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderedCollectionPage {
+    /// A native manual or smart source visible beyond its owner. A reader must still
+    /// request and accept a fresh offer to join any listening session.
+    #[serde(default)]
+    pub shared_source: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_playlist: Option<LibraryPlaylist>,
+    /// Applies to the run, including deliberate insertions.
+    #[serde(default = "record_by_default")]
+    pub record_listens: bool,
     /// True when the video-only grid would omit an occurrence.
     pub requires_ordered: bool,
     /// The original music station and listening policy for this viewer.
@@ -58,9 +79,22 @@ pub struct OrderedCollectionPage {
     pub observation: String,
 }
 
+/// A reviewed whole-order edit. Use an occurrence key to retain its
+/// attribution and position among repeats. Only new items carry a target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReviewedMember {
+    Keep(Uuid),
+    Add(CollectionTarget),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OrderedCollectionEdit {
+    /// The complete reviewed order. Valid only as a single operation.
+    Replace {
+        members: Vec<ReviewedMember>,
+    },
     /// Ensure membership. A second Save produces no delta.
     Save {
         target: CollectionTarget,
@@ -110,9 +144,31 @@ pub struct OrderedCollectionReceipt {
     pub replayed: bool,
 }
 
+/// The same visible occurrences as the opened Playlist. A dynamic selection
+/// has no fixed total before a reader or a host resolves its rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistCard {
+    pub total: usize,
+    /// Absent for a container, an unavailable entry or any missing duration.
+    pub duration_ms: Option<u64>,
+    /// One visible entry with cover art, or the first visible recording for
+    /// the standard fallback. Its identity remains library-qualified.
+    pub lead: Option<OrderedCollectionEntry>,
+}
+
 /// A directory projection, never a second playlist definition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderedCollectionSummary {
+    /// Music can request card data. Save pickers and older clients omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<PlaylistCard>,
+
+    /// Whether this account owns this order, independent of manual edit access.
+    /// Older directories did not distinguish shared lists from read-only rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_playlist: Option<LibraryId>,
     pub collection_id: CollectionId,
     pub title: String,
     pub revision: u64,
@@ -125,6 +181,10 @@ pub struct OrderedCollectionSummary {
 
 impl OrderedCollectionSummary {
     pub fn accepts(&self, target: CollectionTarget) -> bool {
+        if let Some(library) = self.library_playlist {
+            return self.editable
+                && matches!(target,CollectionTarget::Catalog{target} if target.library==library);
+        }
         self.editable && self.scope.allows_target(target)
     }
 }
@@ -146,4 +206,7 @@ impl CollectionMediaScope {
             }
         }
     }
+}
+fn record_by_default() -> bool {
+    true
 }

@@ -69,6 +69,12 @@ internal class OkHttpHomeTransport(
                         .also { credentials.answered(it.code) }
                 }.build()
                 val builder = Request.Builder().url(origin.toString().trimEnd('/') + path).header("Accept", "application/json")
+                // Request the ordered projection only on a surface with a
+                // library-qualified catalog renderer. Old servers ignore it.
+                if (com.ferrex.android.BuildConfig.FLAVOR == "tv" && command == null &&
+                    path.substringBefore('?') == "/api/v1/home" && builder.build().url.queryParameter("sources_version") == "2") {
+                    builder.header("x-ferrex-home-collection-media", "1")
+                }
                 if (command == null) builder.get() else builder.method(command.method, command.body.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 val call = boundClient.newCall(builder.build())
                 // Includes body reading: cancellation closes the socket even after headers arrive.

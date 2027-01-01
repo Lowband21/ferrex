@@ -1539,6 +1539,16 @@ internal fun TvHomeScreen(
                 state = state,
                 repositoryState = repositoryState,
                 homeFeature = homeFeature,
+                placedLibraries = catalogs,
+                onPlacedTitle = { title, play ->
+                    if (catalogs != null && !modalVisible && !playerVisible &&
+                        com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
+                        catalogs.screen.browseLibraries.any { it.id == title.target.library && !it.isPrivate }
+                    ) {
+                        selectRoot("browse")
+                        catalogs.reveal(title, play)
+                    }
+                },
                 movieLibraryInfos = movieLibraryInfos,
                 seriesLibraryInfos = seriesLibraryInfos,
                 movieLibraries = movieLibraries,

@@ -263,7 +263,9 @@ SELECT s.total AS "total!",w.id AS "id?",e.kind AS "kind?",e.title AS "title?",
   LEFT JOIN LATERAL (SELECT * FROM metadata x WHERE x.id=w.id LIMIT 1) m ON true
   LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=$1 AND n.item_id=w.id
   LEFT JOIN ferrex.catalog_artwork art ON art.library_id=$1 AND art.item_id=w.id AND art.slot='cover'
-  LEFT JOIN ferrex.catalog_artwork shot ON $12 AND e.available AND e.kind='tv.episode'
+  LEFT JOIN ferrex.catalog_artwork shot ON e.available
+       AND (($12 AND e.kind='tv.episode') OR
+            (e.kind='music.recording' AND n.notes#>>'{music,video}'='true'))
        AND shot.library_id=$1 AND shot.item_id=w.id AND shot.slot='thumbnail'
   LEFT JOIN LATERAL (
        SELECT coalesce(p.end_ms-p.start_ms,p.duration_ms) AS duration,

@@ -2268,6 +2268,7 @@ async fn home_manual_source_filters_before_limit_and_hides_foreign_metadata(
     )
     .await?;
     let snapshot = repo.home_source_snapshot(&c, id, Some(1)).await?.unwrap();
+    assert!(!snapshot.requires_ordered_window);
     assert_eq!(snapshot.items.len(), 1);
     assert_eq!(snapshot.items[0].media_id, MediaID::Movie(MovieID(allowed)));
     assert!(snapshot.rule_hash.is_none());

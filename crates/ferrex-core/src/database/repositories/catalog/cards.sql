@@ -42,7 +42,9 @@ SELECT r.ord AS "ord!",r.kind AS "kind!",
        coalesce(shared.completion_count,versions.plays,v.plays,0)::bigint AS "plays!",
        coalesce(v.favorite,false) AS "favorite!",coalesce(v.rating,0)::smallint AS "rating!"
   FROM requested r
-  LEFT JOIN ferrex.catalog_artwork shot ON r.show_still AND r.kind='tv.episode' AND shot.slot='thumbnail'
+  LEFT JOIN ferrex.catalog_artwork shot ON r.show_still AND shot.slot='thumbnail'
+       AND (r.kind='tv.episode' OR
+            (r.kind='music.recording' AND r.notes#>>'{music,video}'='true'))
        AND shot.library_id=r.lib AND shot.item_id=r.id
   LEFT JOIN ferrex.catalog_viewers v ON v.account_id=$4 AND v.library_id=r.lib AND v.item_id=r.id
   LEFT JOIN ferrex.shared_catalog_completions shared

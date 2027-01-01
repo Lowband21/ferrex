@@ -2,6 +2,7 @@
 //! Title, artwork and player state stay
 //! with the selected library's current grant.
 mod artwork;
+pub(crate) mod collection_covers;
 mod cover_editor;
 #[cfg(test)]
 mod desktop_tests;
@@ -15,8 +16,8 @@ pub(crate) use dock::{
     background_video, bar, minimize_audio, minimized, restore_video,
 };
 pub(crate) use feed::{
-    catalog_only_home, empty_home, home_card, home_mode, home_more, home_rows,
-    search_results, with_shelves,
+    attached_card, catalog_only_home, empty_home, home_card, home_mode,
+    home_more, home_rows, search_results, with_shelves,
 };
 mod exchange;
 mod lyrics;
@@ -80,6 +81,7 @@ pub(crate) struct Controller {
     after_listening: Option<(Visit, Uuid, Instant, ListInput)>,
     docked: bool,
     feed: feed::Feed,
+    collection_covers:collection_covers::Covers,
     // Keep the login's existing rows and image handles during Search.
     home: Option<Box<feed::Feed>>,
     find: search::Selection,
@@ -1681,6 +1683,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         downloads::synchronize(state),
         synchronize_online(state),
         desktop::demand(state),
+        collection_covers::synchronize(state),
         following::prepare(state),
     ])
 }
@@ -1985,12 +1988,17 @@ pub(crate) fn update(
     if let Message::Saved(id, operation, ack) = message {
         return done(playback::saved(state, id, operation, ack));
     }
+    if state.catalog.surface.as_ref().is_some_and(|s| !s.current(state)) {
+        return done(playback::revoke(state));
+    }
+    if let Message::Cover(visit, path, result) = &message
+        && let Some(result) = collection_covers::received(state, *visit, path, result)
+    {
+        return result;
+    }
     let Some(s) = state.catalog.surface.as_ref() else {
         return none();
     };
-    if !s.current(state) {
-        return done(playback::revoke(state));
-    }
     if let Message::Cover(visit, path, result) = &message
         && let Some(output) = state.catalog.listening.as_ref()
         && output.token() == *visit

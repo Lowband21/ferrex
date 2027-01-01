@@ -3,6 +3,7 @@
 use super::*;
 use uuid::Uuid;
 
+mod collection_order;
 pub(super) mod group;
 mod sharing;
 use sharing::access;
@@ -199,6 +200,25 @@ impl PostgresCatalogRepository {
                     if row.owner_id != Some(account) {
                         list.rule = None;
                     }
+                    page.lists.push(list);
+                } else if let PlaylistAction::ReviseRule {
+                    name, rule, ..
+                } = action
+                {
+                    if list.rule.is_none() {
+                        return Err(invalid());
+                    }
+                    // A live room has its own frozen tracks. Change only the
+                    // next evaluation, preserving access, station and history.
+                    let json = serde_json::to_value(rule)?;
+                    list.name = name.trim().to_owned();
+                    list.key.revision = sqlx::query_scalar!(
+                        "UPDATE ferrex.catalog_playlists SET name=$5,rule=$6,revision=revision+1,changed_at=clock_timestamp()
+                          WHERE library_id=$1 AND id=$2 AND revision=$3 AND owner_id=$4 AND rule IS NOT NULL
+                          RETURNING revision",
+                        library.0, key.id, key.revision, account, list.name, json
+                    ).fetch_optional(&mut *tx).await?.ok_or_else(conflict)?;
+                    list.rule = Some(rule.clone());
                     page.lists.push(list);
                 } else if matches!(action, PlaylistAction::Delete { .. }) {
                     let removed = sqlx::query!(

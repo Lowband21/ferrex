@@ -204,3 +204,29 @@ pub async fn set_playlist(
     }
     Ok(private(settings))
 }
+
+pub async fn listening(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(session): Extension<SessionScope>,
+    Path(id): Path<Uuid>,
+    Json(action): Json<
+        ferrex_core::api::types::collections::CollectionListeningAction,
+    >,
+) -> Result<
+    PrivateJson<ferrex_core::api::types::collections::ListeningPreview>,
+    AppError,
+> {
+    use ferrex_core::{
+        api::types::collections::CollectionId,
+        database::repositories::collections::PostgresCollectionRepository,
+    };
+    music_editor(&state, session)?;
+    let bridge = super::catalog::subsonic::enabled(&state);
+    let repo =
+        PostgresCollectionRepository::new(state.postgres().pool().clone());
+    Ok(private(
+        repo.listening(&corpus, CollectionId(id), action, bridge)
+            .await?,
+    ))
+}

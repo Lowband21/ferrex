@@ -246,6 +246,11 @@ async fn story_resume_keeps_the_actual_cut_and_a_separate_viewer_clock(
         episode.parents.iter().map(|r| r.target).collect::<Vec<_>>(),
         vec![show, season]
     );
+    let start = episode.episode_order.as_ref().unwrap();
+    assert_eq!(
+        (start.parent, start.scheme.as_str(), start.position),
+        (show.item, "story", 0)
+    );
     let place = episode.siblings.expect("episode with a season");
     assert_eq!((place.parent, place.position), (season.item, 0));
     let alternate = repo.detail(&viewer, old).await.unwrap().overview.unwrap();
@@ -253,6 +258,7 @@ async fn story_resume_keeps_the_actual_cut_and_a_separate_viewer_clock(
         alternate.siblings.is_none(),
         "the alternate cut has no separate slot"
     );
+    assert!(alternate.episode_order.is_none());
     assert!(alternate.parents.iter().any(|p| p.target == season));
     let main = repo
         .detail(&viewer, preferred)
@@ -371,6 +377,42 @@ async fn story_resume_keeps_the_actual_cut_and_a_separate_viewer_clock(
     assert_eq!(next.item, film.item);
     assert_eq!(next.title.as_deref(), Some("The Island"));
     assert!(next.film);
+    // Direct opens must use the reader's order, including a different
+    // position for the same cut. Approval of a show never identifies a
+    // second series placement by coincidence.
+    connect(&pool, show, preferred, "broadcast", 0).await;
+    connect(&pool, show, first, "broadcast", 1).await;
+    sqlx::query(
+        "INSERT INTO catalog_viewers(account_id,library_id,item_id,watch_order)
+         VALUES($1,$2,$3,'broadcast') ON CONFLICT(account_id,library_id,item_id)
+         DO UPDATE SET watch_order=excluded.watch_order",
+    )
+    .bind(viewer.account_id())
+    .bind(lib.0)
+    .bind(show.item.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut personal = repo.detail(&viewer, first).await.unwrap();
+    let overview = personal.overview.as_mut().unwrap();
+    assert!(overview.valid_for(&personal.summary, &personal.orderings));
+    let anchor = overview.episode_order.as_mut().unwrap();
+    assert_eq!((anchor.scheme.as_str(), anchor.position), ("broadcast", 1));
+    anchor.parent = season.item;
+    assert!(!overview.valid_for(&personal.summary, &personal.orderings));
+    let theirs = repo
+        .detail(&other, first)
+        .await
+        .unwrap()
+        .overview
+        .unwrap()
+        .episode_order
+        .unwrap();
+    assert_eq!((theirs.scheme.as_str(), theirs.position), ("story", 0));
+    let repeat = item(&pool, lib, ItemKind::Series, "Another show").await;
+    connect(&pool, repeat, first, "story", 0).await;
+    let unclear = repo.detail(&viewer, first).await.unwrap().overview.unwrap();
+    assert!(unclear.episode_order.is_none());
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

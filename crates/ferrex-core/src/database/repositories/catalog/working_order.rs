@@ -59,6 +59,20 @@ impl PostgresCatalogRepository {
         source: OrderSource,
         launch: bool,
     ) -> Result<()> {
+        self.source_name_on(tx, account, audience, source, launch)
+            .await
+            .map(drop)
+    }
+
+    async fn source_name_on(
+        &self,
+        tx: &mut PgConnection,
+        account: Uuid,
+        audience: &HashSet<Uuid>,
+        source: OrderSource,
+        launch: bool,
+    ) -> Result<Option<String>> {
+        let mut title = None;
         use super::super::collections::PostgresCollectionRepository;
         use crate::api::types::collections::CollectionId;
         if !source.valid() {
@@ -75,8 +89,8 @@ impl PostgresCatalogRepository {
             } else {
                 None
             };
-            let policy =
-                PostgresCollectionRepository::ordered_record_history_on(
+            let (policy, name) =
+                PostgresCollectionRepository::ordered_source_on(
                     tx,
                     account,
                     CollectionId(id),
@@ -84,6 +98,7 @@ impl PostgresCatalogRepository {
                     features,
                 )
                 .await?;
+            title = Some(name.chars().take(256).collect());
             if source.record_history != policy {
                 return Err(missing());
             }
@@ -107,7 +122,7 @@ impl PostgresCatalogRepository {
                 return Err(missing());
             }
         }
-        Ok(())
+        Ok(title)
     }
 
     pub(crate) async fn order_audience(
@@ -152,6 +167,21 @@ impl PostgresCatalogRepository {
         targets: &[PlayTarget],
         validate: bool,
     ) -> Result<Vec<String>> {
+        Ok(Self::order_labels(tx, account, targets, validate)
+            .await?
+            .into_iter()
+            .map(|(title, _, _)| title)
+            .collect())
+    }
+
+    /// Keep availability and media kind on the same masked label lookup.
+    /// Unresolved entries never acquire metadata from a separate lookup.
+    async fn order_labels(
+        tx: &mut PgConnection,
+        account: Uuid,
+        targets: &[PlayTarget],
+        validate: bool,
+    ) -> Result<Vec<(String, Option<String>, bool)>> {
         let mut libraries = Vec::with_capacity(targets.len());
         let mut items = Vec::with_capacity(targets.len());
         for t in targets {
@@ -163,17 +193,20 @@ impl PostgresCatalogRepository {
                   SELECT DISTINCT * FROM unnest($1::uuid[],$2::uuid[]) AS pair(library,item)
                )
                SELECT e.library_id AS "library!", e.id AS "item!", e.kind AS "kind!",
-                      left(e.title,256) AS "title!"
+                      left(e.title,256) AS "title!",e.available AS "available!"
                  FROM wanted w JOIN ferrex.catalog_entries e
                    ON (e.library_id,e.id)=(w.library,w.item)"#,
             &libraries, &items
         ).fetch_all(&mut *tx).await?;
         let mut found = HashMap::with_capacity(rows.len());
         for row in rows {
-            found.insert((row.library, row.item), (row.kind, row.title));
+            found.insert(
+                (row.library, row.item),
+                (row.kind, row.title, row.available),
+            );
         }
         let hidden = if !validate
-            && found.values().any(|(kind, _)| kind == "tv.episode")
+            && found.values().any(|(kind, _, _)| kind == "tv.episode")
         {
             Self::episode_masks_on(tx, account, &libraries, &items).await?
         } else {
@@ -183,7 +216,7 @@ impl PostgresCatalogRepository {
             .iter()
             .map(|target| {
                 let key = (target.reference.library.0, target.reference.item.0);
-                if let Some((kind, title)) = found.get(&key) {
+                if let Some((kind, title, available)) = found.get(&key) {
                     let timed = match target.kind {
                         QueueMedia::Movie => kind == "film.movie",
                         QueueMedia::Episode => kind == "tv.episode",
@@ -199,16 +232,20 @@ impl PostgresCatalogRepository {
                     };
                     if timed {
                         return Ok(if validate {
-                            String::new()
+                            (String::new(), None, false)
                         } else {
-                            hidden.get(&key).unwrap_or(title).clone()
+                            (
+                                hidden.get(&key).unwrap_or(title).clone(),
+                                Some(kind.clone()),
+                                *available,
+                            )
                         });
                     }
                 }
                 if validate {
                     Err(missing())
                 } else {
-                    Ok("Unavailable".into())
+                    Ok(("Unavailable".into(), None, false))
                 }
             })
             .collect()
@@ -288,6 +325,186 @@ impl PostgresCatalogRepository {
             }
         }
         Ok(OrderReply::Recent(orders))
+    }
+
+    async fn display_order(
+        &self,
+        tx: &mut PgConnection,
+        account: Uuid,
+        audience: &HashSet<Uuid>,
+        id: Uuid,
+        revision: i64,
+    ) -> Result<(i32, Option<String>)> {
+        let row = sqlx::query!(
+            r#"SELECT revision,libraries,total,snapshot->'source' AS "source!"
+               FROM ferrex.working_orders WHERE account_id=$1 AND id=$2"#,
+            account,
+            id
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(missing)?;
+        if !allowed(&row.libraries, audience) {
+            return Err(missing());
+        }
+        if row.revision != revision {
+            return Err(conflict());
+        }
+
+        let title =
+            if let Some(source) = decode::<Option<OrderSource>>(row.source)? {
+                self.source_name_on(tx, account, audience, source, false)
+                    .await?
+            } else {
+                None
+            };
+        Ok((row.total, title))
+    }
+
+    /// One display request may cross several long, collapsed seasons. Fetch
+    /// just the pages holding visible rows and never expose hidden members.
+    async fn order_cards(
+        &self,
+        tx: &mut PgConnection,
+        account: Uuid,
+        audience: &HashSet<Uuid>,
+        id: Uuid,
+        revision: i64,
+        slots: &[u16],
+    ) -> Result<OrderReply> {
+        use crate::api::types::collections::{
+            CollectionTarget, OrderedCollectionEntry,
+        };
+        if slots.is_empty()
+            || slots.len() > ORDER_WINDOW
+            || slots.windows(2).any(|p| p[0] >= p[1])
+        {
+            return Err(invalid());
+        }
+        let (total, collection) = self
+            .display_order(tx, account, audience, id, revision)
+            .await?;
+        if slots.last().is_some_and(|i| i32::from(*i) >= total) {
+            return Err(invalid());
+        }
+        let mut pages = slots
+            .iter()
+            .map(|i| (usize::from(*i) / ORDER_WINDOW) as i32)
+            .collect::<Vec<_>>();
+        pages.dedup();
+        let rows = sqlx::query!(
+            r#"SELECT page,body FROM ferrex.working_order_pages
+               WHERE account_id=$1 AND id=$2 AND page=ANY($3::int[])"#,
+            account,
+            id,
+            &pages
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut by_page = HashMap::new();
+        for row in rows {
+            let order: WorkingOrder = decode(row.body)?;
+            if order.id != id {
+                return Err(invalid());
+            }
+            by_page.insert(row.page as usize, order.entries);
+        }
+        let visible = slots
+            .iter()
+            .map(|i| {
+                let index = usize::from(*i);
+                by_page
+                    .get(&(index / ORDER_WINDOW))
+                    .and_then(|rows| rows.get(index % ORDER_WINDOW))
+                    .ok_or_else(missing)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let targets = visible.iter().map(|e| e.target).collect::<Vec<_>>();
+        let labels = Self::order_labels(tx, account, &targets, false).await?;
+        let mut entries = visible
+            .into_iter()
+            .zip(labels)
+            .map(|(entry, (title, kind, available))| {
+                let address = entry.target;
+                let target = kind.as_ref().map(|_| match address.video_id() {
+                    Some(media_id) => CollectionTarget::Video {
+                        library: address.reference.library,
+                        media_id,
+                    },
+                    None => CollectionTarget::Catalog {
+                        target: address.reference,
+                    },
+                });
+                OrderedCollectionEntry {
+                    id: entry.occurrence,
+                    target,
+                    title,
+                    available,
+                    music: None,
+                    catalog_kind: kind
+                        .filter(|_| address.kind == QueueMedia::Catalog),
+                }
+            })
+            .collect::<Vec<_>>();
+        super::super::collections::describe_order_media(tx, &mut entries)
+            .await?;
+
+        Ok(OrderReply::Cards {
+            id,
+            revision,
+            entries,
+            collection,
+        })
+    }
+
+    /// Resolve actual stream types only on an explicit shuffle. Return
+    /// zero-based positions, even for the largest permitted queue. An
+    /// unavailable, mixed-format or video recording has a fixed position.
+    async fn song_slots(
+        &self,
+        tx: &mut PgConnection,
+        account: Uuid,
+        audience: &HashSet<Uuid>,
+        id: Uuid,
+        revision: i64,
+    ) -> Result<OrderReply> {
+        let (total, _) = self
+            .display_order(tx, account, audience, id, revision)
+            .await?;
+        let indices=sqlx::query_scalar!(
+            r#"WITH slots AS MATERIALIZED (
+                SELECT p.page*$3::integer+(t.slot-1)::integer AS pos,
+                       (t.entry#>>'{target,reference,library}')::uuid AS library_id,
+                       (t.entry#>>'{target,reference,item}')::uuid AS item_id,
+                       (t.entry#>>'{target,version}')::uuid AS rendition
+                  FROM ferrex.working_order_pages p
+                  CROSS JOIN LATERAL jsonb_array_elements(p.body->'entries')
+                       WITH ORDINALITY AS t(entry,slot)
+                 WHERE p.account_id=$1 AND p.id=$2 AND t.entry#>>'{target,kind}'='catalog'
+            ), playable AS MATERIALIZED (
+                SELECT d.library_id,d.item_id,d.rendition
+                  FROM (SELECT DISTINCT library_id,item_id,rendition FROM slots) d
+                  JOIN ferrex.catalog_entries e ON e.library_id=d.library_id AND e.id=d.item_id
+                  JOIN ferrex.catalog_manifest_parts m ON m.library_id=d.library_id AND m.item_id=d.item_id
+                   AND (d.rendition IS NULL OR m.rendition_id=d.rendition)
+                 WHERE e.available AND e.kind='music.recording' AND m.position=0 AND m.available
+                 GROUP BY d.library_id,d.item_id,d.rendition
+                HAVING bool_and(m.content='audio')
+            )
+            SELECT s.pos AS "pos!" FROM slots s
+              JOIN playable d ON s.library_id=d.library_id AND s.item_id=d.item_id
+               AND s.rendition IS NOT DISTINCT FROM d.rendition
+             ORDER BY s.pos"#,account,id,ORDER_WINDOW as i32
+        ).fetch_all(tx).await?;
+        if indices.iter().any(|p| !(0..total).contains(p)) {
+            return Err(invalid());
+        }
+        Ok(OrderReply::SongSlots {
+            id,
+            revision,
+            total: total as u16,
+            slots: indices.into_iter().map(|i| i as u16).collect(),
+        })
     }
 
     async fn order_window(
@@ -494,6 +711,94 @@ impl PostgresCatalogRepository {
         })
     }
 
+    /// A normal transition within an acknowledged queue touches just one
+    /// page. Never re-resolve, transfer or replace the rest of a long list.
+    async fn advance_order(
+        &self,
+        tx: &mut PgConnection,
+        account: Uuid,
+        audience: &HashSet<Uuid>,
+        id: Uuid,
+        at: (u16, PlayCursor, Uuid),
+        write: Write,
+    ) -> Result<OrderReply> {
+        write.check()?;
+        let (slot, current, version) = at;
+        if id.is_nil()
+            || current.position_ms > i64::MAX as u64
+            || current.finished
+            || current.play.is_nil()
+            || current.occurrence.is_nil()
+            || version.is_nil()
+            || write.expected == 0
+        {
+            return Err(invalid());
+        }
+        let index = usize::from(slot);
+        let page = (index / ORDER_WINDOW) as i32;
+        let ids: Vec<_> = audience.iter().copied().collect();
+        let Some(row)=sqlx::query!(
+            r#"SELECT p.body, o.snapshot->'source' AS "source!"
+               FROM ferrex.working_orders o
+               JOIN ferrex.working_order_pages p ON p.account_id=o.account_id AND p.id=o.id
+               WHERE o.account_id=$1 AND o.id=$2 AND o.writer=$3 AND o.revision=$4
+                 AND o.change_id<>$5 AND o.protected_until IS NOT NULL
+                 AND o.libraries <@ $6::uuid[] AND p.page=$7 AND o.total>$8
+                 AND o.cursor_state->>'play'<>$9::text
+               FOR UPDATE OF o"#,
+               account,id,write.output,write.expected,write.change,&ids,page,i32::from(slot),current.play.to_string()
+        ).fetch_optional(&mut *tx).await? else{
+            return Self::write_retry(tx,account,id,&write).await;
+        };
+        let mut section: WorkingOrder = decode(row.body)?;
+        let source: Option<OrderSource> = decode(row.source)?;
+        if section.id != id || section.source != source {
+            return Err(conflict());
+        }
+        if let Some(source) = source {
+            self.source_on(tx, account, audience, source, false).await?;
+        }
+        let entry = section
+            .entries
+            .get_mut(index % ORDER_WINDOW)
+            .ok_or_else(conflict)?;
+        if entry.occurrence != current.occurrence
+            || entry.target.version.is_some_and(|v| v != version)
+        {
+            return Err(conflict());
+        }
+        let pin = entry.target.version.is_none();
+        entry.target.version = Some(version);
+        let target = entry.target;
+        Self::order_titles(tx, account, &[target], true).await?;
+        if pin {
+            let body = json(section)?;
+            sqlx::query!(
+                r#"UPDATE ferrex.working_order_pages SET body=$4
+                   WHERE account_id=$1 AND id=$2 AND page=$3"#,
+                account,
+                id,
+                page,
+                body
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        let time = json(current)?;
+        let item = json(target)?;
+        let row=sqlx::query!(
+            r#"UPDATE ferrex.working_orders SET revision=revision+1,change_id=$3,
+                  cursor_index=$4,cursor_state=$5,target=$6,show_recent=true,
+                  updated_at=clock_timestamp(),protected_until=now()+interval '3 minutes'
+               WHERE account_id=$1 AND id=$2
+               RETURNING revision"#,
+            account,id,write.change,i32::from(slot),time,item
+        ).fetch_one(tx).await?;
+        Ok(OrderReply::Stored {
+            revision: row.revision,
+        })
+    }
+
     async fn checkpoint_order(
         &self,
         tx: &mut PgConnection,
@@ -516,6 +821,7 @@ impl PostgresCatalogRepository {
         let written = sqlx::query!(
             r#"UPDATE ferrex.working_orders SET
                    revision=revision+1, change_id=$5, cursor_state=$6,
+                   show_recent=NOT (cursor_index=total-1 AND ($6::jsonb->>'finished')::bool),
                    updated_at=clock_timestamp(),
                    protected_until=CASE WHEN $7 THEN now()+interval '3 minutes' END
                 WHERE account_id=$1 AND id=$2 AND writer=$3 AND revision=$4 AND change_id<>$5
@@ -584,6 +890,30 @@ impl PostgresCatalogRepository {
                 Self::trim_orders(&mut tx, account).await?;
                 reply
             }
+            OrderAction::Advance {
+                id,
+                change,
+                output,
+                expected,
+                index,
+                cursor,
+                version,
+            } => {
+                self.advance_order(
+                    &mut tx,
+                    account,
+                    &audience,
+                    id,
+                    (index, cursor, version),
+                    Write {
+                        change,
+                        output,
+                        expected,
+                        active: true,
+                    },
+                )
+                .await?
+            }
             OrderAction::Checkpoint {
                 id,
                 change,
@@ -603,9 +933,36 @@ impl PostgresCatalogRepository {
                 )
                 .await?
             }
+            OrderAction::Episodes {
+                library,
+                origin,
+                offset,
+            } => {
+                if !audience.contains(&library.0) {
+                    return Err(missing());
+                }
+                Self::span_page(&mut tx, account, library, origin, offset)
+                    .await?
+            }
             OrderAction::Recent => {
                 Self::trim_orders(&mut tx, account).await?;
                 self.recent_orders(&mut tx, account, &audience).await?
+            }
+            OrderAction::SongSlots { id, revision } => {
+                Self::trim_orders(&mut tx, account).await?;
+                self.song_slots(&mut tx, account, &audience, id, revision)
+                    .await?
+            }
+            OrderAction::Cards {
+                id,
+                revision,
+                slots,
+            } => {
+                Self::trim_orders(&mut tx, account).await?;
+                self.order_cards(
+                    &mut tx, account, &audience, id, revision, &slots,
+                )
+                .await?
             }
             OrderAction::Read {
                 id,
@@ -642,5 +999,151 @@ impl PostgresCatalogRepository {
         };
         tx.commit().await?;
         Ok(reply)
+    }
+}
+/// A finite, authorized run. This stays in the current season. Publishing
+/// a new episode never inserts it into an existing order.
+#[derive(Serialize)]
+pub(crate) struct EpisodeSpan {
+    pub(crate) season: Uuid,
+    pub(crate) following: Option<Uuid>,
+    pub(crate) stop: Option<EpisodeBoundary>,
+    pub(crate) entries: Vec<(Uuid, Uuid)>,
+}
+
+impl PostgresCatalogRepository {
+    /// Callers check the current library audience inside this transaction.
+    /// Keep the same viewer ranks and stop-after rules as the play ticket.
+    pub(crate) async fn episode_span(
+        tx: &mut PgConnection,
+        account: Uuid,
+        library: LibraryId,
+        origin: CollectionVideoId,
+    ) -> Result<EpisodeSpan> {
+        let kind = match origin {
+            CollectionVideoId::Series(_) => "series",
+            CollectionVideoId::Season(_) => "season",
+            CollectionVideoId::Episode(_) => "episode",
+            _ => return Err(invalid()),
+        };
+        let key = *origin.as_uuid();
+        if key.is_nil() || library.0.is_nil() {
+            return Err(invalid());
+        }
+        let rows = sqlx::query_file!(
+            "src/database/repositories/catalog/working_order/episode_span.sql",
+            account,
+            library.0,
+            kind,
+            key
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        if rows.len() > MAX_QUEUE_ITEMS {
+            return Err(invalid());
+        }
+        let index = rows
+            .iter()
+            .position(|r| match origin {
+                CollectionVideoId::Series(_) => r.included,
+                CollectionVideoId::Season(_) => r.included && r.season == key,
+                CollectionVideoId::Episode(_) => r.episode == key,
+                _ => false,
+            })
+            .ok_or_else(missing)?;
+        let first = &rows[index];
+        let mut span = EpisodeSpan {
+            season: first.season,
+            following: None,
+            stop: None,
+            entries: vec![],
+        };
+        if !first.playable {
+            return Err(missing());
+        }
+        let file = first.file.ok_or_else(missing)?;
+        span.entries.push((first.episode, file));
+        // An explicitly chosen unranked extra plays alone.
+        if !first.included {
+            return Ok(span);
+        }
+        let mut previous = first;
+        let mut files = HashSet::from([file]);
+        for row in rows.iter().skip(index + 1).filter(|r| r.included) {
+            let Some(file) = row.file.filter(|_| row.playable) else {
+                span.stop = Some(EpisodeBoundary::Unavailable);
+                break;
+            };
+            if !files.insert(file) {
+                // A shared multi-episode file has already played.
+                span.stop = Some(EpisodeBoundary::NumberingGap);
+                break;
+            }
+            if row.season != first.season {
+                span.following = Some(row.season);
+                break;
+            }
+            if previous.aired
+                && row.aired
+                && row.season_number > 0
+                && row.number > previous.number.saturating_add(1)
+            {
+                span.stop = Some(EpisodeBoundary::NumberingGap);
+                break;
+            }
+            span.entries.push((row.episode, file));
+            previous = row;
+        }
+        Ok(span)
+    }
+
+    async fn span_page(
+        tx: &mut PgConnection,
+        account: Uuid,
+        library: LibraryId,
+        origin: CollectionVideoId,
+        offset: u16,
+    ) -> Result<OrderReply> {
+        use sha2::{Digest, Sha256};
+        let span = Self::episode_span(tx, account, library, origin).await?;
+        let from = usize::from(offset);
+        let total = span.entries.len();
+        if from >= total || from % ORDER_WINDOW != 0 {
+            return Err(invalid());
+        }
+        let entries = &span.entries[from..(from + ORDER_WINDOW).min(total)];
+        let targets = entries
+            .iter()
+            .map(|(id, _)| {
+                collection_video_id("episode", *id)
+                    .and_then(|e| PlayTarget::video(library, e))
+                    .ok_or_else(missing)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // Only return bounded, spoiler-masked labels for this window.
+        let titles = Self::order_titles(tx, account, &targets, false).await?;
+        let observation =
+            Sha256::digest(serde_json::to_vec(&span).map_err(|_| invalid())?)
+                .into();
+        let episodes = entries
+            .iter()
+            .zip(titles)
+            .map(|(&(id, file), title)| SpanEpisode { id, file, title })
+            .collect();
+        let page = EpisodeSpanPage {
+            library,
+            origin,
+            season: span.season,
+            following: span.following,
+            stop: span.stop,
+            offset,
+            total: total as u16,
+            observation,
+            episodes,
+        };
+        if !page.valid() {
+            return Err(missing());
+        }
+        Ok(OrderReply::Episodes(page))
     }
 }

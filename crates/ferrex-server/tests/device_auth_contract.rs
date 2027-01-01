@@ -329,6 +329,12 @@ async fn assert_pin_viewer_bootstrap(
         v1::auth::device::REMOVE,
         v1::libraries::COLLECTION,
         v1::admin::dev::RESET_DATABASE,
+        &replace_param(
+            ferrex_core::api::types::collections::LISTENING_PATH,
+            "{collection_id}",
+            &film,
+        ),
+        v1::home::ALBUM_COLLECTION,
         v1::home::ATTACH,
         v1::home::DETACH,
     ] {

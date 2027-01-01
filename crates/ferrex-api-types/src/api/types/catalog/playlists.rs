@@ -78,6 +78,12 @@ pub enum PlaylistAction {
         items: Vec<ItemId>,
         rule: Option<PlaylistRule>,
     },
+    /// Update an existing smart source without replacing its audience or station.
+    ReviseRule {
+        list: PlaylistKey,
+        name: String,
+        rule: PlaylistRule,
+    },
     Rename {
         list: PlaylistKey,
         name: String,
@@ -105,6 +111,7 @@ impl PlaylistAction {
         match self {
             Self::Index { .. } | Self::Create { .. } => None,
             Self::Read { list, .. }
+            | Self::ReviseRule { list, .. }
             | Self::Rename { list, .. }
             | Self::Append { list, .. }
             | Self::Move { list, .. }
@@ -138,6 +145,9 @@ impl PlaylistAction {
                     && rule
                         .as_ref()
                         .is_none_or(|r| items.is_empty() && r.valid())
+            }
+            Self::ReviseRule { name, rule, .. } => {
+                name_ok(name) && rule.valid()
             }
             Self::Rename { name, .. } => name_ok(name),
             Self::Append { items, .. } => !items.is_empty() && items_ok(items),

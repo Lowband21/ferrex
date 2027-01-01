@@ -20,7 +20,8 @@ pub enum QueueMedia {
 pub struct PlayTarget {
     pub reference: ItemRef,
     pub kind: QueueMedia,
-    /// An explicitly selected catalog edition or video file.
+    /// The selected catalog rendition or ordinary media file UUID.
+    /// Unresolved entries are pinned when their first decoder opens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<Uuid>,
 }
@@ -97,6 +98,17 @@ pub struct PlayBlock {
     /// A suggestion only. It never expands as a side effect of reaching EOF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<ItemRef>,
+    /// The last queued episode is followed by an unverified or missing
+    /// entry. A player may explain the boundary but cannot jump it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<EpisodeBoundary>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EpisodeBoundary {
+    NumberingGap,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +183,9 @@ impl WorkingOrder {
         for block in &self.blocks {
             if block.id.is_nil()
                 || !valid_ref(block.parent)
+                || (block.stop.is_some()
+                    && (block.kind == PlayBlockKind::Album
+                        || block.following.is_some()))
                 || block.following.is_some_and(|next| {
                     !valid_ref(next)
                         || next.library != block.parent.library
@@ -253,6 +268,17 @@ pub enum OrderAction {
         order: WorkingOrder,
         active: bool,
     },
+    /// The decoder opened an existing entry without an order edit.
+    /// Confirm the file or rendition on that occurrence only.
+    Advance {
+        id: Uuid,
+        change: Uuid,
+        output: Uuid,
+        expected: i64,
+        index: u16,
+        cursor: PlayCursor,
+        version: Uuid,
+    },
     Checkpoint {
         id: Uuid,
         change: Uuid,
@@ -266,7 +292,26 @@ pub enum OrderAction {
         expected: i64,
         output: Uuid,
     },
+    /// Resolve an ordinary TV source with the viewer's current ordering.
+    /// A cold client can request this without opening a stream or title page.
+    Episodes {
+        library: LibraryId,
+        origin: CollectionVideoId,
+        offset: u16,
+    },
     Recent,
+    /// Classify the current playable tracks only when Shuffle is requested.
+    SongSlots {
+        id: Uuid,
+        revision: i64,
+    },
+    /// Opt-in visible page. Old clients continue to receive the original
+    /// recovery payload, with no artwork or track metadata in storage.
+    Cards {
+        id: Uuid,
+        revision: i64,
+        slots: Vec<u16>,
+    },
     Read {
         id: Uuid,
         revision: i64,
@@ -311,9 +356,79 @@ pub struct OrderWindow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum OrderReply {
-    Verified { source: OrderSource },
-    Stored { revision: i64 },
+    Episodes(EpisodeSpanPage),
+    Verified {
+        source: OrderSource,
+    },
+    Stored {
+        revision: i64,
+    },
     Discarded,
     Recent(Vec<RecentOrder>),
     Window(OrderWindow),
+    SongSlots {
+        id: Uuid,
+        revision: i64,
+        total: u16,
+        slots: Vec<u16>,
+    },
+    Cards {
+        collection: Option<String>,
+        id: Uuid,
+        revision: i64,
+        entries: Vec<crate::api::types::collections::OrderedCollectionEntry>,
+    },
+}
+/// An authorized slice of the current viewer's episode order. The same
+/// order applies when a collection is opened on a device with no local
+/// copies of the season or episode rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodeSpanPage {
+    pub library: LibraryId,
+    pub origin: CollectionVideoId,
+    pub season: Uuid,
+    pub following: Option<Uuid>,
+    pub stop: Option<EpisodeBoundary>,
+    pub offset: u16,
+    pub total: u16,
+    pub observation: [u8; 32],
+    pub episodes: Vec<SpanEpisode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpanEpisode {
+    pub id: Uuid,
+    pub file: Uuid,
+    pub title: String,
+}
+
+impl EpisodeSpanPage {
+    pub fn valid(&self) -> bool {
+        let from = usize::from(self.offset);
+        let total = usize::from(self.total);
+        !self.library.0.is_nil()
+            && !self.season.is_nil()
+            && !self.origin.as_uuid().is_nil()
+            && match self.origin {
+                CollectionVideoId::Movie(_) => false,
+                CollectionVideoId::Series(_) => true,
+                CollectionVideoId::Season(id) => id.0 == self.season,
+                CollectionVideoId::Episode(id) => {
+                    from != 0
+                        || self.episodes.first().is_some_and(|e| e.id == id.0)
+                }
+            }
+            && self.following.is_none_or(|next| {
+                !next.is_nil() && next != self.season && self.stop.is_none()
+            })
+            && total <= MAX_QUEUE_ITEMS
+            && from < total
+            && from % ORDER_WINDOW == 0
+            && self.episodes.len() == ORDER_WINDOW.min(total - from)
+            && self.episodes.iter().all(|e| {
+                !e.id.is_nil() && !e.file.is_nil() && e.title.len() <= 2048
+            })
+    }
 }

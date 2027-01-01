@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.collection_definitions\n   SET definition_engine=$2,revision=1,etag=concat('collection:',id::text,':v1')\n WHERE id=$1 AND definition_engine='legacy' AND kind='dynamic_rule'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6c3260f028e717f11dae6279a19f97f8d9df13331d74bc62d2dab633b4ef72e1"
+}

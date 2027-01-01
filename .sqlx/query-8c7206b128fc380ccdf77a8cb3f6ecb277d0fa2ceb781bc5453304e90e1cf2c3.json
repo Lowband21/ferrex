@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Only a single, published occurrence in the viewer's active series order\n-- can supply an automatic tail. A superseded file keeps its own playback.\nWITH selected AS MATERIALIZED (\n    SELECT pick.scheme\n      FROM unnest($5::text[]) WITH ORDINALITY AS pick(scheme,priority)\n      LEFT JOIN ferrex.catalog_viewers v ON v.library_id=$1 AND v.item_id=$2 AND v.account_id=$4\n     WHERE EXISTS (SELECT 1 FROM ferrex.catalog_orderings o\n                    WHERE o.library_id=$1 AND o.parent_id=$2 AND o.scheme=pick.scheme)\n     ORDER BY (pick.scheme=v.watch_order) DESC NULLS LAST,pick.priority\n     LIMIT 1\n)\nSELECT o.scheme AS \"scheme!\", min(o.position) AS \"position!\"\n  FROM ferrex.catalog_play_order o JOIN selected s USING(scheme)\n WHERE o.library_id=$1 AND o.parent_id=$2 AND o.child_id=$3\n GROUP BY o.scheme\nHAVING count(*)=1\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "scheme!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "position!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      true,
+      null
+    ]
+  },
+  "hash": "8c7206b128fc380ccdf77a8cb3f6ecb277d0fa2ceb781bc5453304e90e1cf2c3"
+}

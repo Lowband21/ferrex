@@ -116,7 +116,76 @@ async fn ordered_collection_roundtrip(pool: PgPool) -> anyhow::Result<()> {
     assert!(gated.entries.iter().all(|e| e.target.is_none()
         && !e.available
         && e.catalog_kind.is_none()));
-    write(request(&reopened, Remove { entry: b })).await?;
+    // A queue preview refers to the exact occurrences. The same track
+    // cannot steal another copy's ID or bypass a gated source.
+    use ReviewedMember::{Add, Keep};
+    let album_entry = reopened.entries[2].id;
+    let reviewed = request(
+        &reopened,
+        Replace {
+            members: vec![Keep(a), Add(target), Keep(b)],
+        },
+    );
+    assert!(
+        repo.edit_ordered(
+            user,
+            id,
+            reviewed.clone(),
+            CatalogFeatures::default()
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        write(request(
+            &reopened,
+            Replace {
+                members: vec![Keep(b), Keep(b)]
+            }
+        ))
+        .await
+        .is_err()
+    );
+    assert!(
+        write(request(
+            &reopened,
+            Replace {
+                members: vec![Keep(Uuid::new_v4())]
+            }
+        ))
+        .await
+        .is_err()
+    );
+    assert!(
+        write(request(&reopened, Replace { members: vec![] }))
+            .await
+            .is_err()
+    );
+    let mut mixed = reviewed.clone();
+    mixed.operation_id = Uuid::now_v7();
+    mixed.edits.push(Remove { entry: album_entry });
+    assert!(write(mixed).await.is_err());
+    assert_eq!(read().await?.revision, reopened.revision);
+    let receipt = write(reviewed.clone()).await?;
+    assert_eq!(receipt.added.len(), 1);
+    assert!(write(reviewed).await?.replayed);
+    assert!(
+        write(request(
+            &reopened,
+            Replace {
+                members: vec![Keep(b)]
+            }
+        ))
+        .await
+        .is_err()
+    );
+    let order = read().await?;
+    assert_eq!(
+        order.entries.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [a, receipt.added[0], b]
+    );
+    assert!(order.entries.iter().all(|e| e.target == Some(target)));
+    write(request(&order, Remove { entry: b })).await?;
     let after = read().await?;
     assert_eq!(after.entries[0].id, a);
     assert_eq!(after.total, 2);
@@ -128,6 +197,8 @@ async fn playlist_collection_rehearsal(pool: PgPool) -> anyhow::Result<()> {
     let lib = library(&pool, LibraryFamily::Music).await;
     let owner = account(&pool, "playlist-owner").await;
     let song = item(&pool, lib, ItemKind::Recording, "One").await;
+    let take = edition(&pool, song).await;
+    rendition(&pool, song, take, Content::Audio, &[PartId::generate()]).await;
     let catalog = PostgresCatalogRepository::new(pool.clone());
     let page = catalog
         .playlists(
@@ -163,7 +234,15 @@ async fn playlist_collection_rehearsal(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(projected.revision, key.revision as u64);
     assert_eq!(projected.access, original.lists[0].access);
     assert!(projected.access.unwrap().is_owner);
-    assert!(!projected.editable);
+    assert!(projected.editable);
+    assert_eq!(projected.library_playlist.unwrap().library, lib);
+    let owned = repo
+        .ordered_directory(owner.account_id(), None, features)
+        .await?;
+    assert!(owned.iter().any(|v| v.collection_id == id
+        && v.owned == Some(true)
+        && v.editable
+        && v.library_playlist == Some(lib)));
     assert_eq!(projected.total, 2);
     for (entry, old) in projected.entries.iter().zip(original.entries) {
         assert_eq!(entry.id, old.id);
@@ -181,7 +260,7 @@ async fn playlist_collection_rehearsal(pool: PgPool) -> anyhow::Result<()> {
             request(
                 &projected,
                 OrderedCollectionEdit::Remove {
-                    entry: projected.entries[0].id
+                    entry: Uuid::new_v4()
                 }
             ),
             features
@@ -250,6 +329,103 @@ async fn playlist_collection_rehearsal(pool: PgPool) -> anyhow::Result<()> {
             .is_err()
     );
     assert_eq!(repo.ordered_page(user, dest, 0, features).await?, empty);
+    // Exercise the other editor without moving the existing audience,
+    // current group occurrence, independent clock or parked song.
+    let appended = request(
+        &after,
+        OrderedCollectionEdit::Append {
+            targets: vec![CollectionTarget::Catalog { target: song }],
+        },
+    );
+    let added = repo
+        .edit_ordered(user, id, appended.clone(), features)
+        .await?;
+    let extra = added.added[0];
+    assert!(
+        repo.edit_ordered(user, id, appended, features)
+            .await?
+            .replayed
+    );
+    let next = repo.ordered_page(user, id, 0, features).await?;
+    assert_eq!(next.access, projected.access);
+    assert_eq!(
+        next.entries.iter().map(|r| r.id).collect::<Vec<_>>(),
+        [second, first, extra]
+    );
+    let mut rearrange = request(
+        &next,
+        OrderedCollectionEdit::Move {
+            entry: extra,
+            before: Some(second),
+        },
+    );
+    rearrange
+        .edits
+        .push(OrderedCollectionEdit::Remove { entry: first });
+    let changed = repo.edit_ordered(user, id, rearrange, features).await?;
+    let mut latest = moved.lists[0].key.clone();
+    assert!(
+        catalog
+            .playlists(
+                &owner,
+                lib,
+                &PlaylistAction::Move {
+                    list: latest.clone(),
+                    entry: second,
+                    before: None,
+                }
+            )
+            .await
+            .is_err()
+    );
+    latest.revision = changed.revision as i64;
+    let legacy = catalog
+        .playlists(
+            &owner,
+            lib,
+            &PlaylistAction::Read {
+                list: latest,
+                cursor: None,
+            },
+        )
+        .await?;
+    assert_eq!(
+        legacy.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
+        [extra, second]
+    );
+    assert_eq!(legacy.lists[0].access, projected.access);
+    let prior = repo.ordered_page(user, id, 0, features).await?;
+    let library = library(&pool, LibraryFamily::Music).await;
+    let other =
+        item(&pool, library, ItemKind::Recording, "Foreign track").await;
+    let take = edition(&pool, other).await;
+    rendition(&pool, other, take, Content::Audio, &[PartId::generate()]).await;
+    // Adding another readable library changes the authorization included in
+    // an observation. Verify both the stale request and the foreign track
+    // with a fresh observation so the second check exercises the list scope.
+    let last = repo.ordered_page(user, id, 0, features).await?;
+    assert_eq!(prior.entries, last.entries);
+    assert_eq!(prior.revision, last.revision);
+    assert_ne!(prior.observation, last.observation);
+    let stale = request(
+        &prior,
+        OrderedCollectionEdit::Append {
+            targets: vec![CollectionTarget::Catalog { target: song }],
+        },
+    );
+    assert!(repo.edit_ordered(user, id, stale, features).await.is_err());
+    let invalid = request(
+        &last,
+        OrderedCollectionEdit::Append {
+            targets: vec![CollectionTarget::Catalog { target: other }],
+        },
+    );
+    assert!(
+        repo.edit_ordered(user, id, invalid, features)
+            .await
+            .is_err()
+    );
+    assert_eq!(repo.ordered_page(user, id, 0, features).await?, last);
     let run: (Vec<Uuid>, Uuid, bool, i64, Uuid) = sqlx::query_as(
         "SELECT r.entries,r.current_entry,r.record_listens,p.position_ms,p.entry
          FROM catalog_playlist_runs r JOIN catalog_playlist_places p USING(station)
@@ -261,7 +437,44 @@ async fn playlist_collection_rehearsal(pool: PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(run, (vec![first, second], second, false, 4200, second));
 
+    // A reviewed queue is a single append, including when its second
+    // copy of a recording falls after the normal edit batch boundary.
+    let count = ORDERED_BATCH + 1;
+    let large = request(
+        &last,
+        OrderedCollectionEdit::Append {
+            targets: vec![CollectionTarget::Catalog { target: song }; count],
+        },
+    );
+    let receipt = repo.edit_ordered(user, id, large, features).await?;
+    assert_eq!(receipt.added.len(), count);
+    let full = repo.ordered_page(user, id, 0, features).await?;
+    let tail = repo.ordered_page(user, id, ORDERED_BATCH, features).await?;
+    assert_eq!(full.total, count + 2);
+    assert_eq!(
+        tail.entries.last().unwrap().id,
+        *receipt.added.last().unwrap()
+    );
+    repo.edit_ordered(
+        user,
+        id,
+        request(
+            &full,
+            OrderedCollectionEdit::UndoAdditions {
+                operation_id: receipt.operation_id,
+            },
+        ),
+        features,
+    )
+    .await?;
+    let last = repo.ordered_page(user, id, 0, features).await?;
+    assert_eq!(
+        last.entries.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [extra, second]
+    );
+    let drift = request(&last, OrderedCollectionEdit::Remove { entry: second });
     sqlx::query("CREATE OR REPLACE VIEW ferrex.playlist_collection_entries AS SELECT playlist_id AS collection_id,id,library_id,item_id,position FROM ferrex.catalog_playlist_entries WHERE position>0").execute(&pool).await?;
+    assert!(repo.edit_ordered(user, id, drift, features).await.is_err());
     assert!(
         repo.ordered_page(owner.account_id(), id, 0, features)
             .await
@@ -360,7 +573,10 @@ async fn imported_playlist_and_public_audio_have_one_order(
         repo.ordered_directory(guest.account_id(), None, features)
             .await?
             .iter()
-            .any(|v| v.collection_id == imported && v.imported && !v.editable)
+            .any(|v| v.collection_id == imported
+                && v.imported
+                && !v.editable
+                && v.owned == Some(false))
     );
     let expected = vec![track.item.0, track.item.0];
     assert_eq!(

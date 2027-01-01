@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH wanted AS (\n                  SELECT DISTINCT * FROM unnest($1::uuid[],$2::uuid[]) AS pair(library,item)\n               )\n               SELECT e.library_id AS \"library!\", e.id AS \"item!\", e.kind AS \"kind!\",\n                      left(e.title,256) AS \"title!\",e.available AS \"available!\"\n                 FROM wanted w JOIN ferrex.catalog_entries e\n                   ON (e.library_id,e.id)=(w.library,w.item)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "item!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "available!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      null,
+      true
+    ]
+  },
+  "hash": "9bd78e506d7c33f55e490bff1fd1eb9765c3c95544d50ad5eb5c036ba4653f60"
+}

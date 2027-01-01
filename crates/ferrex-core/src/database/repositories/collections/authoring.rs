@@ -250,17 +250,22 @@ impl PostgresCollectionRepository {
         Ok(receipt)
     }
 
-    pub(super) async fn require_legacy_owner(
+    pub(super) async fn definition_engine(
         &self,
         id: CollectionId,
-    ) -> Result<()> {
-        let engine = sqlx::query_scalar!(
+    ) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar!(
             "SELECT definition_engine FROM collection_definitions WHERE id=$1",
             id.0
         )
         .fetch_optional(&self.pool)
-        .await?;
-        if engine.as_deref() == Some("browse_query_v1") {
+        .await?)
+    }
+    pub(super) async fn require_legacy_owner(
+        &self,
+        id: CollectionId,
+    ) -> Result<()> {
+        if self.definition_engine(id).await?.is_some_and(|engine| engine != "legacy") {
             return Err(MediaError::Conflict(
                 "collection_authoring_upgrade_required".into(),
             ));

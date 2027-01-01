@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Serialize new definitions within the library. Existing definitions keep\n-- their own name, sharing policy and attachment state.\nSELECT d.id AS \"id?\", d.title AS \"title?\", d.revision AS \"revision?\"\n  FROM ferrex.libraries l\n  LEFT JOIN ferrex.collection_definitions d\n    ON d.library_id=l.id AND d.owner_user_id=$2 AND d.definition_engine=$3\n   AND d.deleted_at IS NULL AND d.archived_at IS NULL\n WHERE l.id=$1 AND l.enabled AND l.library_type='music' AND l.private_owner_id IS NULL\n FOR NO KEY UPDATE OF l\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "revision?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "fdd85781173230e42263de309780048001b2a16433939ce9185586302d254fbc"
+}

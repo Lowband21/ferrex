@@ -126,8 +126,6 @@ pub(crate) fn picker_view(state: &State) -> Option<Element<'_, UiMessage>> {
     )
 }
 
-const WINDOW: usize = 50;
-
 pub(crate) fn detail_view(
     state: &State,
     id: CollectionId,
@@ -154,6 +152,9 @@ pub(crate) fn detail_view(
             ]
             .into(),
         );
+    }
+    if let Some(options) = e.options.as_ref() {
+        return Some(listening::view(state, id, e, options));
     }
     if let Some(why) = &e.note {
         content = content.push(label(kit, why.as_str()).lines(2));
@@ -214,6 +215,22 @@ pub(crate) fn detail_view(
             controls =
                 controls.push(control("Make editable copy", Change::Copy));
         }
+        if listening::eligible(base) {
+            controls = controls.push(
+                action(
+                    kit,
+                    if base.record_listens {
+                        "Listening options"
+                    } else {
+                        "Independent"
+                    },
+                )
+                .bare()
+                .on_press_maybe((!e.busy).then(|| {
+                    message(Action::Listening(id, listening::Step::Open))
+                })),
+            );
+        }
         if let Some(target) = legacy_sharing(state, id) {
             controls = controls.push(crate::domains::ui::sharing::entry(
                 state,
@@ -235,6 +252,19 @@ pub(crate) fn detail_view(
                     !e.busy,
                 ));
         }
+        if collections_tab(state).is_some_and(|tab| tab.summary(id).is_some()) {
+            controls = controls.push(
+                action(kit, "Home row")
+                    .id("ordered-place-home")
+                    .bare()
+                    .on_press_maybe((!e.busy).then(|| {
+                        crate::domains::ui::home_rows::placement::collection(
+                            id,
+                            &base.title,
+                        )
+                    })),
+            );
+        }
         if e.undo_added.is_some() {
             controls =
                 controls.push(control("Undo addition", Change::UndoAdded));
@@ -250,16 +280,36 @@ pub(crate) fn detail_view(
         .rows
         .iter()
         .enumerate()
-        .filter(|(_, v)| {
-            query.is_empty() || v.title.to_lowercase().contains(&query)
-        })
+        .filter(|(_, v)| matches_filter(v, &query))
         .collect::<Vec<_>>();
+    let music = e.rows.iter().any(|entry| entry.music.is_some());
     let last = rows.len().saturating_sub(1) / WINDOW;
     let page = e.page.min(last);
     content = content
         .push(
             statement(kit, base.title.as_str())
-                .note(format!("Saved order · {} entries", base.total), Ink::Dim)
+                .note(
+                    format!(
+                        "{}  ·  {} {}{}",
+                        if music || base.access.is_some() {
+                            "Playlist"
+                        } else {
+                            "Saved order"
+                        },
+                        e.rows.len(),
+                        if e.rows.len() == 1 {
+                            "entry"
+                        } else {
+                            "entries"
+                        },
+                        if base.record_listens {
+                            ""
+                        } else {
+                            "  ·  Independent"
+                        }
+                    ),
+                    Ink::Dim,
+                )
                 .wide(),
         )
         .push(controls.wrap())
@@ -290,12 +340,22 @@ pub(crate) fn detail_view(
         ));
     }
     for (index, entry) in rows.into_iter().skip(page * WINDOW).take(WINDOW) {
-        let mut line = row![
-            label(kit, format!("{}", index + 1)).ink(Ink::Dim),
-            label(kit, entry.title.as_str()).fill()
-        ]
-        .align_y(Alignment::Center)
-        .spacing(gap);
+        let mut line =
+            row![label(kit, format!("{}", index + 1)).ink(Ink::Dim), {
+                let mut words =
+                    Column::new().push(label(kit, entry.title.as_str()).fill());
+                if let Some(detail) = music_detail(entry) {
+                    words = words.push(
+                        label(kit, detail)
+                            .ink(Ink::Dim)
+                            .size(ferrex_player_kit::Type::Small)
+                            .fill(),
+                    );
+                }
+                words.width(Length::Fill)
+            }]
+            .align_y(Alignment::Center)
+            .spacing(gap);
         if !entry.available {
             line = line.push(label(kit, "Unavailable").ink(Ink::Dim));
         }
@@ -336,7 +396,19 @@ pub(crate) fn detail_view(
                         .only_icon(Icon::X),
                 );
         }
-        list = list.push(line);
+        if music {
+            let side = kit.px(44.);
+            let tile = crate::domains::ui::catalog::collection_covers::tile(
+                state, entry, side,
+            )
+            .unwrap_or_else(|| {
+                iced::widget::Space::new().width(side).height(side).into()
+            });
+            list = list
+                .push(row![tile, line].align_y(Alignment::Center).spacing(gap));
+        } else {
+            list = list.push(line);
+        }
     }
     Some(content.push(scroll(kit, list).height(Length::Fill)).into())
 }

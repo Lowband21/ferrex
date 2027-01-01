@@ -46,6 +46,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod collection_media;
 mod rows;
 
 pub fn routes(catalog: Arc<HomeCatalog>) -> Router<AppState> {
@@ -53,6 +54,7 @@ pub fn routes(catalog: Arc<HomeCatalog>) -> Router<AppState> {
         .route(v1::home::ROOT, get(read))
         .route(v1::home::READ_ROWS, post(rows::read))
         .route(v1::home::LAYOUT, put(layout))
+        .route(v1::home::ALBUM_COLLECTION, post(album_collection))
         .route(v1::home::ATTACH, post(attach))
         .route(v1::home::DETACH, post(detach))
         // matchit rejects a parameter followed by a colon suffix; capture the
@@ -361,6 +363,7 @@ pub async fn read(
     State(state): State<AppState>,
     Extension(c): Extension<AuthorizedCorpus>,
     Extension(catalog): Extension<Arc<HomeCatalog>>,
+    headers: axum::http::HeaderMap,
     Query(q): Query<HomeQuery>,
 ) -> AppResult<Json<ApiResponse<HomeResponse>>> {
     let limit = q.limit.unwrap_or(20);
@@ -382,6 +385,8 @@ pub async fn read(
             ));
         }
     };
+    let collection_media = source_aware && headers.get(COLLECTION_MEDIA_HEADER)
+        .is_some_and(|version| version == "1");
     let separate_channel_resume = match q.channel_resume_version {
         None => false,
         Some(1) if source_aware => true,
@@ -541,6 +546,24 @@ pub async fn read(
                         .ok_or_else(|| {
                             AppError::not_found("home_source_unavailable")
                         })?;
+                    let ordered = collection_media && !pref.hidden && snapshot.requires_ordered_window;
+                    let (members, catalog) = if ordered {
+                        collection_media::window(
+                            &state, &c, id, snapshot.definition_revision, snapshot.items,
+                            limit as usize,
+                        ).await?
+                    } else { (snapshot.items, Vec::new()) };
+                    // Bind the ordered targets in this viewer's actual window.
+                    // An album-only collection has no legacy discovery members.
+                    let membership_fingerprint = if !ordered {
+                        snapshot.membership_fingerprint
+                    } else {
+                        let video = members.iter().map(|entry| entry.media_id).collect::<Vec<_>>();
+                        let placed = catalog.iter().map(|entry| (entry.position, entry.summary.target)).collect::<Vec<_>>();
+                        Some(ferrex_core::application::lab_selection::canonical_hash(
+                            &("home_collection_media_v1", video, placed)
+                        )?)
+                    };
                     row.title = snapshot.title;
                     row.collection_id = Some(id);
                     row.definition_revision =
@@ -548,18 +571,19 @@ pub async fn read(
                     row.evaluated_at = Some(snapshot.evaluated_at);
                     row.source = Some(HomeRowSource::Collection {
                         collection_id: id,
+                        catalog,
                         definition_revision: snapshot.definition_revision,
                         rule_hash: snapshot.rule_hash,
                         window_limit: snapshot.window_limit,
-                        membership_fingerprint: snapshot.membership_fingerprint,
+                        membership_fingerprint,
                         evaluated_at: snapshot.evaluated_at,
                     });
-                    if !pref.hidden {
+                    if !pref.hidden && !members.is_empty() {
                         row.items = project(
                             &state,
                             &repo,
                             &c,
-                            snapshot.items,
+                            members,
                             "",
                             None,
                         )
@@ -652,7 +676,7 @@ pub async fn read(
                 Ok(Ok(())) => {
                     row.state = if pref.hidden {
                         HomeRowState::Hidden
-                    } else if row.items.is_empty() {
+                    } else if row.displayed_len() == 0 {
                         HomeRowState::Empty
                     } else {
                         HomeRowState::Ready
@@ -666,6 +690,9 @@ pub async fn read(
                 }
                 failure => {
                     row.items.clear();
+                    if let Some(HomeRowSource::Collection { catalog, .. }) = &mut row.source {
+                        catalog.clear();
+                    }
                     row.state = HomeRowState::Unavailable;
                     row.unavailable_reason = Some(
                         if failure.is_err() {
@@ -789,6 +816,19 @@ pub async fn copy(
             .copy(&c, key, r)
             .await
             .map_err(error)?,
+    )))
+}
+
+async fn album_collection(
+    State(state): State<AppState>,
+    Extension(c): Extension<AuthorizedCorpus>,
+    Json(request): Json<AlbumCollectionRequest>,
+) -> AppResult<Json<ApiResponse<AlbumCollection>>> {
+    use ferrex_core::database::repositories::collections::PostgresCollectionRepository;
+    let features = crate::infra::config::catalog_features(state.config());
+    let repo = PostgresCollectionRepository::new(state.postgres().pool().clone());
+    Ok(Json(ApiResponse::success(
+        repo.album_collection(&c, request, features).await?,
     )))
 }
 

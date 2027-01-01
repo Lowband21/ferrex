@@ -30,6 +30,7 @@ fn group(library: LibraryId, kind: PlayBlockKind) -> PlayBlock {
         kind,
         parent: item(library),
         following: (kind == PlayBlockKind::Season).then(|| item(library)),
+        stop: None,
     }
 }
 
@@ -155,6 +156,245 @@ fn undo_reorder_shuffle_and_independent_recovery_preserve_the_exact_copy() {
     assert_eq!(restored.state().cursor.unwrap().play, play);
     assert!(restored.undo());
     assert_eq!(restored.state().entries, before);
+}
+
+#[test]
+fn promote_preserves_occurrence_bookmark_undo_and_progress() {
+    let mut order = PlayOrder::default();
+    let first = track(library());
+    let later = track(library());
+    let film = movie();
+    let copy = PlayEntry {
+        occurrence: Uuid::new_v4(),
+        ..film
+    };
+    let original = vec![first, later, film, copy];
+    assert!(order.insert(original.clone(), vec![], Placement::Append));
+    let play = start(&mut order, first);
+    assert!(!order.play_next(first.occurrence));
+    assert!(order.play_next(copy.occurrence));
+    let promoted = order.successor(true).unwrap();
+    assert!(promoted.entry.priority);
+    assert_eq!(promoted.entry.occurrence, copy.occurrence);
+    assert_eq!(promoted.cursor.position_ms, 75_000);
+    assert!(!order.play_next(copy.occurrence));
+    assert_eq!(order.state().entries.last(), Some(&film));
+    assert!(order.checkpoint(play, 1400));
+    assert!(order.undo());
+    assert_eq!(order.state().entries, original);
+    assert_eq!(order.state().cursor.unwrap().position_ms, 1400);
+}
+
+#[test]
+fn the_actual_version_stays_with_one_occurrence_and_survives_undo() {
+    let entry = track(library());
+    let repeat = PlayEntry {
+        occurrence: Uuid::new_v4(),
+        ..entry
+    };
+    let mut order = PlayOrder::default();
+    assert!(order.insert(vec![entry, repeat], vec![], Placement::Append));
+    let start = order.resume().unwrap();
+    let selected = Uuid::new_v4();
+    assert!(!order.acknowledge_selected(start, Uuid::nil()));
+    assert!(order.state().cursor.is_none());
+    assert!(order.acknowledge_selected(start, selected));
+    assert_eq!(order.state().entries[1], repeat);
+    assert!(order.insert(vec![movie()], vec![], Placement::Next));
+    let resume = order.resume().unwrap();
+    assert_eq!(resume.entry.target.version, Some(selected));
+    assert!(!order.acknowledge_selected(resume, Uuid::new_v4()));
+    assert_eq!(order.state().cursor, Some(start.cursor));
+    assert!(order.acknowledge_selected(resume, selected));
+    assert!(order.undo());
+    assert_eq!(
+        order.state().current().unwrap().target.version,
+        Some(selected)
+    );
+    assert_eq!(order.state().entries[1], repeat);
+}
+
+#[test]
+fn presentation_changes_only_the_selected_copy_even_after_undo() {
+    let song = track(library());
+    let again = PlayEntry {
+        occurrence: Uuid::new_v4(),
+        ..song
+    };
+    let mut order = PlayOrder::default();
+    assert!(order.insert(vec![song, again], vec![], Placement::Append));
+    let play = start(&mut order, song);
+    assert!(order.checkpoint(play, 5100));
+    assert!(order.insert(vec![movie()], vec![], Placement::Next));
+    let from = song.target.reference;
+    let video = item(from.library);
+    let edition = Uuid::new_v4();
+    assert!(!order.follow_presentation(play, from, item(library()), edition));
+    assert!(!order.follow_presentation(Uuid::new_v4(), from, video, edition));
+    assert!(order.follow_presentation(play, from, video, edition));
+    assert!(order.undo());
+    assert_eq!(order.state().entries.len(), 2);
+    assert_eq!(order.state().current().unwrap().target.reference, video);
+    assert_eq!(order.state().entries[1], again);
+    assert_eq!(order.state().cursor.unwrap().position_ms, 5100);
+    assert_eq!(
+        order.state().current().unwrap().target.version,
+        Some(edition)
+    );
+    let recording = Uuid::new_v4();
+    assert!(order.follow_presentation(play, video, from, recording));
+    assert_eq!(
+        order.state().current().unwrap().target,
+        PlayTarget {
+            version: Some(recording),
+            ..song.target
+        }
+    );
+}
+
+#[test]
+fn shuffle_songs_keeps_videos_priority_and_current_slots_through_restore() {
+    let lib = library();
+    let album = group(lib, PlayBlockKind::Album);
+    let song = || PlayEntry {
+        block: Some(album.id),
+        ..track(lib)
+    };
+    let (now, a, b, c) = (song(), song(), song(), song());
+    let d = PlayEntry {
+        occurrence: Uuid::new_v4(),
+        ..b
+    };
+    let (film, video) = (movie(), track(lib));
+    let mut order = PlayOrder::default();
+    assert!(order.insert(
+        vec![now, a, film, b, video, c, d],
+        vec![album],
+        Placement::Append
+    ));
+    let play = start(&mut order, now);
+    let next = track(lib);
+    assert!(order.insert(vec![next], vec![], Placement::Next));
+    let before = order.state().entries.clone();
+    assert!(!order.shuffle_songs(&[2, 2, 4], 1));
+    assert!(!order.shuffle_songs(&[2, 200], 1));
+    let slots = [0, 1, 2, 4, 6, 7];
+    assert!(order.shuffle_songs(&slots, 1));
+    for index in [0, 1, 3, 5] {
+        assert_eq!(order.state().entries[index], before[index]);
+    }
+    assert_ne!(order.state().entries, before);
+    assert_eq!(order.state().cursor.unwrap().play, play);
+    let mut restored = PlayOrder::restore(order.state().clone()).unwrap();
+    let heard = restored.state().entries[2];
+    start(&mut restored, heard);
+    assert!(restored.shuffle_songs(&slots, 2));
+    for index in [0, 1, 3, 5] {
+        assert_eq!(restored.state().entries[index], before[index]);
+    }
+    assert_eq!(restored.state().current(), Some(&heard));
+    let remaining = |entries: &[PlayEntry]| {
+        entries
+            .iter()
+            .copied()
+            .filter(|e| [a, b, c, d].contains(e) && *e != heard)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(remaining(&restored.state().entries), remaining(&before));
+    assert!(order.undo());
+    assert_eq!(order.state().entries, before);
+}
+
+#[test]
+fn edit_a_folded_run_as_one_change_without_crossing_an_insertion() {
+    let tv = library();
+    let story = group(tv, PlayBlockKind::Story);
+    let episode = || PlayEntry {
+        block: Some(story.id),
+        ..track(tv)
+    };
+    let intro = movie();
+    let insert = movie();
+    let credits = movie();
+    let original = vec![
+        intro,
+        episode(),
+        episode(),
+        insert,
+        episode(),
+        episode(),
+        episode(),
+        credits,
+    ];
+    let keys = |a, b| {
+        original[a..b]
+            .iter()
+            .map(|e| e.occurrence)
+            .collect::<Vec<_>>()
+    };
+    let mut q = PlayOrder::default();
+    assert!(q.insert(original.clone(), vec![story], Placement::Append));
+    let play = start(&mut q, intro);
+    assert!(!q.edit_run(&[], None));
+    assert!(!q.edit_run(&keys(0, 1), None));
+    assert!(!q.edit_run(&keys(4, 6), None));
+    assert!(!q.edit_run(&keys(2, 4), None));
+    assert!(
+        !q.edit_run(&keys(4, 7), Some(Placement::Before(intro.occurrence)))
+    );
+    assert!(q.edit_run(&keys(4, 7), Some(Placement::Next)));
+    assert_eq!(
+        q.state().entries[1..4]
+            .iter()
+            .map(|e| e.occurrence)
+            .collect::<Vec<_>>(),
+        keys(4, 7)
+    );
+    assert!(q.state().entries[1..4].iter().all(|e| e.priority));
+    assert_eq!(q.state().entries[6], insert);
+    // Two runs met. A delayed press must not remove the newly joined run.
+    assert!(!q.edit_run(&keys(4, 7), None));
+    assert!(q.checkpoint(play, 500));
+    assert!(q.undo());
+    assert_eq!(q.state().entries, original);
+    assert_eq!(q.state().cursor.unwrap().position_ms, 500);
+    assert!(q.edit_run(&keys(4, 7), None));
+    assert_eq!(
+        q.state().entries,
+        vec![intro, original[1], original[2], insert, credits]
+    );
+    assert_eq!(q.state().blocks, vec![story]);
+    assert!(
+        q.retained_occurrences()
+            .any(|id| id == original[4].occurrence)
+    );
+    assert!(q.undo());
+    assert!(q.edit_run(&keys(1, 3), Some(Placement::Append)));
+    assert_eq!(q.state().entries[1], insert);
+    assert_eq!(q.state().entries[6..], original[1..3]);
+    assert!(q.state().valid());
+}
+
+#[test]
+fn a_numbering_gap_precludes_an_automatic_offer_of_the_next_season() {
+    let tv = library();
+    let mut block = group(tv, PlayBlockKind::Season);
+    block.stop = Some(EpisodeBoundary::NumberingGap);
+    let item = PlayEntry {
+        block: Some(block.id),
+        ..track(tv)
+    };
+    let mut q = PlayOrder::default();
+    assert!(!q.insert(vec![item], vec![block], Placement::Append));
+    block.following = None;
+    assert!(q.insert(vec![item], vec![block], Placement::Append));
+    let play = start(&mut q, item);
+    let boundary = q.ended(play, true).unwrap();
+    assert!(boundary.start.is_none() && boundary.season.is_none());
+    assert_eq!(
+        q.state().blocks[0].stop,
+        Some(EpisodeBoundary::NumberingGap)
+    );
 }
 
 #[test]

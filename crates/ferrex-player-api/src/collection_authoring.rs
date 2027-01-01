@@ -1736,6 +1736,9 @@ mod tests {
         };
         let page = |key, next: Option<usize>, revision: u64| {
             let page = OrderedCollectionPage {
+                shared_source: false,
+                library_playlist: None,
+                record_listens: true,
                 access: None,
                 collection_id: id,
                 revision,
@@ -1744,6 +1747,7 @@ mod tests {
                 requires_ordered: true,
                 duplicate_policy: CollectionDuplicatePolicy::KeepAll,
                 entries: vec![OrderedCollectionEntry {
+                    music: None,
                     id: key,
                     target: Some(target),
                     catalog_kind: Some("music.recording".into()),

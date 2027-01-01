@@ -3,6 +3,38 @@ use super::{collections::CollectionId, discovery::DiscoveryItem};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// Creation never changes Home. A separate layout revision places the row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumOrder {
+    Added,
+    Released,
+}
+
+impl AlbumOrder {
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Added => "Recently added albums",
+            Self::Released => "Recently released albums",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlbumCollectionRequest {
+    pub library: ferrex_model::LibraryId,
+    pub order: AlbumOrder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumCollection {
+    pub collection_id: CollectionId,
+    pub title: String,
+    pub revision: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HomeRowKind {
@@ -344,6 +376,88 @@ impl<'de> Deserialize<'de> for HomeSuggestions {
     }
 }
 
+/// A source-aware desktop or TV explicitly requests this projection.
+/// Earlier builds still get a row of ordinary discovery items.
+pub const COLLECTION_MEDIA_HEADER: &str = "x-ferrex-home-collection-media";
+
+/// Zero-based position among the entire ordered row, including ordinary
+/// movie references. Repeated titles deliberately have distinct positions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeCatalogEntry {
+    pub position: u16,
+    pub summary: super::catalog::Summary,
+}
+
+impl HomeRow {
+    pub fn catalog_entries(&self) -> &[HomeCatalogEntry] {
+        match &self.source {
+            Some(HomeRowSource::Collection { catalog, .. }) => catalog,
+            _ => &[],
+        }
+    }
+
+    pub fn displayed_len(&self) -> usize {
+        self.items.len() + self.catalog_entries().len()
+    }
+
+    /// Resolve one display slot without manufacturing an ordinary media ID.
+    pub fn slot(&self, position: usize) -> Option<HomeSlot> {
+        if position >= self.displayed_len() {
+            return None;
+        }
+        match self
+            .catalog_entries()
+            .binary_search_by_key(&position, |entry| {
+                usize::from(entry.position)
+            }) {
+            Ok(at) => Some(HomeSlot::Catalog(at)),
+            Err(prior) => position.checked_sub(prior).map(HomeSlot::Video),
+        }
+    }
+
+    pub fn valid_catalog(&self, limit: usize) -> bool {
+        let entries = self.catalog_entries();
+        if entries.is_empty() {
+            return true;
+        }
+        self.kind == HomeRowKind::Collection
+            && self.state == HomeRowState::Ready
+            && matches!(&self.source, Some(HomeRowSource::Collection {
+                collection_id, definition_revision, ..
+            }) if self.collection_id == Some(*collection_id)
+                && !collection_id.0.is_nil()
+                && self.definition_revision.as_deref().and_then(|v|v.parse::<u64>().ok()) == Some(*definition_revision))
+            && !self.hidden
+            && self.displayed_len() <= limit
+            && entries
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
+            && entries.iter().all(|entry| {
+                let value = &entry.summary;
+                usize::from(entry.position) < self.displayed_len()
+                    && value.available
+                    && value.known_kind().is_some()
+                    && !value.target.library.0.is_nil()
+                    && !value.target.item.0.is_nil()
+                    && value.revision >= 0
+                    && value.cover_revision.is_none_or(|r| r > 0)
+                    && !value.title.trim().is_empty()
+                    && value.title.len() <= 4096
+                    && !value.title.chars().any(char::is_control)
+                    && value.byline.as_ref().is_none_or(|s| {
+                        s.len() <= 768 && !s.chars().any(char::is_control)
+                    })
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HomeSlot {
+    Video(usize),
+    Catalog(usize),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HomeRowSource {
@@ -358,6 +472,8 @@ pub enum HomeRowSource {
     },
     Collection {
         collection_id: CollectionId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        catalog: Vec<HomeCatalogEntry>,
         definition_revision: u64,
         rule_hash: Option<String>,
         window_limit: Option<u16>,

@@ -391,6 +391,14 @@ pub trait ApiService: Send + Sync + Debug {
         ))))
     }
 
+    fn change_home_source(
+        &self,
+        _current: &crate::home_layout::HomeLayoutReadResponse,
+        _action: crate::home_layout::HomeSourceAction,
+    ) -> crate::home_layout::HomeSourceFuture {
+        Box::pin(std::future::ready(Err(crate::channels::PersonalChannelError::unsupported())))
+    }
+
     /// Prepare synchronously from a complete captured source-aware Home read.
     fn prepare_home_layout_v2(
         &self,

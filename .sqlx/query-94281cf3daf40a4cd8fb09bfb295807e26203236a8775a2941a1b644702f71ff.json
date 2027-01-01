@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.body, o.snapshot->'source' AS \"source!\"\n               FROM ferrex.working_orders o\n               JOIN ferrex.working_order_pages p ON p.account_id=o.account_id AND p.id=o.id\n               WHERE o.account_id=$1 AND o.id=$2 AND o.writer=$3 AND o.revision=$4\n                 AND o.change_id<>$5 AND o.protected_until IS NOT NULL\n                 AND o.libraries <@ $6::uuid[] AND p.page=$7 AND o.total>$8\n                 AND o.cursor_state->>'play'<>$9::text\n               FOR UPDATE OF o",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "body",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "UuidArray",
+        "Int4",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "94281cf3daf40a4cd8fb09bfb295807e26203236a8775a2941a1b644702f71ff"
+}

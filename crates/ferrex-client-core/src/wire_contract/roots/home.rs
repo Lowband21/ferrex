@@ -271,6 +271,7 @@ fn row_sources() -> Enum {
             definition_revision: "lab-v1:catalog".into(),
         },
         HomeRowSource::Collection {
+            catalog: Vec::new(),
             collection_id: CollectionId(id(0xc0)),
             definition_revision: 3,
             rule_hash: None,
@@ -590,6 +591,7 @@ fn collection_row(position: u32) -> HomeRow {
         can_copy: false,
         unavailable_reason: None,
         source: Some(HomeRowSource::Collection {
+            catalog: Vec::new(),
             collection_id: collection,
             definition_revision: 3,
             rule_hash: Some("lab-v1:rule".into()),

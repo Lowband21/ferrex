@@ -12,6 +12,7 @@ use super::collections::channel_source::corpus_on;
 
 mod browse;
 mod cards;
+mod collection_window;
 mod detail;
 mod discovery;
 mod grid;

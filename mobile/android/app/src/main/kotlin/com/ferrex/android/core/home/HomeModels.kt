@@ -71,6 +71,7 @@ internal data class HomeRow(
     val can_copy: Boolean, val reason: String? = null, val collection_id: String? = null,
     val definition_revision: String? = null, val evaluated_at_ms: Long? = null,
     val unavailable_reason: String? = null, val source: HomeSource? = null,
+    val catalog: List<com.ferrex.connectivity.HomeCatalogSlot> = emptyList(),
 ) { fun preference() = HomePreference(row_key, hidden, pinned, position) }
 /** A display position and a saved cursor, scoped to a single Home snapshot. */
 internal data class HomeChannelPlacement(val personal: Boolean, val sessionId: String, val sessionRevision: ULong,

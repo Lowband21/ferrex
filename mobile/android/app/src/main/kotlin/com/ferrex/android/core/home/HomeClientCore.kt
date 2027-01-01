@@ -144,6 +144,7 @@ private fun CoreRow.row(channels: List<String>) = HomeRow(
         CoreRowStatus.UNAVAILABLE -> HomeRowState.Unavailable
     },
     items = items.map { it.item() },
+    catalog = catalog,
     can_copy = canCopy,
     reason = reason,
     collection_id = collectionId,

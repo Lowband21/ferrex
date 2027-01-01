@@ -15,8 +15,13 @@ use ferrex_core::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[path = "catalog_contract/recent_albums.rs"]
+mod recent_albums;
+
 #[path = "catalog_contract/desktop.rs"]
 mod desktop;
+#[path = "catalog_contract/collection_listening.rs"]
+mod collection_listening;
 #[path = "catalog_contract/ordered_collections.rs"]
 mod ordered_collections;
 #[path = "catalog_contract/working_order.rs"]

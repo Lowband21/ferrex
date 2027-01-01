@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT page,body FROM ferrex.working_order_pages\n               WHERE account_id=$1 AND id=$2 AND page=ANY($3::int[])",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "page",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "body",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "94499841df436a12c6d92bc18c4d554d145f776552c7af2f3bb522c3c73750bf"
+}

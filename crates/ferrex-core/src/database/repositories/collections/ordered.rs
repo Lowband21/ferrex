@@ -4,10 +4,9 @@
 //!
 //! * Manual videos keep the original keys and attribution. Membership writes
 //!   share the definition lock. Extra occurrences fence partial video editors.
-//! * Playlist reads resolve the library and publisher on the server. The old
-//!   playlist, scanner and visibility endpoints remain the only writers of
-//!   those rows. A public audio export still uses catalog_music_audio and the
-//!   existing opt-in. An imported list stays read-only when copied.
+//! * The station repository writes existing manual playlists in place.
+//!   Its revision, owner and projection checks cover both editors. Rules,
+//!   visibility, audience, imports and exports keep their existing writers.
 //! * Before changing a writer, run the ordered_collections contract tests on
 //!   a migrated disposable database. For each visible original ID, compare
 //!   every page at the original revision with the ordered projection. Check
@@ -37,11 +36,16 @@ use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+mod cards;
+
 fn missing() -> MediaError {
     MediaError::NotFound("Collection or target unavailable".into())
 }
 
 struct Header {
+    shared_source: bool,
+    playlist: Option<LibraryPlaylist>,
+    record_listens: bool,
     title: String,
     revision: u64,
     owner: bool,
@@ -60,6 +64,8 @@ async fn header(
     let account = corpus.account_id();
     let row=sqlx::query!(r#"SELECT c.title,c.revision,c.media_scope,c.library_id,
             c.duplicate_policy::text AS "policy!", c.owner_user_id=$2 AS "owner!",
+            c.visibility IN ('shared','public') AS "shared!",
+            coalesce((SELECT p.record_listens FROM ferrex.collection_listening p WHERE p.collection_id=c.id),true) AS "history!",
             (c.kind='dynamic_rule' OR c.definition_engine<>'legacy' OR
              EXISTS(SELECT FROM live_collection_heads WHERE collection_id=c.id)) AS "generated!"
         FROM collection_definitions c WHERE c.id=$1 AND c.owner_type='user'
@@ -75,13 +81,16 @@ async fn header(
         return Err(missing());
     }
     Ok(Header {
+        playlist: None,
         title: row.title,
         revision: row.revision.try_into().map_err(|_| missing())?,
         owner: row.owner,
+        shared_source: row.shared,
         scope: serde_json::from_value(row.media_scope)?,
         library: row.library_id,
         policy: Repository::decode_duplicate_policy(&row.policy)?,
         generated: row.generated,
+        record_listens: row.history,
         access: None,
     })
 }
@@ -254,6 +263,8 @@ fn observation(
     ))
 }
 
+mod home;
+
 impl Repository {
     async fn source_on(
         &self,
@@ -268,7 +279,21 @@ impl Repository {
             }
             Err(error) => Err(error),
             Ok(head) => {
-                let entries = if head.generated {
+                let entries = if head.generated
+                    && let Some(items) = super::album_source::targets_on(
+                        tx, corpus, id, features,
+                    )
+                    .await?
+                {
+                    items
+                        .into_iter()
+                        .map(|target| Row {
+                            id: target.item.0,
+                            target: Some(CollectionTarget::Catalog { target }),
+                            native: false,
+                        })
+                        .collect()
+                } else if head.generated {
                     let source = self.channel_source_on(tx, corpus, id).await?;
                     let ids = source
                         .members
@@ -335,6 +360,24 @@ impl Repository {
         expected_revision: Option<u64>,
         features: CatalogFeatures,
     ) -> Result<bool> {
+        Ok(Self::ordered_source_on(
+            tx,
+            account,
+            id,
+            expected_revision,
+            features,
+        )
+        .await?
+        .0)
+    }
+
+    pub(crate) async fn ordered_source_on(
+        tx: &mut PgConnection,
+        account: Uuid,
+        id: CollectionId,
+        expected_revision: Option<u64>,
+        features: CatalogFeatures,
+    ) -> Result<(bool, String)> {
         let corpus = channel_source::corpus_on(tx, account).await?;
         let head = match header(tx, &corpus, id).await {
             Err(MediaError::NotFound(_)) => {
@@ -345,7 +388,7 @@ impl Repository {
         if expected_revision.is_some_and(|v| v != head.revision) {
             return Err(conflict("collection_order_changed"));
         }
-        Ok(head.access.is_none_or(|a| a.record_listens))
+        Ok((head.record_listens, head.title))
     }
 
     pub async fn ordered_page(
@@ -397,13 +440,14 @@ impl Repository {
             return Err(conflict("collection_page_changed"));
         }
         let observation = observation(&corpus, id, &head, &entries)?;
-        let entries = entries
+        let mut entries = entries
             .into_iter()
             .skip(offset)
             .take(ORDERED_PAGE)
             .map(|row| {
                 let label = row.target.and_then(|t| labels.get(&t));
                 OrderedCollectionEntry {
+                    music: None,
                     id: row.id,
                     catalog_kind: label.and_then(|v| v.catalog_kind.clone()),
                     target: row.target.filter(|_| label.is_some()),
@@ -414,10 +458,14 @@ impl Repository {
                     available: label.is_some_and(|v| v.available),
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        super::listening::describe(tx, &mut entries).await?;
         Ok(OrderedCollectionPage {
+            library_playlist: head.playlist,
+            shared_source: head.shared_source,
             requires_ordered,
             access: head.access,
+            record_listens: head.record_listens,
             collection_id: id,
             revision: head.revision,
             title: head.title,
@@ -470,7 +518,14 @@ impl Repository {
                 _ => {}
             }
         }
-        if targets.len() > ORDERED_BATCH {
+        // Reviewed saves of a whole order, including repeats, are
+        // atomic. Other edit batches retain their smaller operation cap.
+        let maximum = if matches!(request.edits.as_slice(), [Append { .. }]) {
+            ORDERED_COLLECTION_LIMIT
+        } else {
+            ORDERED_BATCH
+        };
+        if targets.len() > maximum {
             return Err(conflict("collection_order_batch_limit"));
         }
         bounded(self.write_ordered(account, id, request, features, targets))
@@ -490,9 +545,20 @@ impl Repository {
         let mut tx = self.authoring_tx().await?;
         Self::authoring_fence_on(&mut tx, account).await?;
         let corpus = channel_source::corpus_on(&mut tx, account).await?;
-        sqlx::query!("SELECT id FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility<>'system' AND kind='manual' AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE", id.0, account)
+        let native=sqlx::query!("SELECT id FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility<>'system' AND kind='manual' AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE", id.0, account)
+                .fetch_optional(&mut *tx).await?;
+        let (head, mut order) = if native.is_some() {
+            (
+                header(&mut tx, &corpus, id).await?,
+                rows(&mut tx, id).await?,
+            )
+        } else {
+            // Take the exact same lock as the station editor. The read
+            // checks library access, the feature gate and the full order.
+            sqlx::query!("SELECT id FROM ferrex.catalog_playlists WHERE id=$1 AND owner_id=$2 AND rule IS NULL AND source_key IS NULL AND missing_since IS NULL FOR UPDATE",id.0,account)
                 .fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
-        let head = header(&mut tx, &corpus, id).await?;
+            playlist(&mut tx, &corpus, features, id, true).await?
+        };
         if !head.owner || head.generated {
             return Err(missing());
         }
@@ -504,7 +570,6 @@ impl Repository {
                 tx.commit().await?;
                 return Ok(receipt)
             }
-        let mut order = rows(&mut tx, id).await?;
         if request.expected_revision != head.revision
             || observation(&corpus, id, &head, &order)? != request.observation
         {
@@ -513,6 +578,24 @@ impl Repository {
         let before = order.iter().map(|r| r.id).collect::<Vec<_>>();
         let mut edits = request.edits;
         match edits.as_slice() {
+            [Replace { members }] => {
+                if members.is_empty()
+                    || members.len() > ORDERED_COLLECTION_LIMIT
+                {
+                    return Err(conflict("collection_order_invalid"));
+                }
+                // A complete replacement can delete every omitted row.
+                // Resolve both sides. Never treat a withheld item as a
+                // deliberate removal or a partially visible preview.
+                for row in &order {
+                    targets.push(row.target.ok_or_else(missing)?);
+                }
+                for entry in members {
+                    if let ReviewedMember::Add(target) = entry {
+                        targets.push(*target);
+                    }
+                }
+            }
             [
                 Copy {
                     source,
@@ -575,12 +658,44 @@ impl Repository {
         } else {
             head.policy
         };
-        let added = apply(&mut order, &edits, policy)?;
+        let added = match edits.as_slice() {
+            [Replace { members }] => {
+                replace_order(&mut order, members, policy)?
+            }
+            _ => apply(&mut order, &edits, policy)?,
+        };
         let mut revision = head.revision;
         if policy != head.policy || order.iter().map(|r| r.id).ne(before) {
-            persist(&mut tx, id, account, &order, &added).await?;
-            let policy = Self::encode_duplicate_policy(policy);
-            sqlx::query!("UPDATE collection_definitions SET duplicate_policy=$2,revision=revision+1,etag=concat('collection:',id::text,':v',revision+1),updated_at=now() WHERE id=$1",id.0,policy).execute(&mut *tx).await?;
+            if let Some(list) = head.playlist {
+                let entries = order
+                    .iter()
+                    .map(|entry| {
+                        let Some(CollectionTarget::Catalog { target }) =
+                            entry.target
+                        else {
+                            return Err(missing());
+                        };
+                        if target.library != list.library {
+                            return Err(missing());
+                        }
+                        Ok((entry.id, target.item))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                PostgresCatalogRepository::commit_playlist_order_on(
+                    &mut tx,
+                    account,
+                    list.library,
+                    id.0,
+                    head.revision,
+                    &entries,
+                    &added,
+                )
+                .await?;
+            } else {
+                persist(&mut tx, id, account, &order, &added).await?;
+                let policy = Self::encode_duplicate_policy(policy);
+                sqlx::query!("UPDATE collection_definitions SET duplicate_policy=$2,revision=revision+1,etag=concat('collection:',id::text,':v',revision+1),updated_at=now() WHERE id=$1",id.0,policy).execute(&mut *tx).await?;
+            }
             revision += 1;
         }
         let receipt = OrderedCollectionReceipt {
@@ -594,6 +709,47 @@ impl Repository {
         tx.commit().await?;
         Ok(receipt)
     }
+}
+
+// Retained entries are addressed by ID, including two copies of the
+// same target. Apply the usual duplicate and legacy-video rules only to
+// additions. Reassemble in linear time, including large playlists.
+fn replace_order(
+    rows: &mut Vec<Row>,
+    members: &[ReviewedMember],
+    policy: CollectionDuplicatePolicy,
+) -> Result<Vec<Uuid>> {
+    let mut keep = HashSet::new();
+    let mut targets = Vec::new();
+    for member in members {
+        match member {
+            ReviewedMember::Keep(id) if !keep.insert(*id) => {
+                return Err(conflict("collection_entry_changed"));
+            }
+            ReviewedMember::Keep(_) => {}
+            ReviewedMember::Add(target) => targets.push(*target),
+        }
+    }
+    rows.retain(|r| keep.contains(&r.id));
+    if rows.len() != keep.len() {
+        return Err(conflict("collection_entry_changed"));
+    }
+    let added = if targets.is_empty() {
+        vec![]
+    } else {
+        apply(rows, &[OrderedCollectionEdit::Append { targets }], policy)?
+    };
+    let mut by_id =
+        rows.drain(..).map(|r| (r.id, r)).collect::<HashMap<_, _>>();
+    let mut next = added.iter();
+    for member in members {
+        let id = match member {
+            ReviewedMember::Keep(id) => id,
+            ReviewedMember::Add(_) => next.next().ok_or_else(missing)?,
+        };
+        rows.push(by_id.remove(id).ok_or_else(missing)?);
+    }
+    Ok(added)
 }
 
 fn apply(
@@ -611,7 +767,7 @@ fn apply(
         let targets = match edit {
             Save { target } => std::slice::from_ref(target),
             Append { targets } => targets,
-            Copy { .. } | UndoAdditions { .. } => {
+            Copy { .. } | UndoAdditions { .. } | Replace { .. } => {
                 return Err(conflict(
                     "collection_order_single_operation_required",
                 ));
@@ -756,6 +912,12 @@ async fn playlist(
             },
         }),
     };
+    let origin = LibraryPlaylist {
+        library,
+        imported: list.owner_id.is_none(),
+        smart: list.rule.is_some(),
+        owned: list.owner_id == Some(account),
+    };
     let entries = if !include_entries {
         Vec::new()
     } else if let Some(rule) = list.rule {
@@ -775,12 +937,18 @@ async fn playlist(
     };
     Ok((
         Header {
+            playlist: Some(origin),
+            shared_source: false,
+            record_listens: access.is_none_or(|a| a.record_listens),
             access,
             title: list.title,
             revision: list.revision.try_into().map_err(|_| missing())?,
-            owner: false,
-            generated: true,
-            scope: CollectionMediaScope::All,
+            owner: origin.owned,
+            generated: origin.imported || origin.smart,
+            scope: CollectionMediaScope::Library {
+                library_id: library,
+                media_types: vec![],
+            },
             policy: CollectionDuplicatePolicy::KeepAll,
             library: Some(library.0),
         },
@@ -795,12 +963,23 @@ impl Repository {
         after: Option<Uuid>,
         features: CatalogFeatures,
     ) -> Result<Vec<OrderedCollectionSummary>> {
+        self.ordered_directory_page(account, after, features, false)
+            .await
+    }
+
+    pub async fn ordered_directory_page(
+        &self,
+        account: Uuid,
+        after: Option<Uuid>,
+        features: CatalogFeatures,
+        include_cards: bool,
+    ) -> Result<Vec<OrderedCollectionSummary>> {
         bounded(async {
             let mut tx=self.authoring_tx().await?;
             let corpus=channel_source::corpus_on(&mut tx,account).await?;
             let libraries=corpus.library_ids().iter().map(|l|l.0).collect::<Vec<_>>();
             let values=sqlx::query!(r#"WITH choices AS (
-                SELECT c.id,c.title,c.revision,c.media_scope,c.owner_user_id=$1 AS mine,
+                SELECT c.id,c.title,c.revision,c.media_scope,c.owner_user_id=$1 AS mine,NULL::uuid AS legacy,
                   c.presentation='playlist' AS playlist,false AS imported,
                   c.kind='dynamic_rule' OR c.definition_engine<>'legacy' OR EXISTS(SELECT FROM live_collection_heads h WHERE h.collection_id=c.id) AS smart
                 FROM collection_definitions c
@@ -809,20 +988,23 @@ impl Repository {
                   AND collection_visible_to(c,$1) AND (c.library_id IS NULL OR c.library_id=ANY($2))
                   AND NOT EXISTS(SELECT FROM ferrex.catalog_playlists p WHERE p.id=c.id)
                 UNION ALL
-                SELECT p.id,p.name,p.revision,NULL::jsonb,false,true,p.source_key IS NOT NULL,p.rule IS NOT NULL
+                SELECT p.id,p.name,p.revision,NULL::jsonb,coalesce(p.owner_id=$1,false),l.id,true,p.source_key IS NOT NULL,p.rule IS NOT NULL
                 FROM ferrex.libraries l CROSS JOIN LATERAL ferrex.readable_playlists($1,l.id) p
                 WHERE l.id=ANY($2) AND (($3 AND l.library_type='music') OR ($4 AND l.library_type='mixed_video'))
                   AND NOT EXISTS (SELECT FROM collection_definitions c WHERE c.id=p.id)
                   AND NOT EXISTS (SELECT FROM ferrex.catalog_playlists other WHERE other.id=p.id AND other.library_id<>l.id)
-            ) SELECT id AS "id!",title AS "title!",revision AS "revision!",media_scope AS "scope?",mine AS "mine!",playlist AS "playlist!",imported AS "imported!",smart AS "smart!"
+            ) SELECT id AS "id!",title AS "title!",revision AS "revision!",media_scope AS "scope?",mine AS "mine!",legacy AS "legacy?",playlist AS "playlist!",imported AS "imported!",smart AS "smart!"
               FROM choices WHERE ($5::uuid IS NULL OR id>$5) ORDER BY id LIMIT $6"#,
                 account,&libraries,features.music,features.anime,after,ORDERED_PAGE as i64).fetch_all(&mut *tx).await?;
-            tx.commit().await?;
-            values.into_iter().map(|v|Ok(OrderedCollectionSummary{
+            let mut page=values.into_iter().map(|v|Ok(OrderedCollectionSummary{card:None,
                 collection_id:CollectionId(v.id),title:v.title,revision:v.revision.try_into().map_err(|_|missing())?,
-                editable:v.mine&&!v.smart,playlist:v.playlist,imported:v.imported,smart:v.smart,
+                library_playlist:v.legacy.map(LibraryId),owned:Some(v.mine),
+                editable:v.mine&&!v.smart&&!v.imported,playlist:v.playlist,imported:v.imported,smart:v.smart,
                 scope:v.scope.map(serde_json::from_value).transpose()?.unwrap_or_default(),
-            })).collect()
+            })).collect::<Result<Vec<_>>>()?;
+            if include_cards && features.music{cards::fill(&mut tx,&corpus,features,&mut page).await?;}
+            tx.commit().await?;
+            Ok(page)
         }).await
     }
 }

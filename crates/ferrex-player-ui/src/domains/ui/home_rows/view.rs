@@ -96,7 +96,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
     let rows = runtime::service_rows(state, snapshot);
     let service_count = rows.len();
     for (section, measured) in rows.into_iter().zip(&sections) {
-        let geometry = row_geometry(state, section.kind);
+        let geometry = section_geometry(state, section);
         if measured.top + measured.height < viewport.start - measured.height
             || measured.top > viewport.end + measured.height
         {
@@ -110,7 +110,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
             + if section.kind == HomeRowKind::Channels {
                 0
             } else {
-                occurrences.len()
+                section.displayed_len()
             };
         let display_state = runtime::display_state(state, section);
         if display_state == HomeRowState::Ready && total > 0 {
@@ -158,6 +158,27 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                                     .into(),
                                 );
                             }
+                        };
+                        use ferrex_core::api::types::home::HomeSlot;
+                        let ordinal = match section.slot(ordinal)? {
+                            HomeSlot::Catalog(at) => {
+                                let qualified =
+                                    super::super::catalog::attached_card(
+                                        state,
+                                        section,
+                                        at,
+                                        runtime::row_key(&section.row_key),
+                                    );
+                                return Some(
+                                    container(qualified.unwrap_or_else(|| {
+                                        Space::new().into()
+                                    }))
+                                    .width(geometry.card_width)
+                                    .height(geometry.card_height)
+                                    .into(),
+                                );
+                            }
+                            HomeSlot::Video(at) => at,
                         };
                         let (occurrence, item) = occurrences.get(ordinal)?;
                         let display = if preview
@@ -352,6 +373,26 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
     .into();
     geometry::observe_desktop(state, channels, media, rails, scroll)
 }
+pub(super) fn section_geometry(
+    state: &State,
+    row: &ferrex_core::api::types::home::HomeRow,
+) -> SurfaceGeometry {
+    let mut geometry = row_geometry(state, row.kind);
+    if row.items.is_empty()
+        && !row.catalog_entries().is_empty()
+        && row
+            .catalog_entries()
+            .iter()
+            .all(|item| item.summary.kind.starts_with("music."))
+    {
+        let layout = &state.domains.ui.state.scaled_layout;
+        let delta = layout.poster_height - layout.poster_width;
+        geometry.card_height -= delta;
+        geometry.row_height -= delta;
+    }
+    geometry
+}
+
 pub(super) fn row_geometry(
     state: &State,
     kind: HomeRowKind,

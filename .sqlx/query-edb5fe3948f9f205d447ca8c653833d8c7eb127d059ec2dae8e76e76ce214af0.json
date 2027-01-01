@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM ferrex.catalog_playlists WHERE id=$1 AND owner_id=$2 AND rule IS NULL AND source_key IS NULL AND missing_since IS NULL FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "edb5fe3948f9f205d447ca8c653833d8c7eb127d059ec2dae8e76e76ce214af0"
+}

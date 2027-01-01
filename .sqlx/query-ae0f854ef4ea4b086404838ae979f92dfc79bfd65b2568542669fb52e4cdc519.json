@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.collection_listening(collection_id,record_listens,libraries,last_change,last_digest)\n                            VALUES($1,$2,$3,$4,$5)\n                            ON CONFLICT(collection_id) DO UPDATE SET record_listens=excluded.record_listens,\n                            libraries=excluded.libraries,last_change=excluded.last_change,last_digest=excluded.last_digest",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "UuidArray",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae0f854ef4ea4b086404838ae979f92dfc79bfd65b2568542669fb52e4cdc519"
+}

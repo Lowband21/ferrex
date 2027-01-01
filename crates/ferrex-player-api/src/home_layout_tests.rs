@@ -34,6 +34,51 @@ fn token(owner: Uuid, bearer: &str) -> AuthToken {
         scope: Default::default(),
     }
 }
+#[test]
+fn mixed_collection_keeps_occurrences_and_rejects_unbound_cards() {
+    use ferrex_core::api::types::catalog::{ItemId, ItemRef, Summary};
+    let read = request();
+    let mut row = wire(&read).rows.remove(0);
+    let summary = Summary {
+        target: ItemRef {
+            library: LibraryId(Uuid::from_u128(5)),
+            item: ItemId::generate(),
+        },
+        kind: "music.release".into(),
+        title: "Album".into(),
+        available: true,
+        revision: 8,
+        cover_revision: Some(3),
+        byline: None,
+        gap_from: None,
+    };
+    if let Some(HomeRowSource::Collection { catalog, .. }) = &mut row.source {
+        for position in [0, 2] {
+            catalog.push(HomeCatalogEntry {
+                position,
+                summary: summary.clone(),
+            });
+        }
+    }
+    assert_eq!(row.displayed_len(), 3);
+    assert!(row.valid_catalog(3));
+    assert!(!row.valid_catalog(2));
+    assert_eq!(row.slot(0), Some(HomeSlot::Catalog(0)));
+    assert_eq!(row.slot(1), Some(HomeSlot::Video(0)));
+    assert_eq!(row.slot(2), Some(HomeSlot::Catalog(1)));
+    assert_eq!(row.slot(3), None);
+    let roundtrip: HomeRow =
+        serde_json::from_value(serde_json::to_value(&row).unwrap()).unwrap();
+    assert!(roundtrip.valid_catalog(3));
+    row.definition_revision = Some("11".into());
+    assert!(!row.valid_catalog(3));
+    row.definition_revision = Some("12".into());
+    if let Some(HomeRowSource::Collection { catalog, .. }) = &mut row.source {
+        catalog[1].position = 0;
+    }
+    assert!(!row.valid_catalog(3));
+}
+
 fn wire(request: &HomeLayoutReadRequest) -> HomeResponse {
     let collection_id = CollectionId(Uuid::from_u128(6));
     let now = chrono::Utc::now();
@@ -74,6 +119,7 @@ fn wire(request: &HomeLayoutReadRequest) -> HomeResponse {
                 can_copy: false,
                 unavailable_reason: None,
                 source: Some(HomeRowSource::Collection {
+                    catalog: Vec::new(),
                     collection_id,
                     definition_revision: 12,
                     rule_hash: Some("accepted-rule".into()),
@@ -1324,11 +1370,23 @@ async fn home_write_fresh_admission_preserves_complete_rows_and_private_proof()
         .prepare_home_layout_v2(&current, command.clone())
         .unwrap();
     let pending = client.submit_home_layout_v2(prepared.clone());
+    let place = client.change_home_source(
+        &current,
+        HomeSourceAction::Place {
+            id: CollectionId::new(),
+            index: 1,
+            mutation: Uuid::now_v7(),
+        },
+    );
     client
         .set_token(Some(token(Uuid::from_u128(77), "foreign")))
         .await;
     assert_eq!(
         pending.await.unwrap_err().delivery,
+        PersonalDelivery::NotDispatched
+    );
+    assert_eq!(
+        place.await.unwrap_err().delivery,
         PersonalDelivery::NotDispatched
     );
     assert!(client.prepare_home_layout_v2(&current, command).is_err());

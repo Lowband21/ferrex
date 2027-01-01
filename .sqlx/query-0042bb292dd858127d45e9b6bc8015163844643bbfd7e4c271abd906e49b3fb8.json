@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.title,c.revision,c.visibility,c.library_id,\n       coalesce(p.record_listens,true) AS \"history!\",\n       coalesce(p.libraries,'{}') AS \"enabled!\",\n       p.last_change AS \"change?\",p.last_digest AS \"digest?\",\n       (SELECT count(*) FROM ferrex.ordered_collection_entries e WHERE e.collection_id=c.id) AS \"entries!\"\n  FROM ferrex.collection_definitions c\n  LEFT JOIN ferrex.collection_listening p ON p.collection_id=c.id\n WHERE c.id=$1 AND c.owner_user_id=$2 AND c.owner_type='user' AND c.deleted_at IS NULL\n   AND c.archived_at IS NULL AND c.kind='manual' AND c.source='manual' AND c.definition_engine='legacy'\n   AND c.visibility<>'system'\n   AND NOT EXISTS(SELECT FROM ferrex.catalog_playlists old WHERE old.id=c.id)\n FOR UPDATE OF c\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "visibility",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "history!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "enabled!",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 6,
+        "name": "change?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "digest?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "entries!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      null,
+      null,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "0042bb292dd858127d45e9b6bc8015163844643bbfd7e4c271abd906e49b3fb8"
+}

@@ -615,6 +615,8 @@ fn view_signed_in_or_away<'a>(
     let with_collection_save =
         ui::collections::view::compose(state, with_collection_save);
     let with_collection_save =
+        ui::home_rows::placement::compose(state, with_collection_save);
+    let with_collection_save =
         ui::bulk_watch::compose(state, with_collection_save);
     let with_collection_save =
         ui::connections::compose(state, with_collection_save);

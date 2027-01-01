@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- The page has been filtered for the requesting account. Only enrich\n-- available Music items in this page. The key is the occurrence index.\nSELECT q.occurrence AS \"occurrence!\", i.revision AS \"revision!\",\n       a.revision AS \"cover?\",\n       left(coalesce(n.notes#>>'{music,artists,0}',n.notes#>>'{music,album_artists,0}'),256) AS \"artist?\",\n       left(n.notes#>>'{music,album}',256) AS \"album?\",\n       n.notes#>>'{music,duration_ms}' AS \"tag_ms?\",\n       audio.duration_ms AS \"duration_ms?\"\n  FROM unnest($1::uuid[],$2::uuid[],$3::uuid[]) q(lib,item,occurrence)\n  JOIN ferrex.catalog_items i ON i.library_id=q.lib AND i.id=q.item AND i.family='music'\n  JOIN ferrex.libraries l ON l.id=q.lib AND l.enabled AND l.library_type='music'\n      AND l.private_owner_id IS NULL\n  LEFT JOIN ferrex.catalog_artwork a ON a.library_id=q.lib AND a.item_id=q.item AND a.slot='cover'\n  LEFT JOIN ferrex.catalog_display_notes n ON n.library_id=q.lib AND n.item_id=q.item\n  LEFT JOIN ferrex.catalog_music_audio audio ON audio.library_id=q.lib AND audio.id=q.item\n      AND i.kind='music.recording' AND n.notes#>>'{music,duration_ms}' IS NULL\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "occurrence!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "cover?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "artist?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "album?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "tag_ms?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "duration_ms?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      null,
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "2537431edd69982311235fdad7e58b558397632114273e835df4680a6396257f"
+}

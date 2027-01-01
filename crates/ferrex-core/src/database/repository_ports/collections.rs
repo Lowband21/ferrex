@@ -33,6 +33,9 @@ use crate::error::{MediaError, Result};
 /// Current authorized Home window, not a full collection/channel membership token.
 #[derive(Debug, Clone)]
 pub struct CollectionSourceSnapshot {
+    /// The video window omits qualified catalog targets or repeated
+    /// occurrences. Read the canonical order on clients that support it.
+    pub requires_ordered_window: bool,
     pub collection_id: CollectionId,
     pub title: String,
     pub definition_revision: u64,

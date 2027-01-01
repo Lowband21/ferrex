@@ -862,6 +862,9 @@ async fn catalog_music_provider_pages(pool: PgPool) -> Result<()> {
     music_provider(pool, MusicCase::Pages).await
 }
 
+#[path = "fixtures/audio_collection.rs"]
+mod audio_collection;
+
 #[path = "fixtures/room_console.rs"]
 mod room_console;
 
@@ -1267,15 +1270,28 @@ async fn music_provider(pool: PgPool, case: MusicCase) -> Result<()> {
         }
         assert!(set(plain, 2, "public", Some(true)).await);
         assert!(set(live, 2, "public", Some(true)).await);
+        let collection = audio_collection::prepare(
+            &pool,
+            plain,
+            library,
+            song,
+            LibraryId(ids[1]),
+        )
+        .await?;
+        assert_eq!(fetch(collection.0).await["error"]["code"], 70);
+        audio_collection::publish(&console, collection, library, true).await;
         let visible = metadata(
             console.server.get(&path("getPlaylists", "")).await.json(),
         );
         let index = visible["playlists"]["playlist"].as_array().unwrap();
-        assert_eq!(index.len(), 3);
+        assert_eq!(index.len(), 4);
+        assert!(index.iter().any(
+            |p| p["id"] == collection.0.to_string() && p["songCount"] == 3
+        ));
         assert!(index.iter().any(|p| p["id"] == list));
         assert!(index.iter().all(|p| p["name"] != "Inside Ferrex"));
         assert_eq!(fetch(other).await["error"]["code"], 70);
-        for (id, count) in [(plain, 2001usize), (live, 1)] {
+        for (id, count) in [(plain, 2001usize), (live, 1), (collection.0, 3)] {
             let detail = fetch(id).await;
             let selected = &detail["playlist"];
             assert_eq!(selected["owner"], "ferrex");
@@ -1295,7 +1311,9 @@ async fn music_provider(pool: PgPool, case: MusicCase) -> Result<()> {
             assert!(!set(plain, 3, "public", Some(false)).await);
             assert!(!set(live, 3, "private", None).await);
             assert!(!set(live, 4, "public", None).await);
-            for id in [plain, live] {
+            audio_collection::publish(&console, collection, library, false)
+                .await;
+            for id in [plain, live, collection.0] {
                 assert_eq!(fetch(id).await["error"]["code"], 70);
             }
             let returned = metadata(
@@ -1303,7 +1321,7 @@ async fn music_provider(pool: PgPool, case: MusicCase) -> Result<()> {
             );
             assert_eq!(returned["playlists"], lists["playlists"]);
         }
-        json!({"import":list,"fixed":plain,"smart":live})
+        json!({"import":list,"fixed":plain,"smart":live,"collection":collection.0})
     };
     let stream = path("stream", &format!("id={item}&format=raw"));
     let response = console
@@ -1507,8 +1525,11 @@ async fn music_provider(pool: PgPool, case: MusicCase) -> Result<()> {
             let request = json!({"url":url.as_str(),"key":made.key,"item":item,"lists":exported});
             pipe.write_all(request.to_string().as_bytes()).await?;
             drop(pipe);
+            // The upstream client asks for lyrics one song at a time,
+            // including a second pass through an entire album. Bound the
+            // complete exercise separately from an individual request.
             let outcome = tokio::time::timeout(
-                std::time::Duration::from_secs(90),
+                std::time::Duration::from_secs(300),
                 check.wait(),
             )
             .await??;

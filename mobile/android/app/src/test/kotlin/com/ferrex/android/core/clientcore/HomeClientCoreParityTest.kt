@@ -289,6 +289,7 @@ class HomeClientCoreParityTest {
     }
 
     private fun row(row: AndroidRow) = HomeRow(
+        catalog = emptyList(),
         rowKey = row.row_key,
         rowType = when (row.kind) {
             HomeRowKind.ContinueWatching -> HomeRowType.CONTINUE_WATCHING

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.library_id AS \"library!\",d.title,d.revision,d.definition_engine\n  FROM ferrex.collection_definitions d\n  JOIN ferrex.libraries l ON l.id=d.library_id AND l.enabled\n       AND l.private_owner_id IS NULL AND l.library_type='music'\n WHERE d.id=$1 AND d.definition_engine IN ('music_added_v1','music_released_v1')\n   AND d.deleted_at IS NULL AND d.archived_at IS NULL\n   AND ferrex.collection_visible_to(d,$2) AND ferrex.content_account_can_read_library($2,l.id)\n FOR SHARE OF d\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "definition_engine",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d5d04b43ab6d7d634ab47b214a1fbcc115ab132fb8bfa1ec28083929ed0e6cec"
+}

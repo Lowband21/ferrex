@@ -14,6 +14,7 @@ from importlib import import_module
 from importlib.metadata import version
 import json
 import logging
+from time import monotonic
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -21,6 +22,14 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from libopensonic import AsyncConnection, Extensions
+
+
+_started = monotonic()
+
+
+def report(step):
+    # Only report named stages. URLs and provider exceptions can include keys.
+    print(f"{monotonic() - _started:.2f}s {step}", flush=True)
 
 
 async def verify():
@@ -40,7 +49,7 @@ async def verify():
         assert await client.ping()
         extensions = await client.get_open_subsonic_extensions()
         assert any(v.name == Extensions.SONG_LYRICS for v in extensions)
-        print("Provider authenticated and discovered lyrics")
+        report("Provider authenticated and discovered lyrics")
         artists = await client.get_artists()
         assert artists.index and any(row.artist for row in artists.index)
         albums = await client.get_album_list2(ltype="alphabeticalByArtist", size=500, offset=0)
@@ -65,7 +74,7 @@ async def verify():
         assert tail.duration == 2 and tail.suffix == "flac"
         sheets = await client.get_lyrics_by_song_id(tail.id)
         assert len(sheets) == 2 and all(sheet.synced for sheet in sheets)
-        print("Provider paged 503 distinct tracks including two disc intervals and two lyric sheets")
+        report("Provider paged 503 distinct tracks including two disc intervals and two lyric sheets")
         song = await client.get_song(fixture["item"])
         assert song.title == "Here" and song.album_id and song.cover_art
         art = await client.get_cover_art(song.cover_art)
@@ -78,11 +87,11 @@ async def verify():
         lines = await client.get_lyrics_by_song_id(song.id)
         assert lines and lines[0].synced
         playlists = await client.get_playlists()
-        # The key still sees the imported file. Only the two explicitly
-        # published lists can cross the provider boundary alongside it.
+        # The key sees an import, two opted-in playlists and the authorized
+        # audio subset of a published collection.
         visible = fixture["lists"]
         assert {p.id for p in playlists} == set(visible.values())
-        for kind, quantity in (("import", 2), ("fixed", 2001), ("smart", 503)):
+        for kind, quantity in (("import", 2), ("fixed", 2001), ("smart", 503), ("collection", 3)):
             playlist = await client.get_playlist(visible[kind])
             order = [row.id for row in playlist.entry]
             assert len(order) == quantity
@@ -90,7 +99,7 @@ async def verify():
                 assert set(order) == ids
             else:
                 assert order == [song.id] * quantity
-        print("Provider resolved cover, album, artist, lyrics and repeated playlist entries")
+        report("Provider resolved cover, album, artist, lyrics and repeated playlist entries")
         async with aiohttp.ClientSession(trust_env=False) as session:
             for fmt in [None, "raw"]:
                 url, _ = client.get_stream_url(song.id, tformat=fmt, estimate_length=True)
@@ -100,7 +109,7 @@ async def verify():
                     url, headers={"Range": "bytes=0-3"}, allow_redirects=False
                 ) as stream:
                     assert stream.status == 206 and await stream.read() == b"fLaC"
-        print("Provider playback and raw seek passed")
+        report("Provider playback and raw seek passed")
     finally:
         await client.cleanup()
     if len(sys.argv) > 1:
@@ -174,16 +183,23 @@ async def verify_provider(fixture, origin, folder):
         await provider.handle_async_init()
         assert [a async for a in provider.get_library_artists()]
         assert [a async for a in provider.get_library_albums()]
-        songs = [s async for s in provider.get_library_tracks()]
+        report("Music Assistant opened its library and album index")
+        songs = []
+        async for song in provider.get_library_tracks():
+            songs.append(song)
+            if len(songs) in {1, 100, 250, 500}:
+                report(f"Music Assistant read {len(songs)} tracks with metadata")
         assert len(songs) == len({s.item_id for s in songs}) == 503
         await asyncio.gather(*jobs)
         assert levels[fixture["item"]][0] == -14.5
-        print("Music Assistant 2.10.15 provider parsed 503 tracks and delivered ReplayGain")
+        report("Music Assistant 2.10.15 provider parsed 503 tracks and delivered ReplayGain")
         track = await provider.get_track(fixture["item"])
         assert track.name == "Here" and track.album and track.artists and track.metadata.lrc_lyrics
         assert await provider.get_artist(track.artists[0].item_id)
         assert await provider.get_album(track.album.item_id)
+        report("Music Assistant resolved the recording, artist and release")
         assert await provider.get_album_tracks(track.album.item_id)
+        report("Music Assistant read the full album")
         results = await provider.search("Here", [MediaType.TRACK])
         assert any(t.item_id == track.item_id for t in results.tracks)
         image = await provider.resolve_image(next(iter(track.metadata.images)).path)
@@ -191,10 +207,11 @@ async def verify_provider(fixture, origin, folder):
         playlists = [p async for p in provider.get_library_playlists()]
         visible = fixture["lists"]
         assert {p.item_id for p in playlists} == set(visible.values())
-        for kind, count in (("import", 2), ("fixed", 2001), ("smart", 503)):
+        for kind, count in (("import", 2), ("fixed", 2001), ("smart", 503), ("collection", 3)):
             # This provider consumes one complete response. Check every
             # numbered occurrence, including duplicates across chunks.
             rows = await provider.get_playlist_tracks(visible[kind])
+            report(f"Music Assistant read the {kind} list ({len(rows)} entries)")
             assert [row.position for row in rows] == list(range(1, count + 1))
             assert not await provider.get_playlist_tracks(visible[kind], page=1)
             ids = [row.item_id for row in rows]
@@ -202,7 +219,7 @@ async def verify_provider(fixture, origin, folder):
                 assert set(ids) == {s.item_id for s in songs}
             else:
                 assert ids == [track.item_id] * count
-        print("Music Assistant read one M3U, 2001 repeated entries and 503 live rule results")
+        report("Music Assistant read an M3U, 2001 repeated entries, 503 live rule results and the authorized part of a mixed collection")
         tail = next(s for s in songs if s.name == "Tail interval")
         tail = await provider.get_track(tail.item_id)
         assert tail.duration == 2 and tail.metadata.lrc_lyrics
@@ -214,7 +231,7 @@ async def verify_provider(fixture, origin, folder):
                 assert stream.scheme == "http" and stream.netloc == origin.netloc
                 async with session.get(str(details.path), headers={"Range": "bytes=0-3"}, allow_redirects=False) as response:
                     assert response.status == 206 and await response.read() == b"fLaC"
-        print("Music Assistant provider search, credits, artwork, timed lyrics, repeated entries and disc seeking passed")
+        report("Music Assistant provider search, credits, artwork, timed lyrics, repeated entries and disc seeking passed")
     finally:
         await asyncio.gather(*jobs)
         if getattr(provider, "conn", None):

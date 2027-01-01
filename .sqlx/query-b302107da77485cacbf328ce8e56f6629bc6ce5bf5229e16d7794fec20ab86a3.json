@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_playlist_entries e SET position=(s.ord-1)::integer\n            FROM unnest($3::uuid[]) WITH ORDINALITY AS s(id,ord)\n            WHERE e.library_id=$1 AND e.playlist_id=$2 AND e.id=s.id\n              AND e.position<>s.ord-1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b302107da77485cacbf328ce8e56f6629bc6ce5bf5229e16d7794fec20ab86a3"
+}

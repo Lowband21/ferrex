@@ -28,6 +28,19 @@ pub struct CatalogOverview {
     /// surrounding titles through the same viewer-scoped Children request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub siblings: Option<CatalogSiblingWindow>,
+    /// Unique series occurrence of the current episode in the selected order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_order: Option<CatalogEpisodeOrder>,
+}
+
+/// A direct episode start may continue only from a unique occurrence
+/// in the viewer's selected series order. This grants no media access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogEpisodeOrder {
+    pub parent: ItemId,
+    pub revision: i64,
+    pub position: u32,
+    pub scheme: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +111,27 @@ impl CatalogOverview {
             })
             && self.watched <= self.episodes.saturating_add(self.films)
             && self.duration_ms != Some(0)
+            && self.episode_order.as_ref().is_none_or(|place| {
+                let mut series =
+                    self.parents.iter().filter(|p| p.kind == "tv.series");
+                summary.kind == "tv.episode"
+                    && place.revision >= 0
+                    && i32::try_from(place.position).is_ok()
+                    && matches!(
+                        place.scheme.as_str(),
+                        "story"
+                            | "episode"
+                            | "absolute"
+                            | "broadcast"
+                            | "disc"
+                            | "release"
+                            | "chronological"
+                    )
+                    && series
+                        .next()
+                        .is_some_and(|p| p.target.item == place.parent)
+                    && series.next().is_none()
+            })
             && self.siblings.is_none_or(|place| {
                 let kind = match summary.kind.as_str() {
                     "tv.episode" => "tv.season",

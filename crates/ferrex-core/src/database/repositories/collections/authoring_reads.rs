@@ -289,6 +289,7 @@ impl PostgresCollectionRepository {
             check_scope(&query, &current)?;
             let items = if let Some(limit) = limit { super::browse_query::members_on(&mut tx, &current, &query).await?.into_iter().take(limit as usize).collect::<Vec<_>>() } else { vec![] };
             let snapshot = CollectionSourceSnapshot {
+                requires_ordered_window: false,
                 collection_id: id,
                 title: row.title,
                 definition_revision: row.revision as u64,

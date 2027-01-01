@@ -135,6 +135,8 @@ internal fun TvHomeContent(
     homeHeaderKeys: List<String> = emptyList(),
     /** Shelves per Home window: the TV's rows-on-Home choice. */
     rows: Int = TvRowDensity.DefaultRows,
+    placedLibraries: com.ferrex.android.ui.home.PersonalLibraries? = null,
+    onPlacedTitle: (com.ferrex.connectivity.CatalogTitle, Boolean) -> Unit = { _, _ -> },
 ) {
     val renderedHome = homeFeature ?: previewHomeRows(continueState, shelves)
     // Rail moves record focus on every D-pad step; only a change of focused surface affects Home's
@@ -184,7 +186,7 @@ internal fun TvHomeContent(
             if (statusVisible) add("home-service-status")
             renderedHome.rows.forEach { row ->
                 // Only rows with a focus target: a row's header takes no focus, so a row with no cards is passive.
-                if (row.surfaceKey in channelSurfaces || row.items.isNotEmpty() ||
+                if (row.surfaceKey in channelSurfaces || row.items.isNotEmpty() || row.catalog.isNotEmpty() ||
                     row.kind == HomeRowKind.ContinueWatching &&
                     (row.continueState.status == ContinueWatchingStatus.Empty ||
                         row.continueState.status is ContinueWatchingStatus.ErrorRetryable)
@@ -205,7 +207,7 @@ internal fun TvHomeContent(
                 // whole pitches. The Channels row keeps its own, taller geometry, and a shelf with no items
                 // is only its header line, so both keep their own height as before rows.
                 val channelsRow = row.kind == HomeRowKind.Channels && channelRows[row.key] != null
-                val pitchAligned = !channelsRow && (row.kind == HomeRowKind.ContinueWatching || row.items.isNotEmpty())
+                val pitchAligned = !channelsRow && (row.kind == HomeRowKind.ContinueWatching || row.items.isNotEmpty() || row.catalog.isNotEmpty())
                 TvHomeViewportSection(row.surfaceKey, shelfLayout, pitchAligned = pitchAligned) {
                     val onDetails: (TvPosterEntry) -> Unit = { entry ->
                         when {
@@ -257,6 +259,7 @@ internal fun TvHomeContent(
                         // Only the actual collection destination can expose See all; no fixture route is promoted.
                         TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
                             preferred == row.surfaceKey, onDetails, onConnections = links,
+                            placedLibraries = placedLibraries, onPlacedTitle = onPlacedTitle,
                             onSeeAll = homeActions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }
                                 ?.let { openRow -> { openRow(row.key) } },
                             listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() })
@@ -621,6 +624,23 @@ internal fun ContinueWatchingSection(
     }
 }
 
+internal fun tvHomePosterEntries(row: HomeFeatureRow): List<TvPosterEntry> {
+    val entries = row.items.map { it.toHomePosterEntry() }.toMutableList()
+    // Positions are in the complete row. The core rejects duplicate,
+    // unsorted and out-of-range slots before anything reaches the UI.
+    for (slot in row.catalog) {
+        val title = slot.title
+        val position = slot.position.toInt()
+        if (position > entries.size) return emptyList()
+        entries.add(position, TvPosterEntry(
+            "catalog/${title.target.library}/${title.target.item}",
+            title.title, title.byline.orEmpty(), null, null, null, null,
+            placed = title,
+        ))
+    }
+    return entries
+}
+
 @Composable
 internal fun TvShelfSection(
     shelf: HomeFeatureRow,
@@ -634,8 +654,10 @@ internal fun TvShelfSection(
     /** See all, as the last card of the rail. A row with no cards has no rail, so no See all. */
     onSeeAll: (() -> Unit)? = null,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+    placedLibraries: com.ferrex.android.ui.home.PersonalLibraries? = null,
+    onPlacedTitle: (com.ferrex.connectivity.CatalogTitle, Boolean) -> Unit = { _, _ -> },
 ) {
-    val entries = remember(shelf.items) { shelf.items.map { it.toHomePosterEntry() } }
+    val entries = remember(shelf.items, shelf.catalog) { tvHomePosterEntries(shelf) }
     Column(verticalArrangement = Arrangement.spacedBy(LocalTvRowMetrics.current?.headingGap?.tvPx() ?: TvCompactGeometry.homeHeadingGap)) {
         // Rows with cards keep their description off Home; a row without them says why on its header.
         TvHomeRowHeader(shelf.title, note = shelf.subtitle.takeIf { entries.isEmpty() })
@@ -649,7 +671,21 @@ internal fun TvShelfSection(
             focusRestorer = focusRestorer,
             surfaceKey = shelfSurfaceKey(shelf),
             autoFocus = autoFocus,
-            onSelect = onSelect,
+            onSelect = { entry -> entry.placed?.let { onPlacedTitle(it, false) } ?: onSelect(entry) },
+            enabled = { entry -> entry.placed?.let { title ->
+                placedLibraries?.screen?.browseLibraries?.any { it.id == title.target.library && !it.isPrivate } == true
+            } ?: true },
+            placedLibraries = placedLibraries,
+            onRemoteKey = { entry, key ->
+                val title = entry.placed
+                val play = key.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY ||
+                    key.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                if (title != null && (play || key.keyCode == android.view.KeyEvent.KEYCODE_INFO)) {
+                    if (key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0)
+                        onPlacedTitle(title, play)
+                    true
+                } else false
+            },
             wide = false,
             listState = listState,
             onSeeAll = onSeeAll,

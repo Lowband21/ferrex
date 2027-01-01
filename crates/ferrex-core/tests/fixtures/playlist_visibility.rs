@@ -479,6 +479,64 @@ async fn smart_playlist_uses_publisher_filter_without_disclosing_it(
     );
     rate(&owner, b, 1, 2).await;
     assert_eq!(selection().await, vec![a.item.0]);
+
+    // Revising the saved smart source never rewrites a running group's
+    // order or shares its predicate with a viewer. The public audio
+    // projection and the next start both see the new revision.
+    let mut winter = created.rule.clone().unwrap();
+    winter.minimum_rating = 1;
+    winter.filter.query = "Winter".into();
+    let revise = A::ReviseRule {
+        list: PlaylistKey {
+            id,
+            revision: current,
+        },
+        name: "Short nights".into(),
+        rule: winter.clone(),
+    };
+    assert!(repo.playlists(&guest, lib, &revise).await.is_err());
+    let updated = repo
+        .playlists(&owner, lib, &revise)
+        .await
+        .unwrap()
+        .lists
+        .remove(0);
+    assert_eq!(updated.key.id, id);
+    assert_eq!(updated.key.revision, current + 1);
+    assert_eq!(updated.name, "Short nights");
+    assert_eq!(updated.rule.as_ref(), Some(&winter));
+    assert_eq!(updated.access.unwrap().station, channel);
+    assert!(repo.playlists(&owner, lib, &revise).await.is_err());
+    assert_eq!(resolve(C::Current(first.occurrence)).await.target, a);
+    assert_eq!(resolve(C::Start).await.target, b);
+    let public = repo
+        .playlists(
+            &guest,
+            lib,
+            &A::Read {
+                list: updated.key.clone(),
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(public.lists[0].rule.is_none());
+    assert_eq!(public.entries.len(), 1);
+    assert_eq!(public.entries[0].title.target, b);
+    assert!(public.lists[0].access.unwrap().smart);
+    assert_eq!(selection().await, vec![b.item.0]);
+    assert!(
+        !repo
+            .music_list_available(&guest, lib, id, current)
+            .await
+            .unwrap()
+    );
+    let current = updated.key.revision;
+    assert!(
+        repo.music_list_available(&guest, lib, id, current)
+            .await
+            .unwrap()
+    );
     sqlx::query("UPDATE users SET is_active=false WHERE id=$1")
         .bind(owner.account_id())
         .execute(&pool)

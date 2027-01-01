@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    Listening(CollectionId, listening::Step),
     Playlists,
     All,
     Choose {
@@ -144,13 +145,19 @@ impl Picker {
         if self.targets.is_empty() {
             summary.playlist
         } else {
-            self.selected().iter().all(|t| summary.accepts(*t))
+            // Library playlists can hold the songs, but never an album
+            // or season as a single occurrence.
+            (summary.library_playlist.is_none()
+                || self.use_tracks
+                || self.tracks.is_empty())
+                && self.selected().iter().all(|t| summary.accepts(*t))
         }
     }
 }
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Editor {
+    options: Option<listening::Options>,
     pub active: bool,
     pub busy: bool,
     pub editing: bool,
@@ -169,6 +176,7 @@ pub(crate) struct Editor {
 
 impl Editor {
     fn install(&mut self, base: OrderedCollectionPage) {
+        self.options = None;
         self.rows = base.entries.clone();
         self.base = Some(base);
         self.busy = false;
@@ -214,7 +222,8 @@ impl Editor {
                 OrderedCollectionEdit::Copy { count: total, .. } => {
                     count += *total
                 }
-                OrderedCollectionEdit::UndoAdditions { .. } => {}
+                OrderedCollectionEdit::UndoAdditions { .. }
+                | OrderedCollectionEdit::Replace { .. } => {}
             }
         }
         if count > 0 {
@@ -250,10 +259,19 @@ impl Editor {
                 Some("This list is read-only. Make a copy to edit it.".into());
             return;
         }
-        if targets.len() > ORDERED_BATCH {
-            self.note = Some(format!(
-                "Choose at most {ORDERED_BATCH} additions together."
-            ));
+        let maximum = if append {
+            ORDERED_COLLECTION_LIMIT.saturating_sub(self.rows.len())
+        } else {
+            ORDERED_BATCH
+        };
+        if targets.len() > maximum {
+            self.note = Some(if append {
+                format!(
+                    "This collection has room for {maximum} more entries. Choose a smaller selection or a new collection."
+                )
+            } else {
+                format!("Choose at most {maximum} additions together.")
+            });
             return;
         }
         if append {
@@ -681,6 +699,9 @@ pub(super) fn inspect(
 
 pub(super) fn update(state: &mut State, action: Action) -> DomainUpdateResult {
     match action {
+        Action::Listening(id, step) => {
+            return listening::change(state, id, step);
+        }
         Action::Choose {
             targets,
             append,
@@ -915,7 +936,12 @@ pub(crate) fn legacy_sharing(
     if !page.access?.is_owner {
         return None;
     }
-    let library = page.entries.iter().find_map(|row| row.target)?.library();
+    let library = page.library_playlist.map(|v| v.library).or_else(|| {
+        page.entries
+            .iter()
+            .find_map(|row| row.target)
+            .map(|t| t.library())
+    })?;
     Some(ferrex_player_api::sharing::SharingTarget::Playlist(
         library.0,
         id.0,
@@ -923,7 +949,9 @@ pub(crate) fn legacy_sharing(
     ))
 }
 
+mod listening;
 mod view;
+pub(crate) const WINDOW: usize = 50;
 pub(crate) use view::{detail_view, picker_view};
 
 #[cfg(test)]
@@ -981,6 +1009,7 @@ mod tests {
         let first = Uuid::now_v7();
         let second = Uuid::now_v7();
         let entry = |id| OrderedCollectionEntry {
+            music: None,
             id,
             target: Some(target),
             catalog_kind: Some("music.recording".into()),
@@ -988,6 +1017,9 @@ mod tests {
             available: true,
         };
         let mut page = OrderedCollectionPage {
+            shared_source: false,
+            library_playlist: None,
+            record_listens: true,
             access: None,
             collection_id: CollectionId::new(),
             title: "Mix".into(),
@@ -1045,5 +1077,89 @@ mod tests {
         assert_eq!(e.rows[1].id, first);
         e.local(Change::Cancel);
         assert_eq!(e.rows[0].id, first);
+    }
+}
+pub(crate) fn matches_filter(
+    entry: &OrderedCollectionEntry,
+    query: &str,
+) -> bool {
+    if query.is_empty() || entry.title.to_lowercase().contains(query) {
+        return true;
+    }
+    entry
+        .music
+        .as_ref()
+        .filter(|_| entry.available)
+        .is_some_and(|m| {
+            [&m.artist, &m.album]
+                .into_iter()
+                .flatten()
+                .any(|s| s.to_lowercase().contains(query))
+        })
+}
+
+fn track_length(ms: u64) -> String {
+    let seconds = ms / 1000;
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+fn music_detail(entry: &OrderedCollectionEntry) -> Option<String> {
+    let music = entry.music.as_ref().filter(|_| entry.available)?;
+    let mut fields = Vec::new();
+    for field in [music.artist.as_deref(), music.album.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if field != entry.title && !fields.iter().any(|v| v == field) {
+            fields.push(field.to_string());
+        }
+    }
+    if let Some(ms) = music.duration_ms {
+        fields.push(track_length(ms));
+    }
+    (!fields.is_empty()).then(|| fields.join("  ·  "))
+}
+
+#[cfg(test)]
+mod playlist_rows {
+    use super::*;
+    #[test]
+    fn listening_metadata_follows_occurrences_and_access() {
+        let mut entry = OrderedCollectionEntry {
+            id: Uuid::new_v4(),
+            title: "Orbit".into(),
+            available: true,
+            target: None,
+            catalog_kind: Some("music.recording".into()),
+            music: Some(CollectionMusic {
+                revision: 2,
+                cover_revision: None,
+                artist: Some("Artist".into()),
+                album: Some("New Record".into()),
+                duration_ms: Some(188001),
+            }),
+        };
+        assert_eq!(
+            music_detail(&entry).as_deref(),
+            Some("Artist  ·  New Record  ·  3:08")
+        );
+        assert_eq!(track_length(3722000), "1:02:02");
+        assert!(
+            matches_filter(&entry, "artist")
+                && matches_filter(&entry, "record")
+        );
+        entry.available = false;
+        assert!(
+            music_detail(&entry).is_none() && !matches_filter(&entry, "artist")
+        );
     }
 }

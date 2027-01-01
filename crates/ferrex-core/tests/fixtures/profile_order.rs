@@ -193,6 +193,71 @@ async fn catalog_profile_order_follows_viewer_without_moving_episode_history(
         .await
         .unwrap();
     assert_eq!(last.entries[0].child, episodes[0].0);
+    // A client opening this season from a mixed collection need not have
+    // visited the show, loaded a series bundle or requested a stream.
+    let select = |origin| OrderAction::Episodes {
+        library: series,
+        origin,
+        offset: 0,
+    };
+    let start = collection_video_id("season", season).unwrap();
+    let OrderReply::Episodes(reverse) =
+        repo.working_order(&first, select(start)).await.unwrap()
+    else {
+        panic!("season order")
+    };
+    assert!(reverse.valid());
+    assert_eq!(
+        reverse
+            .episodes
+            .iter()
+            .map(|e| (e.id, e.file))
+            .collect::<Vec<_>>(),
+        episodes
+            .iter()
+            .rev()
+            .map(|(ep, file)| (ep.item.0, *file))
+            .collect::<Vec<_>>()
+    );
+    let OrderReply::Episodes(aired) =
+        repo.working_order(&second, select(start)).await.unwrap()
+    else {
+        panic!("regular order")
+    };
+    assert_eq!(aired.episodes[0].id, episodes[0].0.item.0);
+    assert_ne!(aired.observation, reverse.observation);
+    let from = collection_video_id("episode", episodes[1].0.item.0).unwrap();
+    let OrderReply::Episodes(tail) =
+        repo.working_order(&first, select(from)).await.unwrap()
+    else {
+        panic!("anchored order")
+    };
+    assert_eq!(tail.total, 2);
+    assert_eq!(tail.episodes[1].id, episodes[0].0.item.0);
+    assert!(
+        repo.working_order(
+            &first,
+            OrderAction::Episodes {
+                library: films,
+                origin: start,
+                offset: 0
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        repo.working_order(
+            &first,
+            OrderAction::Episodes {
+                library: series,
+                origin: start,
+                offset: 1
+            }
+        )
+        .await
+        .is_err()
+    );
     let ep = repo.detail(&first, episodes[2].0).await.unwrap();
     assert_eq!(
         ep.media.unwrap().anime.unwrap().absolute.as_deref(),

@@ -103,6 +103,7 @@ internal fun TvPosterRow(
     rowTitle: String = title.orEmpty(),
     onRemoteKey: ((TvPosterEntry, android.view.KeyEvent) -> Boolean)? = null,
     onConnections: ((TvPosterEntry) -> Unit)? = null,
+    placedLibraries: com.ferrex.android.ui.home.PersonalLibraries? = null,
 ) {
     if (entries.isEmpty()) return
     val seeAll = onSeeAll?.takeIf { !wide }
@@ -144,7 +145,9 @@ internal fun TvPosterRow(
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Inside Home the row metrics own every size; outside it (debug references) the authored fit applies.
-        val rowMetrics = LocalTvRowMetrics.current
+        val base = LocalTvRowMetrics.current
+        val music = remember(entries) { entries.all { it.placed?.kind?.startsWith("music.") == true } }
+        val rowMetrics = if (base != null && music) base.copy(posterWidth = base.posterHeight) else base
         val columns = tvPosterColumns(maxWidth)
         val fittedWidth = (maxWidth - TvCompactGeometry.gridGap * (columns - 1) - TvCompactGeometry.focusGutter * 2) / columns
         val cardWidth = rowMetrics?.posterWidth?.tvPx() ?: fittedWidth
@@ -188,6 +191,20 @@ internal fun TvPosterRow(
                         density = if (wide) TvPosterCardDensity.Continue else TvPosterCardDensity.Standard,
                         testTag = FerrexQaTags.Tv.poster(surfaceKey, itemKey),
                         rowMetrics = rowMetrics,
+                        posterContent = entry.placed?.let { title ->
+                            {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    TvCompactText(title.title.take(1), TvCompactTextRole.CardTitle)
+                                    if (placedLibraries != null && title.coverPath != null) {
+                                        val art = if (title.kind.startsWith("music.")) Modifier.fillMaxWidth().aspectRatio(1f)
+                                            else Modifier.fillMaxSize()
+                                        com.ferrex.android.ui.home.CatalogCover(
+                                            placedLibraries.browser, placedLibraries.screen.visit, title, art,
+                                        )
+                                    }
+                                }
+                            }
+                        },
                     )
                 }
             }
@@ -302,7 +319,7 @@ internal fun TvPosterCard(
     ) {
         when (density) {
             TvPosterCardDensity.Standard -> if (rowMetrics != null) RowTvPosterCardContent(
-                entry, artFocused, imageResolutions, imageLoader, scope, rowMetrics,
+                entry, artFocused, imageResolutions, imageLoader, scope, rowMetrics, posterContent,
             ) else StandardTvPosterCardContent(
                 entry = entry, focused = artFocused,
                 imageResolutions = imageResolutions,
@@ -358,11 +375,13 @@ private fun RowTvPosterCardContent(
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
     m: TvRowMetrics,
+    posterContent: (@Composable () -> Unit)?,
 ) {
     Column(Modifier.width(m.posterWidth.tvPx())) {
         Box(Modifier.size(m.posterWidth.tvPx(), m.posterHeight.tvPx()).clip(TvCompactGeometry.artShape)
             .then(if (focused) Modifier.border(m.focusRing.tvPx(), ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
-            if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
+            if (posterContent != null) posterContent()
+            else if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
                 imageKey = entry.imageKey, title = entry.title, fallbackPath = entry.publicFallbackPath,
                 imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope,
             )
@@ -582,6 +601,7 @@ internal data class TvPosterEntry(
     val channelId: String? = null,
     val channelBackdrop: com.ferrex.android.core.artwork.ArtworkVariant? = null,
     val libraryCaption: LibraryCaption? = null,
+    val placed: com.ferrex.connectivity.CatalogTitle? = null,
 )
 
 internal enum class TvPosterCardDensity {

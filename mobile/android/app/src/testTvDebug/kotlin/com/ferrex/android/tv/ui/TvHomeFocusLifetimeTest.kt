@@ -30,6 +30,25 @@ class TvHomeFocusLifetimeTest {
         return HomeFeatureRow(id, id, "", HomeRowKind.Collection, HomeRowState.Ready, cards)
     }
 
+    @Test fun optedInAlbumRowsHaveFocusAndMixedRowsKeepEveryOccurrence() {
+        val target = com.ferrex.connectivity.CatalogTarget("music", "album")
+        val title = com.ferrex.connectivity.CatalogTitle(
+            target, "music.release", "A release", 1L, true, null, "Artist", null,
+        )
+        fun slot(position: Int) = com.ferrex.connectivity.HomeCatalogSlot(position.toUShort(), title)
+        val albums = row("albums", 0).copy(catalog = listOf(slot(0)))
+        val home = HomeFeatureState(HomeStatus.Ready, "Home", "", listOf(row("first", 1), albums))
+        assertEquals(albums.surfaceKey, tvHomePreferredSurface(home, albums.surfaceKey))
+        val mixed = row("mixture", 1).copy(catalog = listOf(slot(0), slot(2)))
+        val cards = tvHomePosterEntries(mixed)
+        assertEquals(listOf("A release", "Movie 0", "A release"), cards.map { it.title })
+        assertEquals(listOf(title, null, title), cards.map { it.placed })
+        assertEquals("catalog/music/album", cards.first().stableKey)
+        assertNotNull(cards[1].route)
+        assertNull(cards.first().route)
+        assertTrue(tvHomePosterEntries(albums.copy(catalog = listOf(slot(1)))).isEmpty())
+    }
+
     @Test fun refreshAndConnectionIssuesCannotDisplaceTheFocusedShelf() {
         val first = row("first", 2)
         val focused = row("last", 3)

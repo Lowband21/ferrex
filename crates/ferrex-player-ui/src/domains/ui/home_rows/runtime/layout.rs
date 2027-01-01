@@ -54,6 +54,8 @@ impl OccurrenceKey {
 }
 #[derive(Debug, Clone)]
 pub struct Snapshot {
+    /// A new read can change smart collection contents without changing layout.
+    pub(crate) catalog_visit: Uuid,
     pub key: SnapshotKey,
     response: Option<HomeLayoutReadResponse>,
     preview: Option<HomeResponse>,
@@ -416,6 +418,7 @@ pub(crate) fn install_preview_rows(state: &mut State, rows: Vec<HomeRow>) {
     };
     revoke(state);
     state.domains.ui.state.home_rows.layout.snapshot = Some(Snapshot {
+        catalog_visit: Uuid::new_v4(),
         key,
         response: None,
         preview: Some(wire),
@@ -646,6 +649,7 @@ pub fn install(
         let channels =
             ChannelProjection::from_wire(key.clone(), &response.wire, true);
         Ok(Snapshot {
+            catalog_visit: Uuid::new_v4(),
             key,
             response: Some(response),
             preview: None,

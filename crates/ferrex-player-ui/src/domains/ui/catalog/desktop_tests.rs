@@ -1,5 +1,6 @@
 //! Build the real desktop shell around an isolated, signed-in catalog. These
 //! fixtures contain no media from the operating server.
+mod placements;
 use super::*;
 use crate::domains::ui::{
     home_rows::{geometry, runtime},

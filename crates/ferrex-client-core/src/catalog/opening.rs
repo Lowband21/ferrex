@@ -519,7 +519,32 @@ impl CatalogSession {
         detail: &CatalogDetail,
         rendition: Option<&str>,
     ) -> Result<CatalogCall, Refusal> {
-        let kind = ItemKind::from_code(&detail.summary.kind)
+        let (selected, presentation, outputs) =
+            detail.playback_choice(rendition)?;
+        self.open(
+            &detail.summary,
+            CatalogOptions {
+                presentation,
+                outputs,
+                edition: Some(selected.edition.clone()),
+                rendition: Some(selected.rendition.clone()),
+            },
+        )
+    }
+}
+
+impl CatalogDetail {
+    /// The same default file used by Play. Queues must never promote a
+    /// video ahead of audio just because the video is also playable.
+    pub fn preferred_playback(&self) -> Option<&CatalogChoice> {
+        self.playback_choice(None).ok().map(|(file, _, _)| file)
+    }
+
+    fn playback_choice(
+        &self,
+        rendition: Option<&str>,
+    ) -> Result<(&CatalogChoice, Presentation, Outputs), Refusal> {
+        let kind = ItemKind::from_code(&self.summary.kind)
             .ok_or(Refusal::Unsupported)?;
         let presentation = match kind {
             ItemKind::Movie
@@ -527,9 +552,9 @@ impl CatalogSession {
             | ItemKind::PersonalVideo
             | ItemKind::Upload => Presentation::Video,
             ItemKind::Recording
-                if detail.media.as_ref().is_some_and(|m| m.video)
+                if self.media.as_ref().is_some_and(|m| m.video)
                     || rendition.is_some_and(|id| {
-                        detail.choices.iter().any(|r| {
+                        self.choices.iter().any(|r| {
                             r.rendition == id
                                 && r.content == Content::AudioVideo.code()
                         })
@@ -549,7 +574,7 @@ impl CatalogSession {
         };
         // Detail returns server preference order. Pin even the default choice
         // so a stale Play cannot silently select a different edition or file.
-        let selected = detail
+        let selected = self
             .choices
             .iter()
             .find(|candidate| {
@@ -565,15 +590,7 @@ impl CatalogSession {
                     })
             })
             .ok_or(Refusal::Unsupported)?;
-        self.open(
-            &detail.summary,
-            CatalogOptions {
-                presentation,
-                outputs,
-                edition: Some(selected.edition.clone()),
-                rendition: Some(selected.rendition.clone()),
-            },
-        )
+        Ok((selected, presentation, outputs))
     }
 }
 

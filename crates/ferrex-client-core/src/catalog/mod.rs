@@ -569,6 +569,45 @@ impl CatalogSession {
         self.call(parent.library, Subject::Children(request))
     }
 
+    /// Start at this exact episode instead of the series' suggested play.
+    /// The caller checks that the first returned occurrence and snapshot
+    /// still match, even if the requested position was zero.
+    pub fn episode_continuation(
+        &self,
+        detail: &CatalogDetail,
+    ) -> Result<CatalogCall, Refusal> {
+        let episode = detail.summary.target.reference()?;
+        let overview = detail.overview.as_ref().ok_or(Refusal::Invalid)?;
+        let at = overview.episode_order.as_ref().ok_or(Refusal::Invalid)?;
+        let mut series = overview
+            .parents
+            .iter()
+            .filter(|row| row.kind == "tv.series");
+        let parent = series.next().ok_or(Refusal::Invalid)?.target;
+        if series.next().is_some()
+            || parent.library != episode.library
+            || parent.item != at.parent
+            || episode == parent
+            || detail.summary.kind != "tv.episode"
+            || !detail.summary.available
+            || at.revision < 0
+            || i32::try_from(at.position).is_err()
+            || !matches!(
+                at.scheme.as_str(),
+                "story"
+                    | "episode"
+                    | "absolute"
+                    | "broadcast"
+                    | "disc"
+                    | "release"
+                    | "chronological"
+            )
+        {
+            return Err(Refusal::Invalid);
+        }
+        self.window_from(parent, &at.scheme, at.revision, at.position)
+    }
+
     fn order_window(
         &self,
         detail: &CatalogDetail,
@@ -580,6 +619,16 @@ impl CatalogSession {
         if !detail.orderings.iter().any(|s| s == scheme) {
             return Err(Refusal::Invalid);
         }
+        self.window_from(parent, scheme, revision, position)
+    }
+
+    fn window_from(
+        &self,
+        parent: ItemRef,
+        scheme: &str,
+        revision: i64,
+        position: u32,
+    ) -> Result<CatalogCall, Refusal> {
         let request = ChildrenRequest {
             parent,
             scheme: scheme.to_owned(),

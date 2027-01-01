@@ -283,6 +283,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route(v1::sharing::USERS, get(sharing::users))
         .route(v1::sharing::COLLECTION, get(sharing::collection).put(sharing::set_collection))
         .route(v1::sharing::CHANNEL, get(sharing::channel).put(sharing::set_channel))
+        .route(ferrex_core::api::types::collections::LISTENING_PATH, post(sharing::listening))
         .route(v1::sharing::PLAYLIST, get(sharing::playlist).put(sharing::set_playlist))
         .merge(crate::handlers::broadcast::routes())
         // Optional channel endpoints, behind the same authentication layer.
@@ -315,7 +316,9 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/collections/{collection_id}/live/refresh/{request}",get(live_collections::job))
         // Collection endpoints
         .route(v1::collections::ORDERED_DIRECTORY, get(crate::handlers::collection_authoring::ordered_directory))
-        .route(v1::collections::ORDERED, get(crate::handlers::collection_authoring::ordered).post(crate::handlers::collection_authoring::edit_ordered))
+        .route(v1::collections::ORDERED, get(crate::handlers::collection_authoring::ordered).post(crate::handlers::collection_authoring::edit_ordered)
+            // A complete queue can contain up to 32,768 library-qualified selectors.
+            .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
         .route(v1::collections::AUTHORING_EDITS, post(crate::handlers::collection_authoring::edits))
         .route(v1::collections::AUTHORING_MEMBERS, get(crate::handlers::collection_authoring::members))
         .route(v1::collections::AUTHORING_CAPABILITIES, get(crate::handlers::collection_authoring::capabilities))

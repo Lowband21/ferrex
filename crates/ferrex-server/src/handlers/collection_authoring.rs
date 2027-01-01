@@ -236,6 +236,8 @@ pub async fn edit_ordered(
 
 #[derive(Debug, serde::Deserialize)]
 pub struct DirectoryQuery {
+    #[serde(default)]
+    cards: bool,
     after: Option<Uuid>,
 }
 
@@ -257,10 +259,11 @@ pub async fn ordered_directory(
     }
     Ok(Json(ApiResponse::success(
         repository(&state)
-            .ordered_directory(
+            .ordered_directory_page(
                 user.id,
                 query.after,
                 crate::infra::config::catalog_features(state.config()),
+                query.cards,
             )
             .await?,
     )))

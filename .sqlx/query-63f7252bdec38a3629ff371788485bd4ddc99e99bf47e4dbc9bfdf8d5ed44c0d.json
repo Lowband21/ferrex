@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.working_orders SET\n                   revision=revision+1, change_id=$5, cursor_state=$6,\n                   show_recent=NOT (cursor_index=total-1 AND ($6::jsonb->>'finished')::bool),\n                   updated_at=clock_timestamp(),\n                   protected_until=CASE WHEN $7 THEN now()+interval '3 minutes' END\n                WHERE account_id=$1 AND id=$2 AND writer=$3 AND revision=$4 AND change_id<>$5\n                  AND libraries <@ $8::uuid[]\n                  AND cursor_state->'play'=$6::jsonb->'play'\n                  AND cursor_state->'occurrence'=$6::jsonb->'occurrence'\n                  AND (cursor_state->'finished'='false'::jsonb OR cursor_state=$6)\n               RETURNING revision,snapshot->'source' AS \"source!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Jsonb",
+        "Bool",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "63f7252bdec38a3629ff371788485bd4ddc99e99bf47e4dbc9bfdf8d5ed44c0d"
+}

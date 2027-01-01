@@ -1,0 +1,75 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH choices AS (\n                SELECT c.id,c.title,c.revision,c.media_scope,c.owner_user_id=$1 AS mine,NULL::uuid AS legacy,\n                  c.presentation='playlist' AS playlist,false AS imported,\n                  c.kind='dynamic_rule' OR c.definition_engine<>'legacy' OR EXISTS(SELECT FROM live_collection_heads h WHERE h.collection_id=c.id) AS smart\n                FROM collection_definitions c\n                WHERE c.owner_type='user' AND c.visibility<>'system' AND c.deleted_at IS NULL AND c.archived_at IS NULL\n                  AND (c.kind='dynamic_rule' OR (c.kind='manual' AND c.source='manual'))\n                  AND collection_visible_to(c,$1) AND (c.library_id IS NULL OR c.library_id=ANY($2))\n                  AND NOT EXISTS(SELECT FROM ferrex.catalog_playlists p WHERE p.id=c.id)\n                UNION ALL\n                SELECT p.id,p.name,p.revision,NULL::jsonb,coalesce(p.owner_id=$1,false),l.id,true,p.source_key IS NOT NULL,p.rule IS NOT NULL\n                FROM ferrex.libraries l CROSS JOIN LATERAL ferrex.readable_playlists($1,l.id) p\n                WHERE l.id=ANY($2) AND (($3 AND l.library_type='music') OR ($4 AND l.library_type='mixed_video'))\n                  AND NOT EXISTS (SELECT FROM collection_definitions c WHERE c.id=p.id)\n                  AND NOT EXISTS (SELECT FROM ferrex.catalog_playlists other WHERE other.id=p.id AND other.library_id<>l.id)\n            ) SELECT id AS \"id!\",title AS \"title!\",revision AS \"revision!\",media_scope AS \"scope?\",mine AS \"mine!\",legacy AS \"legacy?\",playlist AS \"playlist!\",imported AS \"imported!\",smart AS \"smart!\"\n              FROM choices WHERE ($5::uuid IS NULL OR id>$5) ORDER BY id LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "scope?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "mine!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "legacy?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "playlist!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "imported!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "smart!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Bool",
+        "Bool",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "0c369602e064b464da1e5d50c649dfec83710294e3fedec34dd42b9cc16b0b09"
+}

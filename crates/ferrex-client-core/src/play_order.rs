@@ -172,45 +172,202 @@ impl PlayOrder {
 
     /// Explicit reordering may cross a season. Past and current plays stay fixed.
     pub fn move_before(&mut self, key: Uuid, before: Option<Uuid>) -> bool {
-        let tail = self.tail();
-        let Some(from) = self.index(key).filter(|i| *i >= tail) else {
+        self.edit_run(
+            &[key],
+            Some(before.map_or(Placement::Append, Placement::Before)),
+        )
+    }
+
+    /// Promote an occurrence with the same shuffle protection as Play next.
+    pub fn play_next(&mut self, key: Uuid) -> bool {
+        self.edit_run(&[key], Some(Placement::Next))
+    }
+
+    /// Move or remove the displayed run as one undoable edit. An expanded row
+    /// supplies just one key. A folded row names every occurrence it represents,
+    /// up to the next explicit interruption. A stale or partial run cannot
+    /// absorb a later insertion, alter a past play or affect a repeated copy.
+    pub fn edit_run(
+        &mut self,
+        keys: &[Uuid],
+        place: Option<Placement>,
+    ) -> bool {
+        let Some(from) = keys
+            .first()
+            .and_then(|id| self.index(*id))
+            .filter(|i| *i >= self.tail())
+        else {
             return false;
         };
-        let to = match before {
-            Some(id) => match self.index(id) {
-                Some(i) if i >= tail => i,
-                _ => return false,
-            },
-            None => self.state.entries.len(),
+        let Some(end) = from.checked_add(keys.len()) else {
+            return false;
         };
-        if from == to || from + 1 == to {
+        let Some(slice) = self.state.entries.get(from..end) else {
+            return false;
+        };
+        if !slice.iter().map(|e| e.occurrence).eq(keys.iter().copied()) {
             return false;
         }
+        if keys.len() > 1 {
+            let Some(block) = slice[0].block else {
+                return false;
+            };
+            if !slice.iter().all(|e| e.block == Some(block))
+                || from > 0 && self.state.entries[from - 1].block == Some(block)
+                || self
+                    .state
+                    .entries
+                    .get(end)
+                    .is_some_and(|e| e.block == Some(block))
+            {
+                return false;
+            }
+        }
+        let destination = match place {
+            None => None,
+            Some(Placement::Append) => Some(self.state.entries.len()),
+            Some(Placement::Next) => Some(self.tail()),
+            Some(Placement::Before(key)) => {
+                let Some(to) = self.index(key).filter(|i| *i >= self.tail())
+                else {
+                    return false;
+                };
+                Some(to)
+            }
+        };
+        let priority = place == Some(Placement::Next);
         let mut changed = self.state.clone();
-        let mut item = changed.entries.remove(from);
-        item.priority = false;
-        changed
-            .entries
-            .insert(if from < to { to - 1 } else { to }, item);
+        if destination.is_some_and(|to| (from..=end).contains(&to)) {
+            if !priority {
+                return false;
+            }
+            for e in &mut changed.entries[from..end] {
+                e.priority = true;
+            }
+            return self.commit(changed);
+        }
         if !changed.original.is_empty() {
-            changed.original.retain(|id| *id != key);
-            let index = before
-                .and_then(|id| changed.original.iter().position(|x| *x == id))
-                .unwrap_or(changed.original.len());
-            changed.original.insert(index, key);
+            let selected = keys.iter().copied().collect::<HashSet<_>>();
+            changed.original.retain(|id| !selected.contains(id));
+            if let Some(to) = destination {
+                let at = self
+                    .state
+                    .entries
+                    .get(to)
+                    .and_then(|entry| {
+                        changed
+                            .original
+                            .iter()
+                            .position(|id| *id == entry.occurrence)
+                    })
+                    .unwrap_or(changed.original.len());
+                changed.original.splice(at..at, keys.iter().copied());
+            }
+        }
+        let mut items = changed.entries.drain(from..end).collect::<Vec<_>>();
+        if let Some(to) = destination {
+            for item in &mut items {
+                item.priority = priority;
+            }
+            let at = if from < to { to - keys.len() } else { to };
+            changed.entries.splice(at..at, items);
         }
         self.commit(changed)
     }
 
-    /// Remove only the chosen copy. Stopping an active play is a separate action.
-    pub fn remove(&mut self, key: Uuid) -> bool {
-        let Some(index) = self.index(key).filter(|i| *i >= self.tail()) else {
+    /// Captions and other transient display data should live only as
+    /// long as their occurrence can still be shown, including one Undo.
+    pub fn retained_occurrences(&self) -> impl Iterator<Item = Uuid> + '_ {
+        std::iter::once(&self.state)
+            .chain(self.undo.iter())
+            .flat_map(|o| o.entries.iter().map(|e| e.occurrence))
+    }
+
+    /// Confirm the actual file or rendition only when the decoder accepts
+    /// this play. A retried or restored occurrence must keep that selection.
+    pub fn acknowledge_selected(
+        &mut self,
+        start: Start,
+        version: Uuid,
+    ) -> bool {
+        if version.is_nil()
+            || start.entry.target.version.is_some_and(|id| id != version)
+            || !self.acknowledge(start)
+        {
+            return false;
+        }
+        let pin = |order: &mut WorkingOrder| {
+            let Some(entry) = order
+                .entries
+                .iter_mut()
+                .find(|e| e.occurrence == start.entry.occurrence)
+            else {
+                return false;
+            };
+            if entry.target != start.entry.target {
+                return false;
+            }
+            entry.target.version = Some(version);
+            true
+        };
+        if self.undo.as_mut().is_some_and(|old| !pin(old)) {
+            self.undo = None;
+        }
+        pin(&mut self.state)
+    }
+
+    /// Follow a server-verified audio and video pair on the same clock.
+    /// Keep the occurrence, progress and any unrelated reorder undo intact.
+    pub fn follow_presentation(
+        &mut self,
+        play: Uuid,
+        from: ItemRef,
+        to: ItemRef,
+        version: Uuid,
+    ) -> bool {
+        if version.is_nil()
+            || from == to
+            || from.library != to.library
+            || to.item.0.is_nil()
+        {
+            return false;
+        }
+        let Some(cursor) =
+            self.state.cursor.filter(|c| c.play == play && !c.finished)
+        else {
             return false;
         };
-        let mut changed = self.state.clone();
-        changed.entries.remove(index);
-        changed.original.retain(|id| *id != key);
-        self.commit(changed)
+        let swap = |order: &mut WorkingOrder| {
+            let Some(entry) = order
+                .entries
+                .iter_mut()
+                .find(|e| e.occurrence == cursor.occurrence)
+            else {
+                return false;
+            };
+            if entry.target.kind != QueueMedia::Catalog
+                || entry.target.reference != from
+            {
+                return false;
+            }
+            entry.target = PlayTarget {
+                version: Some(version),
+                ..PlayTarget::catalog(to)
+            };
+            true
+        };
+        if !swap(&mut self.state) {
+            return false;
+        }
+        if self.undo.as_mut().is_some_and(|old| !swap(old)) {
+            self.undo = None;
+        }
+        true
+    }
+
+    /// Remove only the chosen copy. Stopping an active play is a separate action.
+    pub fn remove(&mut self, key: Uuid) -> bool {
+        self.edit_run(&[key], None)
     }
 
     /// Keep the active play and its position. No implicit repeat after clearing.
@@ -235,6 +392,76 @@ impl PlayOrder {
         prior.cursor = self.state.cursor;
         self.state = prior;
         true
+    }
+
+    /// Shuffle audio occurrences within their existing slots. The caller
+    /// obtains the eligible indexes for this revision from the catalog.
+    /// A video, Play next, or story segment never moves as a side effect,
+    /// including when restoring after the playhead has advanced.
+    pub fn shuffle_songs(&mut self, slots: &[u16], seed: u64) -> bool {
+        if slots.windows(2).any(|p| p[0] >= p[1])
+            || slots
+                .last()
+                .is_some_and(|n| usize::from(*n) >= self.state.entries.len())
+        {
+            return false;
+        }
+        let tail = self.tail();
+        let locked: HashSet<_> = self
+            .state
+            .blocks
+            .iter()
+            .filter(|b| b.kind != PlayBlockKind::Album)
+            .map(|b| b.id)
+            .collect();
+        let indices: Vec<_> = slots
+            .iter()
+            .map(|i| usize::from(*i))
+            .filter(|&index| {
+                let e = &self.state.entries[index];
+                index >= tail
+                    && e.target.kind == QueueMedia::Catalog
+                    && !e.priority
+                    && e.block.is_none_or(|id| !locked.contains(&id))
+            })
+            .collect();
+        let mut changed = self.state.clone();
+        let mut songs: Vec<_> =
+            indices.iter().map(|&i| changed.entries[i]).collect();
+        if changed.original.is_empty() {
+            if songs.len() < 2 {
+                return false;
+            }
+            changed.original =
+                changed.entries.iter().map(|e| e.occurrence).collect();
+            let mut random = seed;
+            for i in (1..songs.len()).rev() {
+                random =
+                    random.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let j = ((u128::from(random) * (i + 1) as u128) >> 64) as usize;
+                songs.swap(i, j);
+            }
+            if indices
+                .iter()
+                .zip(&songs)
+                .all(|(&i, s)| changed.entries[i] == *s)
+            {
+                songs.rotate_left(1);
+            }
+        } else {
+            let original: HashMap<_, _> = changed
+                .original
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (*id, i))
+                .collect();
+            songs.sort_by_key(|s| original[&s.occurrence]);
+            changed.original.clear();
+        }
+        for (i, song) in indices.into_iter().zip(songs) {
+            changed.entries[i] = song;
+        }
+        self.commit(changed)
     }
 
     /// Shuffle remaining groups as units. Preserve deliberate next choices and

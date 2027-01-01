@@ -44,6 +44,9 @@ impl CatalogConnection {
             action,
             OrderAction::Recent
                 | OrderAction::Read { .. }
+                | OrderAction::Episodes { .. }
+                | OrderAction::Cards { .. }
+                | OrderAction::SongSlots { .. }
                 | OrderAction::Verify { .. }
         );
         if matches!(&action, OrderAction::Verify { source, .. } if !source.valid())
@@ -105,14 +108,86 @@ impl CatalogConnection {
         }
         let valid = match (&request.action, &reply.value) {
             (
+                OrderAction::Episodes {
+                    library,
+                    origin,
+                    offset,
+                },
+                OrderReply::Episodes(page),
+            ) => {
+                allowed(grant, library.0)
+                    && page.library == *library
+                    && page.origin == *origin
+                    && page.offset == *offset
+                    && page.valid()
+            }
+
+            (
                 OrderAction::Verify { source, .. },
                 OrderReply::Verified { source: checked },
             ) => source == checked,
             (
-                OrderAction::Checkpoint { expected, .. }
+                OrderAction::Advance { expected, .. }
+                | OrderAction::Checkpoint { expected, .. }
                 | OrderAction::Store { expected, .. },
                 OrderReply::Stored { revision },
             ) => *revision > 0 && expected.checked_add(1) == Some(*revision),
+            (
+                OrderAction::SongSlots { id, revision },
+                OrderReply::SongSlots {
+                    id: order,
+                    revision: version,
+                    total,
+                    slots,
+                },
+            ) => {
+                id == order
+                    && !id.is_nil()
+                    && *revision > 0
+                    && revision == version
+                    && (1..=MAX_QUEUE_ITEMS).contains(&usize::from(*total))
+                    && slots.len() <= usize::from(*total)
+                    && slots.last().is_none_or(|slot| slot < total)
+                    && slots.windows(2).all(|pair| pair[0] < pair[1])
+            }
+            (
+                OrderAction::Cards {
+                    id,
+                    revision,
+                    slots,
+                },
+                OrderReply::Cards {
+                    id: order,
+                    revision: version,
+                    entries,
+                    collection,
+                },
+            ) => {
+                let mut seen = HashSet::new();
+                id == order
+                    && !id.is_nil()
+                    && *revision > 0
+                    && revision == version
+                    && slots.len() == entries.len()
+                    && collection
+                        .as_ref()
+                        .is_none_or(|s| s.chars().count() <= 256)
+                    && slots.windows(2).all(|pair| pair[0] < pair[1])
+                    && !entries.is_empty()
+                    && entries.len() <= ORDER_WINDOW
+                    && entries.iter().all(|card| {
+                        !card.id.is_nil()
+                            && seen.insert(card.id)
+                            && card.target.is_none_or(|target| {
+                                allowed(grant, target.library().0)
+                            })
+                            && (card.music.is_none()
+                                || card.available
+                                    && card.target.is_some()
+                                    && card.catalog_kind.as_deref()
+                                        == Some("music.recording"))
+                    })
+            }
             (OrderAction::Discard { .. }, OrderReply::Discarded) => true,
             (OrderAction::Recent, OrderReply::Recent(rows)) => {
                 let mut seen = HashSet::new();

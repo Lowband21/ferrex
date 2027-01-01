@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.collection_definitions SET revision=revision+1,\n                           etag=concat('collection:',id::text,':v',revision+1),updated_at=now()\n                         WHERE id=$1 AND revision=$2 RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "20c3b7e9a2acdd79b9309e4101d7c4759d34bda620395654ae4ec1f2c66131d4"
+}

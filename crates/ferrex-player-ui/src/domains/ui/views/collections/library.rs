@@ -412,11 +412,24 @@ impl<'a> Page<'a> {
             let entity = Entity::Collection(id);
             artwork::entry(self.state, entity, &summary.title, true)
         });
+        let home = (idle
+            && summary.owner.owner_type == CollectionOwnerType::User
+            && summary.visibility != CollectionVisibility::System
+            && self.state.connection.network_actions())
+        .then(|| {
+            action(kit, "Home row…")
+                .id("collection-home-placement")
+                .on_press(crate::domains::ui::home_rows::placement::collection(
+                    summary.identity.id,
+                    &summary.title,
+                ))
+        });
         if together {
             return Row::new()
                 .push(words.width(Length::Shrink))
                 .push(theirs)
                 .push(sharing)
+                .push(home)
                 .push(art)
                 .spacing(kit.px(space::GAP))
                 .align_y(Alignment::Center)
@@ -426,6 +439,7 @@ impl<'a> Page<'a> {
         let trail = Row::new()
             .push(theirs)
             .push(sharing)
+            .push(home)
             .push(art)
             .spacing(kit.px(space::SMALL))
             .align_y(Alignment::Center)

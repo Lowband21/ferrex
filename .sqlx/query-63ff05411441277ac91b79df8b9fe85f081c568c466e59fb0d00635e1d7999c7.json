@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_playlist_entries(library_id,playlist_id,id,item_id,position)\n            SELECT $1,$2,r.entry,r.item,(r.n-1)::integer\n              FROM unnest($3::uuid[],$4::uuid[]) WITH ORDINALITY AS r(entry,item,n)\n              JOIN ferrex.catalog_items i ON i.library_id=$1 AND i.id=r.item\n             WHERE r.entry=ANY($5::uuid[]) AND i.kind IN ('music.recording','film.movie','tv.episode')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "63ff05411441277ac91b79df8b9fe85f081c568c466e59fb0d00635e1d7999c7"
+}

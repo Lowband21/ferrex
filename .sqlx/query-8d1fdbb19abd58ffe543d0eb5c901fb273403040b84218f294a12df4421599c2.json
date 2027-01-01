@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Keep the selection tied to the exact library and viewer, including\n-- optional specials. Missing media remains in aired order as a stop.\nWITH parent AS (\n    SELECT s.id\n      FROM ferrex.series s\n      JOIN ferrex.libraries l ON l.id=s.library_id AND l.enabled AND l.library_type='tvshows'\n     WHERE s.library_id=$2 AND (\n        ($3='series' AND s.id=$4)\n        OR ($3='season' AND EXISTS (SELECT FROM ferrex.season_references r\n             WHERE r.library_id=$2 AND r.series_id=s.id AND r.id=$4))\n        OR ($3='episode' AND EXISTS (SELECT FROM ferrex.episode_references a\n             WHERE a.series_id=s.id AND a.id=$4)))\n)\nSELECT e.id AS \"episode!\",e.file_id AS \"file?\", e.season_id AS \"season!\",\n       e.season_number AS \"season_number!\",e.episode_number AS \"number!\",\n       COALESCE(r.included,e.season_number>0 OR ($3='season' AND e.season_id=$4)) AS \"included!\",\n       (r.priority IS NULL) AS \"aired!\",\n       (f.id IS NOT NULL) AS \"playable!\"\n  FROM ferrex.episode_references e\n  JOIN parent s ON e.series_id=s.id\n  JOIN ferrex.season_references sr ON sr.series_id=s.id AND sr.id=e.season_id AND sr.library_id=$2\n  LEFT JOIN ferrex.profile_ranks($1) r ON r.id=e.id\n  LEFT JOIN ferrex.media_files f ON f.id=e.file_id AND f.library_id=$2\n       AND f.media_type='episode' AND f.is_available AND f.tombstoned_at IS NULL\n       AND (f.media_id=e.id OR EXISTS (SELECT 1 FROM ferrex.episode_file_memberships m\n                                       WHERE m.file_id=f.id AND m.episode_id=e.id))\n ORDER BY r.priority NULLS LAST,e.season_number,e.episode_number,e.id\n LIMIT 32769\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "episode!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "file?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "season!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "season_number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "number!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "included!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "aired!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "playable!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8d1fdbb19abd58ffe543d0eb5c901fb273403040b84218f294a12df4421599c2"
+}

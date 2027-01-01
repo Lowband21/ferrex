@@ -46,7 +46,7 @@ internal fun tvHomePreferredSurface(home: HomeFeatureState, last: String?,
     val available = buildList {
         home.rows.forEach { row ->
             if (row.surfaceKey in additionalSurfaces) add(row.surfaceKey)
-            if (row.items.isNotEmpty() || (row.kind == HomeRowKind.ContinueWatching &&
+            if (row.items.isNotEmpty() || row.catalog.isNotEmpty() || (row.kind == HomeRowKind.ContinueWatching &&
                     row.continueState.status.let { it == ContinueWatchingStatus.Empty || it is ContinueWatchingStatus.ErrorRetryable }))
                 add(row.surfaceKey)
         }

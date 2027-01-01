@@ -1,4 +1,5 @@
 pub(crate) mod atomic_edits;
+mod album_source;
 mod authoring;
 mod authoring_reads;
 mod authoring_resolution;
@@ -6,6 +7,8 @@ mod browse_query;
 pub(crate) mod channel_source;
 mod current_rules;
 mod directory;
+mod listening;
+pub(crate) use listening::describe as describe_order_media;
 mod ordered;
 use std::collections::{HashMap, HashSet};
 
@@ -2754,8 +2757,12 @@ impl CollectionRepository for PostgresCollectionRepository {
         id: CollectionId,
         limit: Option<u16>,
     ) -> Result<Option<CollectionSourceSnapshot>> {
-        if self.is_browse(id).await? {
-            return self.browse_home(corpus, id, limit).await;
+        match self.definition_engine(id).await?.as_deref() {
+            Some("browse_query_v1") => return self.browse_home(corpus, id, limit).await,
+            Some("music_added_v1" | "music_released_v1") => {
+                return self.album_home(corpus, id, limit).await;
+            }
+            _ => {}
         }
         use crate::application::lab_selection::canonical_hash;
         use crate::database::repository_ports::content_access::ContentAccessRepository;
@@ -2840,6 +2847,13 @@ impl CollectionRepository for PostgresCollectionRepository {
         } else {
             Vec::new()
         };
+        // Ordinary rules and video-only collections already have their
+        // final Home window. Only an additional occurrence needs a second
+        // projection. Check before the revision and access fences below.
+        let requires_ordered_window = limit.is_some()
+            && summary.kind == CollectionKind::Manual
+            && sqlx::query_scalar!(r#"SELECT EXISTS(SELECT FROM ferrex.collection_occurrences WHERE collection_id=$1) AS "mixed!""#,id.0)
+                .fetch_one(&self.pool).await?;
         // Do not retain a connection across calls to pooled legacy services.
         let Some(after) = scoped.load_definition_row(id).await? else {
             return Ok(None);
@@ -2894,6 +2908,7 @@ impl CollectionRepository for PostgresCollectionRepository {
             })
             .transpose()?;
         Ok(Some(CollectionSourceSnapshot {
+            requires_ordered_window,
             collection_id: id,
             title: summary.title,
             definition_revision: summary.version.revision,

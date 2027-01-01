@@ -20,7 +20,8 @@ internal data class HomeFeatureCard(
     ),
 )
 internal data class HomeFeatureRow(val key: String, val title: String, val subtitle: String, val kind: HomeRowKind,
-    val state: HomeRowState, val items: List<HomeFeatureCard>, val destination: HomeRowDestination? = null) {
+    val state: HomeRowState, val items: List<HomeFeatureCard>, val destination: HomeRowDestination? = null,
+    val catalog: List<com.ferrex.connectivity.HomeCatalogSlot> = emptyList()) {
     val surfaceKey get() = if (kind == HomeRowKind.ContinueWatching) "continue-watching" else "home-row:$key"
     val continueState get() = ContinueWatchingState(
         status = when (state) {
@@ -89,7 +90,8 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
                         HomeRowState.Empty -> "No items in this row"
                         else -> listOfNotNull(row.reason, if (row.kind == HomeRowKind.Collection) "Preview · ${cards.size} items" else null).joinToString(" · ")
                     }
-                    HomeFeatureRow(row.row_key, row.title, explanation, row.kind, row.state, cards, row.destination())
+                    HomeFeatureRow(row.row_key, row.title, explanation, row.kind, row.state, cards, row.destination(),
+                        row.catalog.takeIf { row.state == HomeRowState.Ready }.orEmpty())
                 }
             val title = when (status) {
                 HomeStatus.Unbound, HomeStatus.Idle, HomeStatus.Loading -> "Loading Home"

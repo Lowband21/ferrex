@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Stable order, including ties after a batch import. Ignore unconfirmed\n-- release dates and unreleased records in the release-date view.\nWITH albums AS NOT MATERIALIZED (\n    SELECT i.id, i.created_at,\n        coalesce(i.published_on::date,\n            CASE WHEN coalesce(n.notes#>>'{music,year}',n.notes#>>'{music,original_year}')\n                         ~ '^[1-9][0-9]{3}$'\n                 THEN make_date(coalesce(n.notes#>>'{music,year}',\n                              n.notes#>>'{music,original_year}')::int,1,1)\n            END) AS released\n      FROM ferrex.catalog_items i\n      LEFT JOIN ferrex.catalog_media_notes n ON $2::boolean\n            AND n.library_id=i.library_id AND n.item_id=i.id\n     WHERE i.library_id=$1 AND i.kind='music.release'\n       AND EXISTS (SELECT FROM ferrex.catalog_entries e\n                    WHERE e.library_id=$1 AND e.id=i.id AND e.available)\n)\nSELECT id AS \"id!\" FROM albums\n WHERE NOT $2 OR released <= CURRENT_DATE\n ORDER BY CASE WHEN $2 THEN released END DESC, created_at DESC, id\n LIMIT 40\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "955d0b3a455d19156010f202d2019106a7672da59ba2c30782259ef71a07825d"
+}

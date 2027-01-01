@@ -1,0 +1,176 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- One bounded projection for an already authorized page of occurrences.\n-- Keep the ordinal and edition, even if the same child is present twice.\nWITH requested AS (\n    SELECT p.ord,p.lib,p.id,p.edition,i.kind,n.notes,p.show_still\n      FROM unnest($1::uuid[],$2::uuid[],$3::uuid[],$5::boolean[]) WITH ORDINALITY p(lib,id,edition,show_still,ord)\n      JOIN ferrex.catalog_items i ON i.library_id=p.lib AND i.id=p.id\n      LEFT JOIN ferrex.catalog_media_notes n ON n.library_id=p.lib AND n.item_id=p.id\n), works AS (\n    SELECT DISTINCT lib, notes#>>'{anime,episode_key}' AS work\n      FROM requested WHERE kind='tv.episode' AND notes#>>'{anime,episode_key}' IS NOT NULL\n), versions AS (\n    SELECT w.lib,w.work,sum(v.plays)::bigint AS plays,bool_or(v.finished OR v.plays>0) AS finished\n      FROM works w JOIN ferrex.catalog_media_notes n\n        ON n.library_id=w.lib AND n.notes#>>'{anime,episode_key}'=w.work\n      JOIN ferrex.catalog_items i ON i.library_id=w.lib AND i.id=n.item_id AND i.kind='tv.episode'\n      JOIN ferrex.catalog_viewers v ON v.account_id=$4 AND v.library_id=w.lib AND v.item_id=n.item_id\n     GROUP BY w.lib,w.work\n)\nSELECT r.ord AS \"ord!\",r.kind AS \"kind!\",\n       r.notes#>>'{music,album_artists,0}' AS \"lead?\",\n       r.notes#>>'{music,artists,0}' AS \"artist?\",\n       r.notes#>>'{music,artists,1}' AS \"second?\",\n       r.notes#>>'{music,album}' AS \"album?\",\n       coalesce(r.notes#>>'{music,codec}',r.notes#>>'{anime,format}') AS \"quality?\",\n       ARRAY(SELECT value FROM jsonb_array_elements_text(\n          CASE WHEN jsonb_typeof(r.notes#>'{music,genres}')='array' THEN r.notes#>'{music,genres}'\n               WHEN jsonb_typeof(r.notes#>'{anime,genres}')='array' THEN r.notes#>'{anime,genres}'\n               ELSE '[]'::jsonb END) LIMIT 6) AS \"genres!\",\n       r.notes#>>'{music,track}' AS \"track?\",\n       r.notes#>>'{music,disc}' AS \"disc?\",\n       r.notes#>>'{music,video}' AS \"video?\",\n       r.notes#>>'{music,duration_ms}' AS \"tag_ms?\",\n       r.notes#>>'{anime,series}' AS \"series?\",\n       r.notes#>>'{anime,season}' AS \"season?\",\n       r.notes#>>'{anime,episode}' AS \"number?\",\n       r.notes#>>'{anime,absolute}' AS \"absolute?\",\n       coalesce(r.notes#>>'{music,year}',r.notes#>>'{anime,year}') AS \"year?\",\n       shot.revision AS \"still?\",shot.width AS \"sw?\",shot.height AS \"sh?\",\n       timing.ms AS \"duration_ms?\",v.position_ms AS \"position_ms?\",\n       coalesce(shared.is_watched,versions.finished,\n                v.finished OR (r.kind IN ('film.movie','tv.episode') AND v.plays>0),false) AS \"finished!\",\n       coalesce(shared.completion_count,versions.plays,v.plays,0)::bigint AS \"plays!\",\n       coalesce(v.favorite,false) AS \"favorite!\",coalesce(v.rating,0)::smallint AS \"rating!\"\n  FROM requested r\n  LEFT JOIN ferrex.catalog_artwork shot ON r.show_still AND shot.slot='thumbnail'\n       AND (r.kind='tv.episode' OR\n            (r.kind='music.recording' AND r.notes#>>'{music,video}'='true'))\n       AND shot.library_id=r.lib AND shot.item_id=r.id\n  LEFT JOIN ferrex.catalog_viewers v ON v.account_id=$4 AND v.library_id=r.lib AND v.item_id=r.id\n  LEFT JOIN ferrex.shared_catalog_completions shared\n        ON shared.account_id=$4 AND shared.library_id=r.lib AND shared.item_id=r.id\n  LEFT JOIN versions ON r.kind='tv.episode' AND versions.lib=r.lib AND versions.work=r.notes#>>'{anime,episode_key}'\n  LEFT JOIN LATERAL (\n      SELECT CASE WHEN count(coalesce(p.end_ms-p.start_ms,p.duration_ms))=count(*)\n                   THEN sum(coalesce(p.end_ms-p.start_ms,p.duration_ms))::bigint END AS ms\n        FROM ferrex.catalog_manifest_parts p\n       WHERE r.kind IN ('film.movie','tv.episode','music.recording')\n         AND (r.kind<>'music.recording' OR r.notes#>>'{music,duration_ms}' IS NULL)\n         AND p.library_id=r.lib AND p.item_id=r.id\n         AND (r.edition IS NULL OR p.edition_id=r.edition)\n       GROUP BY p.edition_id,p.rendition_id,p.preference\n       ORDER BY bool_and(p.available) DESC,p.preference,p.edition_id,p.rendition_id LIMIT 1\n  ) timing ON true\n ORDER BY r.ord\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ord!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "lead?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "artist?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "second?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "album?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "quality?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "genres!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 8,
+        "name": "track?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "disc?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "video?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "tag_ms?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "series?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "season?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "number?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "absolute?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
+        "name": "year?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 17,
+        "name": "still?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 18,
+        "name": "sw?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 19,
+        "name": "sh?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 20,
+        "name": "duration_ms?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 21,
+        "name": "position_ms?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 22,
+        "name": "finished!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 23,
+        "name": "plays!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 24,
+        "name": "favorite!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 25,
+        "name": "rating!",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "Uuid",
+        "BoolArray"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false,
+      false,
+      false,
+      null,
+      true,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c61dc5985ee155afdd1a3d562804e45470401c562f93e247171591b102308745"
+}

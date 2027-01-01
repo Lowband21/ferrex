@@ -24,6 +24,7 @@ use std::{
 
 #[derive(Debug, Default)]
 pub struct Controller {
+    pub(super) placement: Option<super::placement::Editor>,
     pub channel_rows: channels::StateData,
     pub layout: layout::StateData,
     pub actions: super::actions::StateData,
@@ -34,6 +35,7 @@ pub struct Controller {
 }
 #[derive(Debug, Clone)]
 pub enum Message {
+    Placement(super::placement::Action),
     Channels(channels::Message),
     LayoutLoaded(
         layout::Read,
@@ -142,7 +144,7 @@ pub fn specs(state: &State) -> Vec<RowSpec> {
             },
             title: row.title.clone(),
             kind: Some(row.kind),
-            geometry: super::view::row_geometry(state, row.kind),
+            geometry: super::view::section_geometry(state, row),
             state: display_state(state, row),
             total: row_total(state, row),
         })
@@ -187,7 +189,7 @@ pub(super) fn row_total(state: &State, row: &HomeRow) -> usize {
         + if row.kind == HomeRowKind::Channels {
             0
         } else {
-            row.items.len()
+            row.displayed_len()
         }
 }
 pub(super) fn display_state(state: &State, row: &HomeRow) -> HomeRowState {
@@ -388,6 +390,7 @@ pub fn message(value: Message) -> DomainMessage {
 }
 pub fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
     match value {
+        Message::Placement(action) => super::placement::update(state, action),
         Message::ToggleRowInfo {
             visit,
             snapshot,

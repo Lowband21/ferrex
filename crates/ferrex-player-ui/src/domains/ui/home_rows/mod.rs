@@ -8,6 +8,7 @@ pub(crate) mod actions;
 pub(crate) mod channel_card;
 pub mod demand;
 pub(crate) mod geometry;
+pub(crate) mod placement;
 pub mod presentation;
 pub(crate) mod runtime;
 pub(crate) mod view;

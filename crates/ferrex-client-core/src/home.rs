@@ -407,9 +407,20 @@ pub struct HomeItem {
     pub reason: Option<String>,
 }
 
+/// A catalog card in the same order as ordinary video cards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeCatalogSlot {
+    /// Zero-based carousel position, with repeats.
+    pub position: u16,
+    /// Title and cover are qualified to a single authorized library.
+    pub title: crate::catalog::CatalogTitle,
+}
+
 /// One row, with its items.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HomeRow {
+    /// Ordered album, recording and mixed-video inserts.
+    pub catalog: Vec<HomeCatalogSlot>,
     /// The row's stable key.
     pub row_key: String,
     /// What the row is.
@@ -965,15 +976,21 @@ fn project_row(
     {
         return None;
     }
-    if row.items.len() > item_limit {
+    if !row.valid_catalog(item_limit) || row.items.len() > item_limit {
         return None;
     }
+    if !source_aware && !row.catalog_entries().is_empty() { return None; }
+    let catalog = row.catalog_entries().iter().map(|item| HomeCatalogSlot {
+        position: item.position,
+        title: item.summary.clone().into(),
+    }).collect();
     let items = row
         .items
         .into_iter()
         .map(project_item)
         .collect::<Option<Vec<_>>>()?;
     Some(HomeRow {
+        catalog,
         row_key: row.row_key,
         row_type: match row.kind {
             wire::HomeRowKind::ContinueWatching => {
@@ -1019,6 +1036,7 @@ fn project_row(
                 window_limit,
                 membership_fingerprint,
                 evaluated_at,
+                ..
             } => HomeRowSource::Collection {
                 collection_id: collection_id.0.to_string(),
                 definition_revision,

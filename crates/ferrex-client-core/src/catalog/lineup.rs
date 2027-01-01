@@ -97,6 +97,7 @@ pub struct CatalogLineup {
     pub(super) publication: Option<super::PersonalPlaylist>,
     pub(super) source:
         Option<ferrex_api_types::api::types::catalog::OrderSource>,
+    members: Vec<uuid::Uuid>,
     pub(super) rows: Vec<CatalogSlot>,
     pub(super) index: usize,
     pub(super) serial: u64,
@@ -118,6 +119,31 @@ impl CatalogLineup {
     /// Occurrence numbers in pre-shuffle order, for restoring an exact queue.
     pub fn initial_order(&self) -> Vec<u64> {
         self.original.clone().unwrap_or_default()
+    }
+
+    /// Attach the exact source occurrence for every row of a validated
+    /// playlist. A queue number never changes when that occurrence moves.
+    /// A later insertion always receives a new number outside this range.
+    pub fn bind_playlist_members(&mut self, members: Vec<uuid::Uuid>) -> bool {
+        if self.source.and_then(|source| source.collection).is_none()
+            || !self.members.is_empty()
+            || members.is_empty()
+            || !self.follows_source(members.len() as u64)
+        {
+            return false;
+        }
+        let mut seen = std::collections::HashSet::with_capacity(members.len());
+        if members.iter().any(|id| id.is_nil() || !seen.insert(*id)) {
+            return false;
+        }
+        self.members = members;
+        true
+    }
+
+    /// Saved occurrence if this number came from the source playlist.
+    pub fn playlist_member(&self, number: u64) -> Option<uuid::Uuid> {
+        let index = usize::try_from(number.checked_sub(1)?).ok()?;
+        self.members.get(index).copied()
     }
 
     /// The currently selected occurrence, even for two copies in succession.
@@ -701,6 +727,45 @@ mod tests {
             gap_from: None,
             available,
         }
+    }
+
+    #[test]
+    fn playlist_members_follow_queue_numbers_not_positions_or_track_ids() {
+        use uuid::Uuid;
+        let mut q = CatalogLineup::default();
+        let song = title(2, true);
+        let first = Uuid::from_u128(31);
+        let second = Uuid::from_u128(32);
+        let list = crate::catalog::CatalogPlaylist {
+            library: song.target.library.clone(),
+            id: Uuid::from_u128(4).to_string(),
+            name: "Duet".into(),
+            revision: 2,
+            imported: false,
+            rule: None,
+            access: None,
+        };
+        q.from_playlist(&list).unwrap();
+        assert!(q.insert(vec![song.clone(), song.clone()], false));
+        assert!(!q.bind_playlist_members(vec![first]));
+        assert!(!q.bind_playlist_members(vec![first, first]));
+        assert!(!q.bind_playlist_members(vec![first, Uuid::nil()]));
+        assert!(q.bind_playlist_members(vec![first, second]));
+        assert!(!q.bind_playlist_members(vec![second, first]));
+        assert!(q.move_before(2, 1));
+        assert_eq!(q.playlist_member(q.current().unwrap().number), Some(first));
+        assert_eq!(
+            q.playlist_member(q.window(0, 2).rows[0].number),
+            Some(second)
+        );
+        q.shuffle(23);
+        assert!(q.enqueue(vec![song], true));
+        assert_eq!(q.playlist_member(0), None);
+        assert_eq!(q.playlist_member(1), Some(first));
+        assert_eq!(q.playlist_member(2), Some(second));
+        assert_eq!(q.playlist_member(3), None);
+        assert!(q.undo());
+        assert_eq!(q.playlist_member(2), Some(second));
     }
 
     #[test]

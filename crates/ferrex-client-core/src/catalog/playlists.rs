@@ -106,6 +106,15 @@ pub enum CatalogListAction {
         /// Optional rule, mutually exclusive with initial contents.
         rule: Option<CatalogRule>,
     },
+    /// Revise the owner's existing smart playlist in the same library.
+    ReviseRule {
+        /// Last observed smart list.
+        list: CatalogPlaylist,
+        /// Display name.
+        name: String,
+        /// Criteria evaluated on the owner's account.
+        rule: CatalogRule,
+    },
     /// Change the name.
     Rename {
         /// Last observed list.
@@ -171,6 +180,15 @@ impl CatalogSession {
                 })
                 .collect::<Result<Vec<_>, Refusal>>()
         };
+        let filter = |r: CatalogRule| PlaylistRule {
+            filter: CatalogFilter {
+                view: r.view,
+                query: r.query.trim().to_owned(),
+            },
+            minimum_rating: r.minimum_rating,
+            favorites_only: r.favorites_only,
+            unplayed_only: r.unplayed_only,
+        };
         use CatalogListAction as A;
         let action = match action {
             A::Index => PlaylistAction::Index { after: None },
@@ -181,16 +199,18 @@ impl CatalogSession {
             A::Create { name, items, rule } => PlaylistAction::Create {
                 name,
                 items: contents(items)?,
-                rule: rule.map(|r| PlaylistRule {
-                    filter: CatalogFilter {
-                        view: r.view,
-                        query: r.query.trim().to_owned(),
-                    },
-                    minimum_rating: r.minimum_rating,
-                    favorites_only: r.favorites_only,
-                    unplayed_only: r.unplayed_only,
-                }),
+                rule: rule.map(filter),
             },
+            A::ReviseRule { list, name, rule } => {
+                if list.rule.is_none() {
+                    return Err(Refusal::Invalid);
+                }
+                PlaylistAction::ReviseRule {
+                    list: key(list, true)?,
+                    name,
+                    rule: filter(rule),
+                }
+            }
             A::Append { list, items } => PlaylistAction::Append {
                 list: key(list, true)?,
                 items: contents(items)?,
@@ -359,6 +379,13 @@ impl CatalogCall {
                 )?;
                 if let PlaylistAction::Create { name, rule, .. } = action {
                     ensure(row.name == name.trim() && &row.rule == rule)?;
+                }
+                if let PlaylistAction::ReviseRule { name, rule, .. } = action {
+                    ensure(
+                        row.name == name.trim()
+                            && row.rule.as_ref() == Some(rule)
+                            && row.access.is_none_or(|a| a.is_owner && a.smart),
+                    )?;
                 }
                 if let PlaylistAction::Rename { name, .. } = action {
                     ensure(row.name == name.trim())?;

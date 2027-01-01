@@ -298,7 +298,21 @@ pub(crate) fn lines(
                         .selected(s.shelf == key)
                         .id(format!("browse-section-option-{index}"))
                         .on_press(s.click(Action::Shelf(key)))
-                }),
+                })
+                .chain(s.selected().filter(|f| f.family == "music").and_then(
+                    |f| {
+                        let id = LibraryId(Uuid::parse_str(&f.id).ok()?);
+                        Some(
+                            item(kit, "Home rows…")
+                                .id("browse-music-home")
+                                .on_press(
+                                crate::domains::ui::home_rows::placement::music(
+                                    id,
+                                ),
+                            ),
+                        )
+                    },
+                )),
         ),
         Menu::Sort => {
             let Sort { key, descending } = s.browser.sort;

@@ -621,6 +621,15 @@ impl ApiClient {
             .request(method, self.build_url(path))
             .query(query)
             .bearer_auth(&token.access_token);
+        // Earlier servers reject unfamiliar query parameters. A header
+        // keeps this source-aware projection optional in both directions.
+        if path == ferrex_core::api::routes::v1::home::ROOT
+            && query.iter().any(|(k,v)| *k == "sources_version" && v == "2")
+        {
+            builder = builder.header(
+                ferrex_core::api::types::home::COLLECTION_MEDIA_HEADER, "1",
+            );
+        }
         // A cold-started local discovery provider has a 180 second deadline.
         if path == ferrex_core::api::routes::v1::channels::BUILD {
             builder = builder.timeout(Duration::from_secs(195));

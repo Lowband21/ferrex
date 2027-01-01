@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.working_orders SET revision=revision+1,change_id=$3,\n                  cursor_index=$4,cursor_state=$5,target=$6,show_recent=true,\n                  updated_at=clock_timestamp(),protected_until=now()+interval '3 minutes'\n               WHERE account_id=$1 AND id=$2\n               RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8b12858ed651f20aabfb0b805e885f6b983c8c1ae3c0307e6c78d9fec728e996"
+}

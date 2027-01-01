@@ -663,9 +663,11 @@ fn direct_play_needs_a_whole_asset_and_an_implemented_output() {
     let command = serde_json::from_slice::<Value>(&bytes).unwrap();
     assert_eq!(command["rendition"], uid(10));
     assert_eq!(command["presentation"], "audio");
+    assert_eq!(detail.preferred_playback().unwrap().rendition, uid(10));
     let mut no_audio = detail.clone();
     no_audio.choices.pop();
     assert!(catalog.play(&no_audio, None).is_err());
+    assert!(no_audio.preferred_playback().is_none());
 }
 
 #[test]
@@ -1509,4 +1511,68 @@ fn an_idle_poll_observes_personal_activity_without_changing_old_requests() {
         reply["viewer_revision"] = json!(-1);
         assert!(grid.decode(&grant(), 1, 200, None, &answer(reply)).is_err());
     }
+}
+
+#[test]
+fn playlists_revise_only_a_matching_owned_smart_source() {
+    let s = session("music");
+    let rule = CatalogRule {
+        view: "songs".into(),
+        query: "Cold".into(),
+        minimum_rating: 1,
+        favorites_only: true,
+        unplayed_only: false,
+    };
+    let mut list = CatalogPlaylist {
+        library: uid(3),
+        id: uid(8),
+        revision: 7,
+        name: "Before".into(),
+        rule: None,
+        imported: false,
+        access: Some(CatalogPlaylistAccess {
+            owner: true,
+            visibility: "shared".into(),
+            shared_progress: true,
+            record_listens: true,
+            smart: true,
+            station: uid(12),
+        }),
+    };
+    let revise = |list: &CatalogPlaylist| {
+        s.playlists(
+            &uid(3),
+            CatalogListAction::ReviseRule {
+                list: list.clone(),
+                name: "After".into(),
+                rule: rule.clone(),
+            },
+        )
+    };
+    assert!(revise(&list).is_err());
+    list.rule = Some(CatalogRule {
+        minimum_rating: 3,
+        ..rule.clone()
+    });
+    list.access.as_mut().unwrap().owner = false;
+    assert!(revise(&list).is_err());
+    list.access.as_mut().unwrap().owner = true;
+    let call = revise(&list).unwrap();
+    let mut body = json!({
+        "library":uid(3),"next":null,"entries":[],
+        "lists":[{"key":{"id":uid(8),"revision":8},"name":"After","imported":false,
+            "rule":{"filter":{"view":"songs","query":"Cold"},"minimum_rating":1,
+                "favorites_only":true,"unplayed_only":false},
+            "access":{"is_owner":true,"visibility":"shared","progress":"shared",
+                "record_listens":true,"smart":true,"station":uid(12)}}]
+    });
+    let decode = |value: &Value| {
+        call.decode(&grant(), 1, 200, None, &answer(value.clone()))
+    };
+    let CatalogData::Playlists(page) = decode(&body).unwrap().data else {
+        panic!()
+    };
+    assert_eq!(page.lists[0].rule.as_ref(), Some(&rule));
+    body["lists"][0]["rule"]["filter"]["query"] = json!("Other");
+    assert!(decode(&body).is_err());
 }

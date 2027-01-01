@@ -812,6 +812,14 @@ impl ApiService for ApiClientAdapter {
         Box::pin(client.read_home_layout(request))
     }
 
+    fn change_home_source(
+        &self,
+        current: &crate::home_layout::HomeLayoutReadResponse,
+        action: crate::home_layout::HomeSourceAction,
+    ) -> crate::home_layout::HomeSourceFuture {
+        self.client.change_home_source(current, action)
+    }
+
     fn prepare_home_layout_v2(
         &self,
         current: &crate::home_layout::HomeLayoutReadResponse,

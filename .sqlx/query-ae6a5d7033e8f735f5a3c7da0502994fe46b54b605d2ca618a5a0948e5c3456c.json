@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH slots AS MATERIALIZED (\n                SELECT p.page*$3::integer+(t.slot-1)::integer AS pos,\n                       (t.entry#>>'{target,reference,library}')::uuid AS library_id,\n                       (t.entry#>>'{target,reference,item}')::uuid AS item_id,\n                       (t.entry#>>'{target,version}')::uuid AS rendition\n                  FROM ferrex.working_order_pages p\n                  CROSS JOIN LATERAL jsonb_array_elements(p.body->'entries')\n                       WITH ORDINALITY AS t(entry,slot)\n                 WHERE p.account_id=$1 AND p.id=$2 AND t.entry#>>'{target,kind}'='catalog'\n            ), playable AS MATERIALIZED (\n                SELECT d.library_id,d.item_id,d.rendition\n                  FROM (SELECT DISTINCT library_id,item_id,rendition FROM slots) d\n                  JOIN ferrex.catalog_entries e ON e.library_id=d.library_id AND e.id=d.item_id\n                  JOIN ferrex.catalog_manifest_parts m ON m.library_id=d.library_id AND m.item_id=d.item_id\n                   AND (d.rendition IS NULL OR m.rendition_id=d.rendition)\n                 WHERE e.available AND e.kind='music.recording' AND m.position=0 AND m.available\n                 GROUP BY d.library_id,d.item_id,d.rendition\n                HAVING bool_and(m.content='audio')\n            )\n            SELECT s.pos AS \"pos!\" FROM slots s\n              JOIN playable d ON s.library_id=d.library_id AND s.item_id=d.item_id\n               AND s.rendition IS NOT DISTINCT FROM d.rendition\n             ORDER BY s.pos",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "pos!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ae6a5d7033e8f735f5a3c7da0502994fe46b54b605d2ca618a5a0948e5c3456c"
+}
