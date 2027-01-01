@@ -6,6 +6,7 @@
 //! it is far enough ahead.
 
 mod command;
+mod dolby;
 mod fragments;
 mod grid;
 mod pieces;

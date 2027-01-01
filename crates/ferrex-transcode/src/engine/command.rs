@@ -28,9 +28,9 @@ pub(crate) const DECODE_LEAD_MS: u64 = 1_000;
 pub(crate) enum Work {
     CopyPicture {
         track: VideoTrack,
-        /// Leave out Dolby Vision's second layer, which is no use without a
-        /// decoder for it.
-        base_layer: bool,
+        /// Make profile 8.1 of Dolby Vision in two layers, see
+        /// [`OneLayer`](super::dolby::OneLayer).
+        one_layer: bool,
     },
     EncodePicture {
         track: VideoTrack,
@@ -195,21 +195,20 @@ impl Job<'_> {
         command.arg("-copyts");
         let edge = self.grid.start_ms(first) as f64 / 1000.0 + self.start;
         match self.work {
-            Work::CopyPicture { track, base_layer } => {
+            Work::CopyPicture { track, one_layer } => {
                 self.open(&mut command, &[], place);
                 command.args(["-map", &format!("0:{}", track.index)]);
                 command.args(["-c", "copy"]);
                 // Both have to be named, or one expression sets both.
                 let mut filter =
                     format!("setts=pts=PTS:dts=DTS-{DECODE_LEAD_MS}/1000/TB");
-                if *base_layer {
-                    filter.insert_str(0, "filter_units=remove_types=62-63,");
-                } else {
-                    // Lets FFmpeg say that this is Dolby Vision.
-                    command.args(["-strict", "unofficial"]);
+                if *one_layer {
+                    filter.insert_str(0, "filter_units=remove_types=63,");
                 }
+                // Lets FFmpeg say that this is Dolby Vision.
+                command.args(["-strict", "unofficial"]);
                 command.args(["-bsf:v", &filter]);
-                command.args(["-tag:v", picture_tag(track, *base_layer)]);
+                command.args(["-tag:v", picture_tag(track, *one_layer)]);
             }
             Work::EncodePicture {
                 track,
@@ -362,11 +361,11 @@ impl Job<'_> {
     }
 }
 
-fn picture_tag(track: &VideoTrack, base_layer: bool) -> &'static str {
+fn picture_tag(track: &VideoTrack, one_layer: bool) -> &'static str {
     match track.codec.as_str() {
         "h264" => "avc1",
         // Only a player for Dolby Vision may touch these colours.
-        "hevc" if track.needs_dolby_vision() && !base_layer => "dvh1",
+        "hevc" if track.needs_dolby_vision() && !one_layer => "dvh1",
         "hevc" => "hvc1",
         "av1" => "av01",
         "vp9" => "vp09",

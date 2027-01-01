@@ -465,7 +465,12 @@ const KEYFRAME: u32 = 0x0200_0000;
 const NEEDS_OTHERS: u32 = 0x0101_0000;
 
 /// One `moof` and `mdat`.
-fn chunk(sequence: u32, decode: u64, samples: &[Sample], kind: Kind) -> Bytes {
+pub(super) fn chunk(
+    sequence: u32,
+    decode: u64,
+    samples: &[Sample],
+    kind: Kind,
+) -> Bytes {
     let picture = kind == Kind::Picture;
     let row = if picture { 16 } else { 8 };
     // Media3 fails on a table of samples that has none.

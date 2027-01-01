@@ -2,7 +2,9 @@
 //! back the way a player would.
 
 use super::{
+    dolby::tests::{DISCS, guidance, guided, joined},
     fragments::{Part, Reader, Sample},
+    pieces::{Kind, chunk},
     *,
 };
 use crate::{
@@ -1453,4 +1455,217 @@ async fn a_playlist_says_what_each_track_needs() {
     let text = main(&found);
     assert!(text.contains("CODECS=\"dvh1.05.06,ac-3"), "{text}");
     assert!(text.contains("VIDEO-RANGE=PQ"), "{text}");
+}
+
+/// A film with a record of its Dolby Vision, and `units` added to each picture.
+async fn dolby_film(
+    directory: &Path,
+    picture: &[&str],
+    record: [u8; 5],
+    units: &[&[u8]],
+) -> PathBuf {
+    let plain = directory.join("plain.mp4");
+    let options = ["-an", "-movflags", "+empty_moov+default_base_moof"];
+    let options = [&options[..], &["-frag_duration", "500000"]].concat();
+    let short = Film {
+        seconds: [12; 2],
+        ..Film::default()
+    };
+    short.make(&plain, &[picture, &options].concat());
+    let plain = std::fs::read(plain).unwrap();
+    let mut reader = Reader::new(&plain[..]);
+    let mut parts = Vec::new();
+    while let Some(part) = reader.next().await.unwrap() {
+        match part {
+            Part::Head(head) => parts.push(recorded(&head.bytes, record)),
+            Part::Samples(mut samples) => {
+                let added = joined(units);
+                for one in &mut samples {
+                    one.data = [&one.data[..], &added].concat().into();
+                }
+                let (number, from) = (parts.len() as u32, samples[0].decode);
+                let whole = chunk(number, from, &samples, Kind::Picture);
+                parts.push(whole.to_vec());
+            }
+        }
+    }
+    let layered = write(directory, "layered.mp4", &parts);
+    let film = directory.join("film.mkv");
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(layered)
+        .args(["-f", "lavfi", "-i", "sine=d=12", "-c:v", "copy"])
+        .args(["-c:a", "ac3", "-strict", "unofficial"])
+        .arg(&film)
+        .status();
+    assert!(made.unwrap().success());
+    film
+}
+
+/// `head` with a configuration record of Dolby Vision for its only track.
+fn recorded(head: &[u8], record: [u8; 5]) -> Vec<u8> {
+    const LENGTH: u32 = 32;
+    let mut out = head.to_vec();
+    let size = |out: &[u8], at: usize| {
+        u32::from_be_bytes(out[at..at + 4].try_into().unwrap())
+    };
+    let grow = |out: &mut [u8], at: usize| {
+        let grown = size(out, at) + LENGTH;
+        out[at..at + 4].copy_from_slice(&grown.to_be_bytes());
+    };
+    let mut at = 0;
+    for name in [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd"] {
+        while &out[at + 4..at + 8] != name {
+            at += size(&out, at) as usize;
+        }
+        grow(&mut out, at);
+        at += 8;
+    }
+    // After the version and the number of entries.
+    at += 8;
+    let end = at + size(&out, at) as usize;
+    grow(&mut out, at);
+    let mut new = LENGTH.to_be_bytes().to_vec();
+    new.extend(if record[2] >> 1 > 7 { b"dvvC" } else { b"dvcC" });
+    new.extend(record);
+    new.resize(LENGTH as usize, 0);
+    out.splice(end..end, new);
+    out
+}
+
+/// What FFprobe says about the Dolby Vision of a stream: profile, level,
+/// second layer, what is underneath.
+fn dolby_of(file: &Path) -> Vec<String> {
+    let entries = "stream_side_data=dv_profile,dv_level,el_present_flag,\
+                   dv_bl_signal_compatibility_id";
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+        .args([entries, "-of", "default=nw=1"])
+        .arg(file)
+        .output()
+        .unwrap();
+    let lines = String::from_utf8(output.stdout).unwrap();
+    let mut lines = lines.lines().map(str::to_owned).collect::<Vec<_>>();
+    lines.sort();
+    lines
+}
+
+const PQ: &[&str] = &[
+    "-color_primaries",
+    "bt2020",
+    "-color_trc",
+    "smpte2084",
+    "-colorspace",
+    "bt2020nc",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disc_keeps_its_dolby_vision_in_one_layer() {
+    let _turn = crate::TRANSCODING.read().await;
+    let directory = tempfile::tempdir().unwrap();
+    // Profile 7, level 6, all three present, over HDR10 of a disc.
+    let record = [1, 0, 7 << 1, 6 << 3 | 0b111, 6 << 4];
+    let second_layer = [63 << 1, 1, 9, 9, 9];
+    let guidance = guidance(DISCS[0]);
+    let units = [&second_layer[..], &guidance];
+    let picture = [HEVC, PQ].concat();
+    let path = dolby_film(directory.path(), &picture, record, &units).await;
+    let (found, session) = session(&path, VideoForm::Copy, None).await;
+    let dolby = found.facts.video[0].dolby_vision.as_ref().unwrap();
+    assert_eq!((dolby.profile, dolby.enhancement_layer), (7, true));
+
+    let text = session.main_playlist(&|name| name.to_owned());
+    assert!(text.contains("CODECS=\"hvc1."), "{text}");
+    let supplemental = "SUPPLEMENTAL-CODECS=\"dvh1.08.06/db1p\"";
+    assert!(text.contains(supplemental), "{text}");
+
+    let parts = all(&session, "v0").await;
+    let mut count = 0;
+    for part in &parts[1..] {
+        for sample in samples(part).await {
+            assert_eq!(guided(&sample.data).unwrap().dovi_profile, 8);
+            count += 1;
+        }
+    }
+    let stream = write(directory.path(), "stream.mp4", &parts);
+    let pictures = decoded(&stream, &["-map", "0:v"]);
+    assert_eq!(pictures.len(), count);
+    assert_eq!(pictures, decoded(&path, &["-map", "0:v"]));
+    let expected = [
+        "dv_bl_signal_compatibility_id=1",
+        "dv_level=6",
+        "dv_profile=8",
+        "el_present_flag=0",
+    ];
+    assert_eq!(dolby_of(&stream), expected);
+
+    // The same wherever a run starts.
+    let (_, again) = session_again(&path).await;
+    let last = parts.len() - 2;
+    assert!(last > 0);
+    // FFmpeg guesses the first decoding times of a run, and nothing else.
+    let shown = |samples: Vec<Sample>| {
+        let samples = samples.into_iter();
+        let samples = samples.map(|one| (one.shown(), one.key, one.data));
+        samples.collect::<Vec<_>>()
+    };
+    let own = shown(samples(&piece(&again, "v0", last).await).await);
+    assert!(own == shown(samples(&parts[last + 1]).await));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_label_alone_makes_no_dolby_vision() {
+    let _turn = crate::TRANSCODING.read().await;
+    let directory = tempfile::tempdir().unwrap();
+    let record = [1, 0, 7 << 1, 6 << 3 | 0b111, 6 << 4];
+    let picture = [HEVC, PQ].concat();
+    let path = dolby_film(directory.path(), &picture, record, &[]).await;
+    let (found, session) = session(&path, VideoForm::Copy, None).await;
+    let video = &found.facts.video[0];
+    assert_eq!((&video.dolby_vision, video.transfer), (&None, Transfer::Pq));
+    let text = session.main_playlist(&|name| name.to_owned());
+    assert!(!text.contains("SUPPLEMENTAL-CODECS"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn av1_is_named_for_what_can_show_it() {
+    const AV1: &[&str] = &[
+        "-c:v",
+        "libsvtav1",
+        "-preset",
+        "12",
+        "-g",
+        "48",
+        "-pix_fmt",
+        "yuv420p10le",
+    ];
+    let _turn = crate::TRANSCODING.read().await;
+    // Nothing usable underneath, HDR10, HLG.
+    for (compatibility, name) in [
+        (0, "CODECS=\"dav1.10.06,"),
+        (1, "SUPPLEMENTAL-CODECS=\"dav1.10.06/db1p\""),
+        (4, "SUPPLEMENTAL-CODECS=\"dav1.10.06/db4h\""),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let record = [1, 0, 10 << 1, 6 << 3 | 0b101, compatibility << 4];
+        let path = dolby_film(directory.path(), AV1, record, &[]).await;
+        let (_, session) = session(&path, VideoForm::Copy, None).await;
+        let text = session.main_playlist(&|name| name.to_owned());
+        assert!(text.contains(name), "{text}");
+        let parts = all(&session, "v0").await;
+        let entry: &[u8] = if compatibility == 0 { b"dav1" } else { b"av01" };
+        let has = |name: &[u8]| parts[0].windows(4).any(|at| at == name);
+        // `av01` is also a brand of the whole file.
+        assert!(has(entry) && has(b"av1C") && has(b"dvvC"));
+        assert_eq!(has(b"dav1"), compatibility == 0);
+        let stream = write(directory.path(), "stream.mp4", &parts);
+        assert_eq!(
+            dolby_of(&stream)[..3],
+            [
+                format!("dv_bl_signal_compatibility_id={compatibility}"),
+                "dv_level=6".into(),
+                "dv_profile=10".into(),
+            ]
+        );
+    }
 }

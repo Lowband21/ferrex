@@ -265,10 +265,13 @@ fn range(
     let both =
         |hdr| player.hdr.contains(&hdr) || player.tone_maps.contains(&hdr);
     if let Some(dolby) = &track.dolby_vision {
-        // Profile 7 keeps half of its picture in a second layer, which no
-        // stream can carry.
-        let decodes = support.dolby_vision.contains(&dolby.profile)
-            && !(copied && dolby.profile == 7);
+        // Profile 7 keeps part of its picture in a second layer, which no
+        // stream can carry. The first becomes profile 8 there.
+        let profile = match dolby.profile {
+            7 if copied => 8,
+            profile => profile,
+        };
+        let decodes = support.dolby_vision.contains(&profile);
         if decodes && player.hdr.contains(&Hdr::DolbyVision) {
             return Some(Range::Dynamic);
         }

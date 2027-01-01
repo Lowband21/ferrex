@@ -454,6 +454,50 @@ fn dolby_vision_is_kept_or_replaced_by_what_the_screen_shows() {
 }
 
 #[test]
+fn dolby_vision_in_two_layers_becomes_one_in_a_stream() {
+    use super::fit::{Range, shown};
+    let mut facts = film(uhd);
+    let track = &mut facts.video[0];
+    let mut player = iphone().players.remove(0);
+    let mut dolby = |profile, compatibility| {
+        track.dolby_vision = Some(ferrex_model::playback::facts::DolbyVision {
+            profile,
+            level: 6,
+            compatibility,
+            enhancement_layer: profile == 7,
+        });
+        track.clone()
+    };
+    let disc = dolby(7, 6);
+    assert_eq!(shown(&player, &disc, true).unwrap(), Range::Dynamic);
+    // The file itself still has both, which this player does not take.
+    let itself = VideoTrack {
+        tag: Some("hvc1".into()),
+        ..disc.clone()
+    };
+    assert_eq!(shown(&player, &itself, false).unwrap(), Range::High);
+
+    // Profile 10 is Dolby Vision over AV1.
+    let mut video = player.video[1].clone();
+    video.codec = "av1".into();
+    video.tags.clear();
+    video.dolby_vision = vec![10];
+    player.video.push(video);
+    for (compatibility, without) in [(0, None), (1, Some(Range::High))] {
+        let mut track = dolby(10, compatibility);
+        track.codec = "av1".into();
+        track.profile = None;
+        assert_eq!(shown(&player, &track, true).unwrap(), Range::Dynamic);
+        let mut other = player.clone();
+        other.video.last_mut().unwrap().dolby_vision.clear();
+        assert_eq!(shown(&other, &track, true).ok(), without);
+    }
+    // One that only takes the disc's own form gets no profile 8.
+    player.video[1].dolby_vision = vec![7];
+    assert_eq!(shown(&player, &disc, true).unwrap(), Range::High);
+}
+
+#[test]
 fn whoever_wants_the_original_gets_it_until_it_has_failed() {
     let facts = film(|facts| {
         uhd(facts);

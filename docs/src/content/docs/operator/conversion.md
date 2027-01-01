@@ -117,6 +117,8 @@ Run the server directly on an Apple silicon Mac to use its media engine. A Linux
 
 Check that the TV’s HDMI input is in its enhanced or full-bandwidth mode and that the connected player is outputting a Dolby Vision mode. The server uses the capabilities reported by the player for the current output. Reopen the film and check **Activity → Now** for any remaining reason to convert.
 
+Ultra HD Blu-ray copies hold Dolby Vision in two layers (profile 7). Few players take both. For the others, Ferrex repackages the film as profile 8.1 without converting the picture: the HDR10 layer with its Dolby Vision scene data. Detail that only the second layer has is left out.
+
 ## Example hardware measurements
 
 Example measurements from the Ferrex hardware tests, in multiples of playback speed. Use your own server’s results to set limits.

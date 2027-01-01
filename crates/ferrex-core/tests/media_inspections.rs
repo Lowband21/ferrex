@@ -107,6 +107,34 @@ async fn cached_alternates_are_checked_once_without_losing_the_index(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn films_that_claim_dolby_vision_are_looked_at_again(
+    pool: PgPool,
+) -> Result<()> {
+    let library = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries (id, name, library_type, paths) VALUES ($1, 'Films', 'movies', ARRAY['/films'])")
+        .bind(library)
+        .execute(&pool)
+        .await?;
+    let store = MediaInspections::new(pool.clone());
+    let plain = inspection(1000, 5000);
+    let mut dolby = plain.clone();
+    dolby.facts.video[0].dolby_vision = Some(serde_json::from_value(
+        serde_json::json!(
+            {"profile": 7, "level": 6, "compatibility": 6, "enhancement_layer": true}
+        ),
+    )?);
+    for (name, found) in [("plain.mkv", &plain), ("dolby.mkv", &dolby)] {
+        let file = add_file(&pool, library, name).await?;
+        store.store(file, found, true).await?;
+    }
+    sqlx::raw_sql(include_str!("../migrations/158_check_dolby_vision.sql"))
+        .execute(&pool)
+        .await?;
+    assert_eq!(waiting(&store).await?, ["dolby.mkv"]);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn files_wait_until_inspected_and_again_when_they_change(
     pool: PgPool,
 ) -> Result<()> {

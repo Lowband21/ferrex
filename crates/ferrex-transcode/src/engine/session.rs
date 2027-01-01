@@ -571,15 +571,19 @@ fn copy(
 ) -> (Work, Rendition) {
     let dolby = video.dolby_vision.as_ref();
     // Profile 7's second layer cannot travel in one track.
-    let base_layer = dolby.is_some_and(|dolby| dolby.profile == 7);
-    let dolby = dolby.filter(|_| !base_layer).map(|dolby| {
+    let one_layer = dolby.is_some_and(|dolby| dolby.profile == 7);
+    let dolby = dolby.map(|dolby| {
+        let (profile, compatibility) = match dolby.profile {
+            7 => (8, 1),
+            profile => (profile, dolby.compatibility),
+        };
         let kind = match video.codec.as_str() {
             "h264" => "dva1",
             "av1" => "dav1",
             _ => "dvh1",
         };
-        let name = format!("{kind}.{:02}.{:02}", dolby.profile, dolby.level);
-        (name, dolby.compatibility)
+        let name = format!("{kind}.{profile:02}.{:02}", dolby.level);
+        (name, compatibility)
     });
     let plain = video.codec_string.clone();
     let (codec, supplemental) = match (dolby, plain) {
@@ -615,7 +619,7 @@ fn copy(
     };
     let work = Work::CopyPicture {
         track: video.clone(),
-        base_layer,
+        one_layer,
     };
     (work, rendition)
 }

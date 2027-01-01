@@ -8,7 +8,7 @@ use crate::{
     keyframes::{KeyPoint, KeyframeIndex},
     matroska::{self, Matroska, TrackKind},
     mp4,
-    probe::{Probe, add_hdr_metadata},
+    probe::{Probe, add_hdr_metadata, check_dolby_vision},
     read_at::up_to,
     tools::{ToolError, Tools},
 };
@@ -309,7 +309,11 @@ async fn inspect_inner(
         if Some(track.index) == main && has_hdr_metadata(track) {
             // An unreadable first picture costs details, not playback.
             match probe.first_picture(track.index).await {
-                Ok(data) => add_hdr_metadata(track, &data),
+                Ok(Some(data)) => {
+                    add_hdr_metadata(track, &data);
+                    check_dolby_vision(track, &data);
+                }
+                Ok(None) => {}
                 Err(error) => tracing::debug!(%error, "no HDR side data"),
             }
         }

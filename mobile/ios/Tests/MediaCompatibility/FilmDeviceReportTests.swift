@@ -40,6 +40,7 @@ final class FilmDeviceReportTests: XCTestCase {
             let (av, vlc) = try players(hdr: true, av1: av1)
             XCTAssertEqual(av.video.contains { $0.codec == "av1" }, av1)
             XCTAssertEqual(av.stream?.video.contains("av1"), av1)
+            XCTAssertEqual(av.video.first { $0.codec == "av1" }?.dolbyVision, av1 ? Data([10]) : nil)
             XCTAssertTrue(vlc.video.filter { $0.codec == "av1" }.allSatisfy { $0.maxHeight < 2160 })
         }
     }

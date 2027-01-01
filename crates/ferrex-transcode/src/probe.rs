@@ -88,7 +88,7 @@ impl Probe<'_> {
     pub(crate) async fn first_picture(
         &self,
         stream: u32,
-    ) -> Result<Vec<SideData>, ToolError> {
+    ) -> Result<Option<Vec<SideData>>, ToolError> {
         #[derive(Deserialize)]
         struct Frames {
             #[serde(default)]
@@ -114,8 +114,7 @@ impl Probe<'_> {
             .frames
             .into_iter()
             .next()
-            .map(|frame| frame.side_data_list)
-            .unwrap_or_default())
+            .map(|frame| frame.side_data_list))
     }
 }
 
@@ -624,6 +623,19 @@ impl Stream {
             label: self.label(),
             codec: self.codec_name,
         })
+    }
+}
+
+/// Forgets Dolby Vision that the file only claims to have. Some programs drop it
+/// from every picture and leave the label, and a player that believes the label
+/// shows nothing at all. `data` is what came with the first picture.
+pub(crate) fn check_dolby_vision(track: &mut VideoTrack, data: &[SideData]) {
+    let present = data
+        .iter()
+        .any(|data| data.side_data_type.starts_with("Dolby Vision"));
+    // FFmpeg says nothing reliable about other codecs.
+    if track.codec == "hevc" && !track.needs_dolby_vision() && !present {
+        track.dolby_vision = None;
     }
 }
 

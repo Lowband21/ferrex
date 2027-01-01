@@ -6,6 +6,7 @@
 
 use super::{
     command::{DECODE_LEAD_MS, HEAD_START_MS, Job, Work},
+    dolby::OneLayer,
     fragments::{FragmentError, Head, Part, Reader, Sample},
     grid::Grid,
     pieces::{Cut, Cutter, Kind},
@@ -674,18 +675,28 @@ impl Track {
         let mut cutter: Option<Cutter> = None;
         let mut cuts = Vec::new();
         let mut pace = Pace::default();
+        let mut one_layer = match self.work {
+            Work::CopyPicture {
+                one_layer: true, ..
+            } => Some(OneLayer::default()),
+            _ => None,
+        };
         let broken = loop {
             let part = tokio::time::timeout(PATIENCE, reader.next())
                 .await
                 .map_err(|_| TrackError::Stalled)?;
             match part {
                 Ok(Some(Part::Head(head))) => {
+                    let head = self.described(head);
                     cutter = Some(self.cutter(Some(&head), first));
                     self.set_head(head)?;
                 }
                 Ok(Some(Part::Samples(samples))) => {
                     let Some(cutter) = &mut cutter else { continue };
-                    for sample in samples {
+                    for mut sample in samples {
+                        if let Some(layer) = &mut one_layer {
+                            layer.convert(&mut sample);
+                        }
                         let Some(sample) = cutter.place(sample) else {
                             continue;
                         };
@@ -771,6 +782,19 @@ impl Track {
             self.wait_for_player(asked).await;
         }
         Ok(())
+    }
+
+    /// What FFmpeg says about this track, put right where it cannot.
+    fn described(&self, head: Head) -> Head {
+        match &self.work {
+            Work::CopyPicture {
+                one_layer: true, ..
+            } => head.with_one_layer(),
+            Work::CopyPicture { track, .. } if track.needs_dolby_vision() => {
+                head.only_for_dolby_vision()
+            }
+            _ => head,
+        }
     }
 
     /// `head` is `None` for a run that found nothing.

@@ -43,7 +43,7 @@ private extension FilmPlayer {
     static func avPlayer(_ facts: FilmDeviceFacts) -> FilmPlayer {
         // Under any other name AVPlayer plays the sound of an HEVC file without its picture.
         let hevcNames = ["hvc1", "dvh1"]
-        let av1: [FilmVideoSupport] = facts.av1 ? [.chip("av1", bitDepth: 10)] : []
+        let av1: [FilmVideoSupport] = facts.av1 ? [.chip("av1", bitDepth: 10, dolbyVision: facts.hdr ? [10] : [])] : []
         return FilmPlayer(
             name: NativePlaybackEngine.primary.playerName, containers: ["mp4"],
             video: [.chip("h264", bitDepth: 8), .chip("hevc", bitDepth: 10, tags: hevcNames, dolbyVision: facts.hdr ? [5, 8] : [])] + av1,
