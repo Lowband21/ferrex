@@ -52,12 +52,15 @@ if [[ ${1:-} == --decoder ]]; then
     cc -std=c11 -O2 -fPIC -shared -Wall -Wextra -Werror \
         scripts/qa/tv-packets.d/standin.c -o "$work/lib/libferrex-webos.so"
     cp "$FERREX_TV_CLIENT_BINARY" "$work/player"
+    mkdir "$work/fonts"
+    cp design/assets/fonts/Inter.ttf "$work/fonts/"
     codec=$(output ffmpeg-full^bin)
     export PATH="$codec/bin:$PATH"
     cargo build --locked -p ferrex-player-mpv --features webos --example webos-decoder
     mkdir "$work/metadata"
     LD_LIBRARY_PATH="$lib/lib:$LD_LIBRARY_PATH" "${CARGO_TARGET_DIR:-target}/debug/examples/webos-decoder" --metadata "$work/metadata"
     python3 scripts/qa/tv-packets.d/hdr.py "$work/metadata" "$frames"
+    python3 scripts/qa/tv-packets.d/tracks.py "$frames/tracks.mkv"
     generate() {
         local name=$1 audio=$2
         shift 2
@@ -73,7 +76,7 @@ if [[ ${1:-} == --decoder ]]; then
       LD_LIBRARY_PATH="$lib/lib:$LD_LIBRARY_PATH" RUST_LOG=warn,ferrex_player_playback=debug \
       timeout -k 5s 80s "$work/player" --10ft 2>&1 | tee "$work/decoder.log"
     if grep -q 'panicked at' "$work/decoder.log"; then exit 1; fi
-    grep -q 'MOVIES finished=7' "$work/decoder.log"
+    grep -q 'MOVIES finished=8' "$work/decoder.log"
     exit 0
 fi
 if [[ ${1:-} != --service ]]; then

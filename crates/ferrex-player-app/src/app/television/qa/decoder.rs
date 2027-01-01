@@ -20,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod tracks;
+
 pub(super) fn run(screen: &mut Screen, root: &Path) -> Result<()> {
     let _window = VideoWindow::open("org.ferrexmedia.c6.decoder")?;
     let mut played = 0;
@@ -31,6 +33,7 @@ pub(super) fn run(screen: &mut Screen, root: &Path) -> Result<()> {
         ("dv5.mp4", false),
         ("dv7.mkv", false),
         ("dv8.mp4", false),
+        ("tracks.mkv", false),
     ]
     .into_iter()
     .enumerate()
@@ -55,6 +58,7 @@ pub(super) fn run(screen: &mut Screen, root: &Path) -> Result<()> {
             load: 0,
             captured: false,
             finished: false,
+            switches: (name == "tracks.mkv").then(tracks::Switches::default),
         };
         println!("MOVIE begin={name}");
         screen.run_with(film, &mut test)?;
@@ -139,6 +143,11 @@ impl Program for Film {
                         state.session = Err(e);
                     }
                 }
+                Message::Key(key) => {
+                    if let Err(e) = tracks::select(session, key) {
+                        state.session = Err(e);
+                    }
+                }
                 _ => (),
             }
         }
@@ -192,6 +201,7 @@ struct Trial {
     load: u32,
     captured: bool,
     finished: bool,
+    switches: Option<tracks::Switches>,
 }
 impl Driver<State> for Trial {
     fn capture(&mut self, frame: window::Screenshot) -> Result<()> {
@@ -199,6 +209,11 @@ impl Driver<State> for Trial {
             frame.size.width == 1920 && frame.size.height == 1080,
             "Bad UI dimensions"
         );
+        if let Some(check) = &mut self.switches
+            && check.capture(&frame)
+        {
+            return Ok(());
+        }
         let clear = frame.rgba.chunks_exact(4).filter(|p| p[3] == 0).count();
         let controls = frame
             .rgba
@@ -272,6 +287,16 @@ impl Driver<State> for Trial {
         self.audio |= status.sound_seen;
         if !self.captured && self.attached && status.playing && pos >= 0.12 {
             return Ok(Command::Capture);
+        }
+        if let Some(check) = &mut self.switches
+            && self.captured
+            && !check.complete()
+        {
+            ensure!(
+                snapshot.state != PlaybackState::Ended,
+                "Unfinished track exercise"
+            );
+            return check.advance(session);
         }
         if self.jump {
             match self.step {

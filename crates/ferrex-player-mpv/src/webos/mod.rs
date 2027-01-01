@@ -3,6 +3,8 @@
 //! The mpv callbacks copy into bounded queues. A single owner thread invokes
 //! the decoder. UI and mpv callers never wait for a decoder acknowledgement.
 //! Keep the exported [Display] on the SDL thread for the life of the app.
+mod caption;
+pub use caption::Subtitle;
 mod display;
 mod events;
 mod ffi;
@@ -87,6 +89,10 @@ pub struct Status {
     pub peak_bytes: usize,
     /// Number of acknowledged hardware drains, across loads.
     pub drains: u32,
+    /// Number of subtitle bitmap replacements in this session.
+    pub subtitles: u32,
+    /// Whether mpv currently has a visible subtitle.
+    pub subtitle_visible: bool,
     /// First failure in this playback.
     pub error: Option<Error>,
 }
@@ -149,6 +155,15 @@ struct Queue {
     plane: Option<(usize, (u32, u32))>,
     status: Status,
     heartbeat: Option<Instant>,
+    switch: Option<SoundChange>,
+    subtitle: Option<Subtitle>,
+    wake: Option<std::sync::mpsc::SyncSender<()>>,
+}
+
+struct SoundChange {
+    position: Duration,
+    since: Instant,
+    requested: bool,
 }
 
 #[derive(Default)]
@@ -193,7 +208,42 @@ impl Queue {
             None => self.closed,
         }
     }
+    fn replace_subtitle(&mut self, sub: Subtitle) {
+        self.status.subtitle_visible = matches!(sub, Subtitle::Image { .. });
+        if self.status.subtitle_visible {
+            self.status.subtitles = self.status.subtitles.saturating_add(1);
+        }
+        self.subtitle = Some(sub);
+        if let Some(sender) = &self.wake {
+            let _ = sender.try_send(());
+        }
+    }
+    fn audio_restart(&mut self, seekable: bool) -> Option<Duration> {
+        if !seekable || self.closed || self.status.error.is_some() {
+            self.switch = None;
+            return None;
+        }
+        let change = self.switch.as_mut()?;
+        // While paused AO may not receive anything until playback resumes.
+        if change.requested
+            || (self.audio.next.is_none()
+                && !(self.paused
+                    && self.sound.is_some()
+                    && change.since.elapsed() >= Duration::from_millis(250)))
+        {
+            return None;
+        }
+        change.requested = true;
+        Some(change.position)
+    }
+
     fn reset(&mut self, stream: Stream) {
+        if stream == Stream::Video {
+            self.switch = None;
+        }
+        if stream == Stream::Video && self.status.subtitle_visible {
+            self.replace_subtitle(Subtitle::Clear);
+        }
         self.retiring = None;
         // Resets are per stream and can straddle the first new video unit.
         // Never discard the other stream's newly arrived keyframe here.
@@ -296,6 +346,23 @@ impl Output {
             owner: owner.thread().clone(),
         }))
     }
+    /// Schedule a UI refresh even when a paused subtitle changes.
+    pub fn notify_on_subtitle(&self, wake: std::sync::mpsc::SyncSender<()>) {
+        self.shared.get().wake = Some(wake);
+    }
+
+    /// Transfer at most one new image to the UI. Keep its previous image
+    /// if nothing has changed. A clear is an explicit change.
+    pub fn take_subtitle(&self) -> Option<Subtitle> {
+        self.shared.get().subtitle.take()
+    }
+
+    /// A replacement audio track has supplied data. Request the matching
+    /// video keyframe once. Live inputs wait for the next broadcast keyframe.
+    pub fn audio_restart(&self, seekable: bool) -> Option<Duration> {
+        self.shared.get().audio_restart(seekable)
+    }
+
     /// Read the last observed position and any asynchronous failure.
     pub fn status(&self) -> Status {
         let mut q = self.shared.get();
@@ -383,6 +450,18 @@ impl PacketSink for Output {
                 q.retiring.get_or_insert_with(Instant::now);
             }
             Event::Stop => {
+                if stream == Stream::Audio
+                    && q.picture.is_some()
+                    && let Some(seconds) = q.status.position
+                    && let Ok(position) =
+                        Duration::try_from_secs_f64(seconds.max(0.))
+                {
+                    q.switch = Some(SoundChange {
+                        position,
+                        since: Instant::now(),
+                        requested: false,
+                    });
+                }
                 q.reset(stream);
                 match stream {
                     Stream::Video => q.picture = None,
@@ -398,7 +477,10 @@ impl PacketSink for Output {
     fn clock(&self) -> Option<f64> {
         self.shared.get().status.position
     }
-    fn overlay(&self, _image: Option<Overlay<'_>>) {}
+    fn overlay(&self, image: Option<Overlay<'_>>) {
+        let update = Subtitle::copy(image);
+        self.shared.get().replace_subtitle(update);
+    }
 }
 
 #[cfg(test)]
@@ -434,6 +516,26 @@ mod tests {
             ),
             ..Default::default()
         }
+    }
+    #[test]
+    fn a_sound_change_waits_for_new_audio_and_requests_one_seek() {
+        let mut q = queue();
+        let position = Duration::from_secs(75);
+        let switch = || SoundChange {
+            position,
+            since: Instant::now(),
+            requested: false,
+        };
+        q.switch = Some(switch());
+        assert_eq!(q.audio_restart(true), None);
+        q.audio.next = Some(75.05);
+        assert_eq!(q.audio_restart(true), Some(position));
+        assert_eq!(q.audio_restart(true), None);
+        q.reset(Stream::Video);
+        assert!(q.switch.is_none());
+        q.switch = Some(switch());
+        assert_eq!(q.audio_restart(false), None);
+        assert!(q.switch.is_none());
     }
     #[test]
     fn resetting_other_track_does_not_eat_new_keyframe() {

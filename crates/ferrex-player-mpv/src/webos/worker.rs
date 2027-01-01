@@ -54,6 +54,14 @@ impl Start {
             return Ok(None);
         };
         let elapsed = first.elapsed();
+        // Do not reserve the decoder for a transient generation between
+        // switching sound and resetting video at the same media time.
+        if q.switch
+            .as_ref()
+            .is_some_and(|s| s.since.elapsed() < Duration::from_secs(2))
+        {
+            return Ok(None);
+        }
         // Give the other decoder time to announce its track. mpv sends only
         // a few initial pictures before it needs a running audio clock.
         if (q.picture.is_none() || q.sound.is_none())

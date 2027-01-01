@@ -12,6 +12,9 @@ use crate::{
     },
 };
 use ferrex_player_mpv::webos::{Display, Endpoint, Output};
+
+mod captions;
+pub(crate) use captions::Captions;
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},

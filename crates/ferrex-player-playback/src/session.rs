@@ -53,6 +53,8 @@ impl MpvPresentationPlan {
 
 struct MpvBackendSession {
     adapter: Box<MpvPlaybackAdapter>,
+    #[cfg(ferrex_webos)]
+    captions: crate::webos_presenter::Captions,
     #[cfg(ferrex_native_ui)]
     presentation: Option<NativePresentation>,
 }
@@ -95,6 +97,8 @@ impl MpvBackendSession {
 
         Self {
             adapter: Box::new(adapter),
+            #[cfg(ferrex_webos)]
+            captions: Default::default(),
             #[cfg(ferrex_native_ui)]
             presentation,
         }
@@ -438,6 +442,11 @@ impl PlaybackSession {
     }
 
     fn park(&mut self) -> bool {
+        // A story cannot borrow the single system decoder from a paused film.
+        #[cfg(ferrex_webos)]
+        if self.backend.adapter.output.is_some() {
+            return false;
+        }
         if self.story_parent.is_some() || !self.backend.can_park_film() {
             return false;
         }
@@ -1078,15 +1087,22 @@ impl PlaybackSession {
                     NativeVideoSlotAppearance::Loading
                 }
             };
-            return NativeVideoSlot::new(
-                presentation.slot_handle(window_id),
-                crate::PlayerMessage::CaptureNativeVideoHost,
-            )
-            .appearance(appearance)
-            .on_presenter_update(|| {
-                crate::PlayerMessage::NativePresenterUpdated
-            })
-            .into();
+            let slot: iced::Element<'a, _, Theme, iced_wgpu::Renderer> =
+                NativeVideoSlot::new(
+                    presentation.slot_handle(window_id),
+                    crate::PlayerMessage::CaptureNativeVideoHost,
+                )
+                .appearance(appearance)
+                .on_presenter_update(|| {
+                    crate::PlayerMessage::NativePresenterUpdated
+                })
+                .into();
+            #[cfg(ferrex_webos)]
+            let slot = self
+                .backend
+                .captions
+                .place(slot, self.backend.adapter.output.as_deref());
+            return slot;
         }
 
         iced::widget::Space::new()

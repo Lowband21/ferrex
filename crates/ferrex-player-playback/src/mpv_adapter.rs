@@ -666,6 +666,8 @@ impl MpvPlaybackAdapter {
         };
         let (event_notifier, event_notifications) = mpsc::sync_channel(1);
         let wake = event_notifier.clone();
+        #[cfg(ferrex_webos)]
+        output.notify_on_subtitle(wake.clone());
 
         #[cfg(feature = "mpv-vulkan-composited")]
         let (
@@ -776,7 +778,20 @@ impl MpvPlaybackAdapter {
         let (worker, config_policy) = {
             #[cfg(ferrex_webos)]
             let config = {
-                let packets = MpvSessionConfig::packets(output.clone());
+                let mut packets = MpvSessionConfig::packets(output.clone());
+                if let Some(fonts) = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(|dir| dir.join("fonts")))
+                    .filter(|fonts| fonts.join("Inter.ttf").is_file())
+                {
+                    packets = packets
+                        .with_option(
+                            "sub-fonts-dir",
+                            fonts.to_string_lossy().as_ref(),
+                        )
+                        .with_option("sub-font", "Inter")
+                        .with_option("sub-font-provider", "none");
+                }
                 configure_session(if target.is_audio_only() {
                     packets.with_option("vid", "no")
                 } else {
@@ -1555,6 +1570,21 @@ impl MpvPlaybackAdapter {
             self.cut.answer(reply);
         }
         self.apply_automatic_tracks();
+        // Opening a different audio decoder also retires the paired video
+        // decoder. Wait for mpv's stream refresh before asking for a fresh
+        // keyframe. An immediate seek can race that refresh and lose the IDR.
+        #[cfg(ferrex_webos)]
+        if let Some(output) = self.output.as_ref()
+            && let Some(at) = output.audio_restart(
+                self.snapshot.duration.is_some()
+                    && self.film_takes_seeks()
+                    && !self.mapper.stopping
+                    && !self.mapper.terminal,
+            )
+            && let Err(e) = self.queue_seek(SeekTarget::Absolute(at))
+        {
+            self.record(PlaybackEvent::Error(e));
+        }
         #[cfg(feature = "mpv-vulkan-composited")]
         if let Some(lease) = self.compositor_lease.as_ref() {
             self.cut
