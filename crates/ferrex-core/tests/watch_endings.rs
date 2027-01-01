@@ -1385,7 +1385,7 @@ async fn delayed_percentage_stop_cannot_clear_a_newer_cut_on_another_device(
         .await?;
 
     // Retrying the first receipt is harmless. A delayed 96% Stop from
-    // the retired device cannot supersede the newer server decision.
+    // the earlier device earns its own credit without superseding Resume.
     assert_eq!(
         f.repo
             .observe_ordinary_viewing_authorized(
@@ -1397,25 +1397,149 @@ async fn delayed_percentage_stop_cannot_clear_a_newer_cut_on_another_device(
             .await?,
         first
     );
-    conflict(
+    let stop = f.sample(&legacy, 2, 6_912_000, Stop);
+    let late = f
+        .repo
+        .observe_ordinary_viewing_authorized(
+            &f.corpus,
+            other,
+            legacy.viewing_id,
+            &stop,
+        )
+        .await?;
+    assert!(late.completion_applied && late.playback_closed);
+    assert_eq!(late.ordinary_watch_revision, 0);
+    assert_eq!(
         f.repo
             .observe_ordinary_viewing_authorized(
                 &f.corpus,
                 other,
                 legacy.viewing_id,
-                &f.sample(&legacy, 2, 6_912_000, Stop),
+                &stop,
             )
-            .await,
-        "watch_viewing_binding_changed",
+            .await?,
+        late
     );
     assert_eq!(f.last().await?, Some(7_150_000));
     assert_eq!(f.cards().await?[0].position, 7150.);
-    assert_eq!(f.global().await?.completion_count, 0);
+    assert_eq!(f.global().await?.completion_count, 1);
     assert!(
         f.report(&f.sample(&mapped, 2, 7_185_000, Stop))
             .await?
             .completion_applied
     );
+    assert_eq!(f.global().await?.completion_count, 2);
+    Ok(())
+}
+
+// Alternate between two real device bindings on the same account. A
+// start without an observation must never seize an existing Resume card.
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn overlapping_mapped_episodes_keep_the_newest_active_position(
+    pool: PgPool,
+) -> Result<()> {
+    let (mut f, _) = show(&pool).await?;
+    let left = f.device;
+    let first = f.begin().await?;
+    f.report(&f.sample(&first, 1, 310_000, Heartbeat)).await?;
+    let right = Uuid::now_v7();
+    f.device = right;
+    let request = f.start();
+    let (second, _) = f.select(&request, Some(f.end), None).await?;
+    f.device = left;
+    f.report(&f.sample(&first, 2, 350_000, Heartbeat)).await?;
+    assert_eq!(f.last().await?, Some(350_000));
+    f.device = right;
+    // Retrying a start does not mint a new delivery or reset its marker guard.
+    assert_eq!(f.select(&request, Some(f.end), None).await?.0, second);
+    let active = f.report(&f.sample(&second, 1, 189_000, Heartbeat)).await?;
+    f.device = left;
+    f.repo
+        .renew_ordinary_ending(&f.corpus, left, &first)
+        .await?;
+    let early = f.report(&f.sample(&first, 3, 800_000, Heartbeat)).await?;
+    assert_eq!(early.ordinary_watch_revision, 0);
+    assert_eq!(f.last().await?, Some(189_000));
+    let final_sample = f.sample(&first, 4, f.end.finish_at_ms, Stop);
+    let closed = f.report(&final_sample).await?;
+    assert!(closed.playback_closed && closed.completion_applied);
+    assert_eq!(closed.ordinary_watch_revision, 0);
+    assert_eq!(f.report(&final_sample).await?, closed);
+    assert_eq!(f.last().await?, Some(189_000));
+    assert_eq!(f.cards().await?[0].position, 189.);
+    assert_eq!(f.global().await?.completion_count, 1);
+    f.device = right;
+    let done = f
+        .report(&f.sample(&second, 2, f.end.finish_at_ms, Stop))
+        .await?;
+    assert!(done.completion_applied);
+    assert_eq!(
+        done.ordinary_watch_revision,
+        active.ordinary_watch_revision + 1
+    );
+    assert_eq!(f.global().await?.completion_count, 2);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn overlapping_percentage_viewings_retire_without_replacing_the_return(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = Fixture::movie(&pool, 7_185_000).await?;
+    let home = f.device;
+    let (first, _) = f.select(&f.start(), None, None).await?;
+    f.report(&f.sample(&first, 1, 700_000, Heartbeat)).await?;
+    f.device = Uuid::now_v7();
+    let (second, _) = f.select(&f.start(), None, None).await?;
+    let closed = f.report(&f.sample(&second, 1, 450_000, Stop)).await?;
+    assert!(closed.playback_closed);
+    f.device = home;
+    let late = f.report(&f.sample(&first, 2, 990_000, Stop)).await?;
+    assert!(late.playback_closed);
+    assert_eq!(late.ordinary_watch_revision, 0);
+    assert_eq!(f.cards().await?[0].position, 450.);
+    assert_eq!(f.global().await?.completion_count, 0);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn overlapping_marker_expiry_records_credit_without_changing_a_newer_percentage_bookmark(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = Fixture::movie(&pool, 7_185_000).await?;
+    let binding = f.begin().await?;
+    f.report(&f.sample(&binding, 1, f.end.finish_at_ms, Heartbeat))
+        .await?;
+    // The watcher ran long enough to earn a completion. The expiry
+    // worker has yet to sweep its last sample when another device stops.
+    let prior = f.device;
+    age(&pool, &binding).await?;
+    f.device = Uuid::now_v7();
+    let (other, _) = f.select(&f.start(), None, None).await?;
+    f.report(&f.sample(&other, 1, 1_140_000, Stop)).await?;
+    f.device = prior;
+    conflict(
+        f.repo
+            .renew_ordinary_ending(&f.corpus, prior, &binding)
+            .await,
+        "watch_stale_observation",
+    );
+    conflict(
+        f.report(&f.sample(&binding, 2, 2_000_000, Stop)).await,
+        "watch_stale_observation",
+    );
+    assert_eq!(f.repo.expire_ordinary_endings(8).await?, 1);
+    assert_eq!(f.repo.expire_ordinary_endings(8).await?, 0);
+    assert_eq!(f.cards().await?[0].position, 1140.);
     assert_eq!(f.global().await?.completion_count, 1);
     Ok(())
 }

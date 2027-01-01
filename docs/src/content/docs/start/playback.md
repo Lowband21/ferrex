@@ -79,7 +79,7 @@ On desktop, go **Back** during a video to browse with a small picture. The bar a
 
 ### Play the same title on two screens
 
-When you play the same recording or Anime episode separately on two devices, each playback has its own clock. **Resume** on the title follows the newer play once it reports progress. Pausing or stopping the earlier one leaves that position alone. To continue a particular queue, use **Recent queues**. Each edition keeps its own bookmark.
+When you play the same song, movie or episode separately on two devices, each playback has its own clock. **Resume** on the title follows the newer play once it reports progress. Pausing or stopping the earlier one leaves that position alone. To continue a particular queue, use **Recent queues**. Music and Anime keep separate bookmarks for alternate editions. Each independent play can earn its own listen or watch.
 
 ## Make a queue for this session
 

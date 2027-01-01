@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT channel_screen,viewing_id,canonical_media_key,media_id,progress_policy,\n                  channel_id,cursor_id,cursor_cycle,device_id,delivery_id,delivery_revision,\n                  server_generation,local_engine_generation,event_sequence,revision,position_ms,\n                  duration_ms,completion_recorded,playback_closed,ending_file_id,ending_revision,\n                  ending_duration_ms,finish_at_ms,first_roll_ms,\n                  last_confirmed_at IS NOT NULL AS \"has_confirmed_sample!\",\n                  coalesce(last_report_at < statement_timestamp()-interval '10 minutes',false) AS \"expired!\",\n                  (ending_file_id IS NULL OR ending_watch_revision=coalesce((\n                      SELECT m.revision FROM watch_ordinary_mutations m\n                      WHERE m.owner_id=v.owner_id AND m.canonical_media_key=v.canonical_media_key\n                  ),0)) AS \"current_watch_revision!\"\n           FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE",
+  "query": "SELECT channel_screen,viewing_id,canonical_media_key,media_id,progress_policy,\n                  channel_id,cursor_id,cursor_cycle,device_id,delivery_id,delivery_revision,\n                  server_generation,local_engine_generation,event_sequence,revision,position_ms,\n                  duration_ms,completion_recorded,playback_closed,ending_file_id,ending_revision,\n                  ending_duration_ms,finish_at_ms,first_roll_ms,\n                  last_confirmed_at IS NOT NULL AS \"has_confirmed_sample!\",\n                  coalesce(last_report_at < statement_timestamp()-interval '10 minutes',false) AS \"expired!\",\n                  (ending_file_id IS NULL OR ending_watch_revision=coalesce((\n                      SELECT m.revision FROM watch_ordinary_mutations m\n                      WHERE m.owner_id=v.owner_id AND m.canonical_media_key=v.canonical_media_key\n                  ),0)) AS \"current_watch_revision!\",\n                  EXISTS (\n                      SELECT FROM watch_ordinary_mutations m\n                      JOIN watch_viewings latest\n                        ON latest.owner_id=m.owner_id AND latest.viewing_id=m.last_viewing_id\n                       AND latest.canonical_media_key=m.canonical_media_key\n                      WHERE m.owner_id=v.owner_id AND m.canonical_media_key=v.canonical_media_key\n                        AND v.channel_id IS NULL AND v.channel_screen IS NULL\n                        AND latest.channel_id IS NULL AND latest.channel_screen IS NULL\n                        AND (latest.created_at,latest.viewing_id)>(v.created_at,v.viewing_id)\n                  ) AS \"newer_resume!\"\n           FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -137,6 +137,11 @@
         "ordinal": 26,
         "name": "current_watch_revision!",
         "type_info": "Bool"
+      },
+      {
+        "ordinal": 27,
+        "name": "newer_resume!",
+        "type_info": "Bool"
       }
     ],
     "parameters": {
@@ -172,8 +177,9 @@
       true,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "31c2b524c576339efe2a65286158662ec3364e9ab4fb74391af3583da8f66c2e"
+  "hash": "fc4e7c136965266cb73581d1afa7ae7e186da278597582dd6bc2d9cafb3fbc34"
 }

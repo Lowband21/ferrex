@@ -2735,7 +2735,11 @@ fn capture_ordinary_snapshot(
         return None;
     }
     let position_sequence = snapshot.last_position_sequence;
+    // A preloaded decoder can report a paused resume offset before
+    // playing a single frame. Do not promote it above an active screen.
+    // A terminal drain may still use this delivery's last actual sample.
     let position_confirmed = position_sequence.is_some()
+        && snapshot.first_playing_position.is_some()
         && state.ordinary_seek_confirmed(snapshot)
         && !matches!(
             snapshot.state,
@@ -5691,7 +5695,12 @@ mod tests {
                 }
                 assert!(
                     Instant::now() < deadline,
-                    "native state did not settle: {snapshot:?}"
+                    "state {:?} at {:?}, end {:?}, error {:?}, presenter {:?}",
+                    snapshot.state,
+                    snapshot.position,
+                    snapshot.end_reason,
+                    snapshot.last_error,
+                    snapshot.presenter
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -5736,6 +5745,10 @@ mod tests {
             let mut ui = TestUi::default();
             let paused =
                 record_update(&mut state, &mut ui, PlayerMessage::Pause);
+            // A local Pause revokes pending receiver commands. It keeps the
+            // session, ticket and decoder, including during a channel turn.
+            assert_eq!(state.companion_epoch, epoch + 1);
+            let paused_epoch = state.companion_epoch;
             observed(&mut state, |s| s.state == PlaybackState::Paused);
             record_update(&mut state, &mut ui, PlayerMessage::SetVolume(0.9));
             observed(&mut state, |s| (s.volume - 0.9).abs() < 0.001);
@@ -5764,7 +5777,7 @@ mod tests {
             observed(&mut state, |s| s.state == PlaybackState::Playing);
             assert!(!state.channel_suspended);
             assert_eq!(state.playback_attempt, attempt);
-            assert_eq!(state.companion_epoch, epoch);
+            assert_eq!(state.companion_epoch, paused_epoch);
             assert_eq!(state.playback_generation, generation);
             assert_eq!(state.playback_context, context);
             assert_eq!(state.identified_playback, binding);
@@ -6370,6 +6383,51 @@ mod tests {
             )]
         ));
         assert_eq!(state.identified_playback, before);
+    }
+
+    #[test]
+    fn ordinary_paused_preroll_cannot_publish_a_new_resume() {
+        use crate::contract::{
+            EventSequence, PlaybackEvent, PlaybackEventEnvelope, reduce_event,
+        };
+        let mut snap = m1_snapshot(48_000, Some(120_000));
+        snap.state = PlaybackState::Paused;
+        snap.first_playing_position = None;
+        let mut state = m1_ordinary_state(snap.clone());
+        for terminal in [
+            OrdinaryViewingTerminal::Heartbeat,
+            OrdinaryViewingTerminal::Stop,
+        ] {
+            assert!(
+                capture_ordinary_snapshot(&mut state, &snap, terminal)
+                    .is_none()
+            );
+        }
+        let generation = snap.generation;
+        for (seq, event) in [
+            (4, PlaybackEvent::StateChanged(PlaybackState::Playing)),
+            (
+                5,
+                PlaybackEvent::PositionChanged(Duration::from_millis(48_200)),
+            ),
+            (6, PlaybackEvent::StateChanged(PlaybackState::Paused)),
+        ] {
+            reduce_event(
+                &mut snap,
+                PlaybackEventEnvelope {
+                    generation,
+                    sequence: EventSequence::new(seq),
+                    event,
+                },
+            );
+        }
+        let first = capture_ordinary_snapshot(
+            &mut state,
+            &snap,
+            OrdinaryViewingTerminal::Heartbeat,
+        )
+        .unwrap();
+        assert_eq!((first.position_ms, first.event_sequence), (48_200, 5));
     }
 
     #[test]

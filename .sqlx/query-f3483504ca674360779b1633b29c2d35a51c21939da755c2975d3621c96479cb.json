@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT CASE WHEN abs(v.duration_ms-v.ending_duration_ms)\n                                 <= least(v.ending_duration_ms/100,1000)\n                           THEN v.position_ms END AS \"point?\",\n                   EXISTS (SELECT FROM user_completed_media c\n                         WHERE c.user_id=v.owner_id AND c.media_uuid=$6) AS \"completed!\",\n                   (EXISTS (SELECT FROM user_watch_progress w\n                         WHERE w.user_id=v.owner_id AND w.media_uuid=$6 AND w.ending_file_id=$2\n                           AND w.ending_source_revision=$3\n                           AND abs(w.position::float8*1000-v.position_ms)<=10)\n                   OR EXISTS (SELECT FROM user_resume_movies r\n                         WHERE r.user_id=v.owner_id AND r.media_uuid=$6 AND r.ending_file_id=$2\n                           AND r.ending_source_revision=$3\n                           AND abs(r.position::float8*1000-v.position_ms)<=10)\n                   OR EXISTS (SELECT FROM episode_resume_history r\n                         WHERE r.user_id=v.owner_id AND r.episode_id=$6\n                           AND r.ending_file_id=$2 AND r.ending_source_revision=$3\n                           AND NOT r.is_completed\n                           AND abs(r.position::float8*1000-v.position_ms)<=10)) AS \"pending!\"\n               FROM watch_viewings v\n               JOIN playback_markers p ON p.file_id=v.ending_file_id AND p.source_revision=v.ending_revision\n                 AND NOT p.stale AND p.media_id=$6 AND p.duration_ms=v.ending_duration_ms\n               JOIN ferrex.playback_marker_sources s ON s.file_id=p.file_id AND s.media_id=p.media_id\n               WHERE v.owner_id=$1 AND v.ending_file_id=$2 AND v.ending_revision=$3\n                 AND v.canonical_media_key=$4 AND v.media_id=$5 AND v.last_confirmed_at IS NOT NULL\n               ORDER BY v.created_at DESC,v.viewing_id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "point?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "completed!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "pending!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f3483504ca674360779b1633b29c2d35a51c21939da755c2975d3621c96479cb"
+}

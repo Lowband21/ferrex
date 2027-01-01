@@ -82,13 +82,19 @@ class PlaybackSessionLifetimeTest {
         assertTrue(owner.host.launch(route,startPaused=true)); runCurrent()
         assertFalse(players.single().isPlaying)
         assertEquals(1,players.single().preparations)
-        owner.finish()
+        players.single().position = 36_000
+        players.single().events.activity() // A seek before first play.
+        owner.host.checkpointBackground()
+        owner.finish(); runCurrent()
+        assertEquals(0, progress)
+        assertEquals(0, terminals)
         gate=CompletableDeferred()
         assertTrue(owner.host.launch(route,startPaused=true)); runCurrent()
         val stale=players.last()
         owner.host.finish(priorityStop=true)
         gate!!.complete(Unit); runCurrent()
         assertEquals(0,stale.preparations)
+        assertEquals(0, terminals)
         assertNull(owner.host.activeRoute)
     }
 

@@ -105,6 +105,40 @@ class OrdinaryPlaybackOwnerTest {
         suspend fun start(): IssuedOrdinaryPlayback = (owner.begin(route) as OrdinaryStartResult.Issued).playback.also { assertTrue(owner.launch(it)) }
     }
 
+    @Test fun openingPausedCannotDisplaceAnotherScreensBookmarkOnBackgroundOrStop() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.playing = false
+            f.start(); runCurrent()
+            assertEquals(1, f.preparations)
+            f.position = 96_000
+            f.events.activity() // Initial seek, still paused.
+            f.events.paused()
+            f.host.checkpointBackground()
+            f.host.finish(); runCurrent()
+            assertTrue(f.observations.isEmpty())
+            assertNull(f.owner.state.value!!.terminalIntent)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun aBriefPlayBeforeTheFirstHeartbeatStillSavesPauseAndStop() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.playing = false
+            f.start(); runCurrent()
+            f.playing = true
+            f.events.activity()
+            f.playing = false
+            f.position = 13_000
+            f.events.paused(); runCurrent()
+            f.host.finish(); runCurrent()
+            assertEquals(listOf(OrdinaryTerminal.Heartbeat, OrdinaryTerminal.Stop), f.observations.map { it.terminal })
+            assertTrue(f.observations.all { it.positionMs == 13_000L })
+        } finally { f.host.close(); process.cancel() }
+    }
+
     @Test fun uncertainHeartbeatRetriesAutomaticallyWithOriginalBodyBeforeNextCheckpoint() = runTest(dispatcher) {
         val process = CoroutineScope(SupervisorJob() + dispatcher)
         val f = Fixture(process)

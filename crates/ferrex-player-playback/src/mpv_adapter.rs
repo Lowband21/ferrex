@@ -657,6 +657,17 @@ impl MpvPlaybackAdapter {
                     .with_option("hwdec", "no");
             }
             if native_controls {
+                // An isolated software Wayland display has no hardware
+                // device. mpv normally excludes CPU Vulkan drivers.
+                #[cfg(all(test, target_os = "linux"))]
+                if std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1")
+                    && std::env::var_os("VK_DRIVER_FILES").is_some()
+                {
+                    config = config
+                        .with_option("gpu-sw", "yes")
+                        .with_option("gpu-api", "vulkan")
+                        .with_option("hwdec", "no");
+                }
                 config = config
                     .with_option("osc", "yes")
                     .with_option("input-default-bindings", "yes")

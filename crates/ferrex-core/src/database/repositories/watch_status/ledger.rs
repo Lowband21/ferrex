@@ -116,7 +116,35 @@ pub(crate) async fn bump_ordinary_on(
     action: Option<Uuid>,
     viewing: Option<Uuid>,
 ) -> Result<u64> {
-    unsigned(sqlx::query_scalar!("INSERT INTO watch_ordinary_mutations(owner_id,canonical_media_key,revision,last_action_id,last_viewing_id) VALUES($1,$2,1,$3,$4) ON CONFLICT(owner_id,canonical_media_key) DO UPDATE SET revision=watch_ordinary_mutations.revision+1,last_action_id=EXCLUDED.last_action_id,last_viewing_id=EXCLUDED.last_viewing_id RETURNING revision" ,owner,key.storage_key(),action,viewing).fetch_one(&mut **tx).await?)
+    // Advance the marker guard on overlapping direct viewings in the same
+    // transaction as the bookmark. A manual or channel update still wins.
+    // This never renews a delivery. An expired viewing can still earn
+    // credit for an already confirmed ending when the sweeper retires it.
+    unsigned(sqlx::query_scalar!(
+        r#"WITH changed AS (
+            INSERT INTO watch_ordinary_mutations AS m
+                (owner_id,canonical_media_key,revision,last_action_id,last_viewing_id)
+            VALUES ($1,$2,1,$3,$4)
+            ON CONFLICT(owner_id,canonical_media_key) DO UPDATE
+               SET revision=m.revision+1,last_action_id=EXCLUDED.last_action_id,
+                   last_viewing_id=EXCLUDED.last_viewing_id
+            RETURNING revision
+        ), siblings AS (
+            UPDATE watch_viewings v
+               SET ending_watch_revision=c.revision
+              FROM changed c
+             WHERE $4::uuid IS NOT NULL AND v.owner_id=$1 AND v.canonical_media_key=$2
+               AND v.channel_id IS NULL AND v.device_id IS NOT NULL
+               AND v.ending_file_id IS NOT NULL AND v.viewing_id<>$4
+               AND NOT v.playback_closed AND v.ending_watch_revision=c.revision-1
+               AND EXISTS (SELECT FROM watch_viewings source
+                            WHERE source.owner_id=$1 AND source.viewing_id=$4
+                              AND source.canonical_media_key=$2
+                              AND source.channel_id IS NULL AND source.channel_screen IS NULL)
+        )
+        SELECT revision AS "revision!" FROM changed"#,
+        owner,key.storage_key(),action,viewing
+    ).fetch_one(&mut **tx).await?)
 }
 pub(crate) async fn global_item_on(
     tx: &mut Tx<'_>,
@@ -440,6 +468,9 @@ pub(crate) struct ViewingRow {
     first_roll_ms: Option<i64>,
     has_confirmed_sample: bool,
     current_watch_revision: bool,
+    /// Another direct playback began later and has already made a real
+    /// progress write. This delivery can still earn its own completion.
+    newer_resume: bool,
     expired: bool,
 }
 pub(crate) async fn viewing_on(
@@ -459,7 +490,17 @@ pub(crate) async fn viewing_on(
                   (ending_file_id IS NULL OR ending_watch_revision=coalesce((
                       SELECT m.revision FROM watch_ordinary_mutations m
                       WHERE m.owner_id=v.owner_id AND m.canonical_media_key=v.canonical_media_key
-                  ),0)) AS "current_watch_revision!"
+                  ),0)) AS "current_watch_revision!",
+                  EXISTS (
+                      SELECT FROM watch_ordinary_mutations m
+                      JOIN watch_viewings latest
+                        ON latest.owner_id=m.owner_id AND latest.viewing_id=m.last_viewing_id
+                       AND latest.canonical_media_key=m.canonical_media_key
+                      WHERE m.owner_id=v.owner_id AND m.canonical_media_key=v.canonical_media_key
+                        AND v.channel_id IS NULL AND v.channel_screen IS NULL
+                        AND latest.channel_id IS NULL AND latest.channel_screen IS NULL
+                        AND (latest.created_at,latest.viewing_id)>(v.created_at,v.viewing_id)
+                  ) AS "newer_resume!"
            FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE"#,
         owner,
         id
@@ -777,7 +818,7 @@ async fn apply_observation_on(
                     duration,
                     PostgresWatchStatusRepository::watch_policy(),
                 );
-        if !skip_threshold {
+        if !skip_threshold && !row.newer_resume {
             if from_channel {
                 channel_progress_on(tx, true).await?;
             }
@@ -1060,18 +1101,12 @@ async fn begin_screen_on(
         }
     }
     if screen.is_none() {
-        endings::retire_replaced_on(
-            tx,
-            corpus,
-            device,
-            key,
-            existing,
-            pinned.is_some(),
-        )
-        .await?;
+        endings::retire_replaced_on(tx, corpus, device, existing).await?;
     }
     let viewing = existing.unwrap_or_else(Uuid::now_v7);
-    sqlx::query!("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,device_id) VALUES($1,$2,$3,$4,'ordinary',$5) ON CONFLICT DO NOTHING" ,owner,viewing,key.storage_key(),serde_json::to_value(media)?,device).execute(&mut **tx).await?;
+    // Capture the instant of admission after the account lock. A retried
+    // start, file switch or delivery handoff retains the original ordering.
+    sqlx::query!("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,device_id,created_at) VALUES($1,$2,$3,$4,'ordinary',$5,clock_timestamp()) ON CONFLICT DO NOTHING" ,owner,viewing,key.storage_key(),serde_json::to_value(media)?,device).execute(&mut **tx).await?;
     let delivery = Uuid::now_v7();
     let revision=sqlx::query!("UPDATE watch_viewings SET media_id=$3,device_id=$4,delivery_id=$5,channel_screen=$6,server_generation=server_generation+1,revision=revision+1,delivery_revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2 RETURNING server_generation,revision" ,owner,viewing,serde_json::to_value(media)?,device,delivery,policy).fetch_one(&mut **tx).await?;
     if let Some(end) = pinned {

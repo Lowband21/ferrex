@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,device_id,created_at) VALUES($1,$2,$3,$4,'ordinary',$5,clock_timestamp()) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7534600d5c57542d842ac7a9f0b58637da893ed1a0254cf81c28baf1f535a5e0"
+}

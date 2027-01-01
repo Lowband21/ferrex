@@ -624,12 +624,19 @@ class PlaybackSessionDispatchTest {
     private class HttpPlayer : SessionPlayer {
         override val media3: androidx.media3.common.Player? = null
         override val durationMs = 100000L
-        override val playing = false
+        override var playing = false
+            private set
         override val positionMs get() = position
         var position = 0L
         var releases = 0
         lateinit var events: SessionPlayer.Events
-        override fun prepare(playback: PreparedPlayback) { position = playback.startPositionMs }
+        override fun prepare(playback: PreparedPlayback) {
+            position = playback.startPositionMs
+            // These dispatch tests simulate pause after playback has run.
+            playing = playback.playWhenReady
+            if (playing) events.activity()
+            playing = false
+        }
         override fun listen(events: SessionPlayer.Events) { this.events = events }
         override fun release() { releases++ }
     }

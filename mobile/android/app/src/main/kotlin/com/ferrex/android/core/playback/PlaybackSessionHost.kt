@@ -414,6 +414,15 @@ internal class PlaybackSessionHost(
         var foundPlace = false
         var sourceEpoch = 0L
         var preparation = -1L
+        // A paused prepare or seek already exposes a duration and position.
+        // Only the current launch can establish an ordinary playback clock.
+        var observedPlaying = false
+        fun canReportPosition(): Boolean {
+            if (context != null && context?.kind != PlaybackContextKind.Ordinary) return true
+            if (preparation >= 0 && player?.playing == true) observedPlaying = true
+            return observedPlaying
+        }
+
         var terminalReported = false
         var nativeEnd: NativePlaybackEnd? = null
 
@@ -635,7 +644,10 @@ internal class PlaybackSessionHost(
                         session.nativeEnd = null
                         partyEndedLaunch = null
                         cut.resumed(id)
-                        if (player.playing) (session.context as? ChannelExecutionContext)?.interruptedEnd = null
+                        if (player.playing) {
+                            session.observedPlaying = true
+                            (session.context as? ChannelExecutionContext)?.interruptedEnd = null
+                        }
                     }
                     if (session.context is ChannelExecutionContext && accepts(id)) report(session)
                     if (dependencies.preparationSource == null && accepts(id) && !transferSuspended && session.terminalReported) {
@@ -661,6 +673,8 @@ internal class PlaybackSessionHost(
                             return
                         }
                         channel?.interruptedEnd = null
+                        // EOF itself is a valid sample, also on a short item.
+                        session.observedPlaying = true
                         session.nativeEnd = end
                         if (controller.stay()) player.restoreSubtitles()
                         // A real EOF can acknowledge a seek even while source
@@ -828,7 +842,8 @@ internal class PlaybackSessionHost(
     private fun accepts(id: Long): Boolean = live?.let { it.id == id && it.dependencies.isCurrent() } == true
     private fun report(session: Live) {
         if ((session.context as? ChannelExecutionContext)?.interruptedEnd != null) return
-        if (accepts(session.id) && !transferSuspended && !audioDecoderRecoveryPending && !session.terminalReported && (session.player?.durationMs ?: 0) > 0) {
+        if (accepts(session.id) && !transferSuspended && !audioDecoderRecoveryPending && !session.terminalReported &&
+            (session.player?.durationMs ?: 0) > 0 && session.canReportPosition()) {
             session.player?.let { session.controller.reportProgress(it.positionMs, it.durationMs) }
         }
     }
@@ -923,12 +938,15 @@ internal class PlaybackSessionHost(
         _feedback.value = PlaybackFeedback()
         val position = session.player?.positionMs ?: 0
         val duration = session.player?.durationMs ?: 0
+        val reportPosition = session.canReportPosition()
         session.controller.close()
         session.scope.cancel()
         onLocalPlayerChanged(null)
         session.player?.release()
         onPlaybackChanged()
-        if (authorized && !transferSuspended && (session.context is ChannelExecutionContext && flushChannel || session.context !is ChannelExecutionContext && !session.terminalReported && duration > 0 && session.dependencies.isCurrent())) {
+        if (authorized && !transferSuspended && (session.context is ChannelExecutionContext && flushChannel ||
+                session.context !is ChannelExecutionContext && reportPosition && !session.terminalReported &&
+                    duration > 0 && session.dependencies.isCurrent())) {
             session.terminalReported = true
             session.dependencies.flush(position, duration)
         }

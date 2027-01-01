@@ -1,5 +1,5 @@
-//! A bound viewing has two separate decisions. Its most recent sample owns
-//! live Resume. Only closure of that viewing can add a historical watch.
+//! The most recently started viewing that reports playback owns Resume.
+//! Each viewing can record its own watch when it closes.
 use super::*;
 use crate::database::repositories::transaction_retry::{
     TransactionIsolation, retry_transaction,
@@ -202,32 +202,26 @@ pub(super) async fn retire_on(
     Ok(())
 }
 
-/// A new playback on this device replaces its previous mapped title. Close
-/// other direct deliveries of this title when handing off to or from a
-/// mapped one. Otherwise an old percentage-based Stop could clear a late
-/// bookmark. Keep the selected quality switch and separate channel clocks.
+/// Retire a replaced presentation on the same output. Other devices
+/// retain their separate completion and expiry rules. Resume precedence
+/// is checked only when a viewing actually reports progress.
 pub(super) async fn retire_replaced_on(
     tx: &mut Tx<'_>,
     corpus: &AuthorizedCorpus,
     device: Uuid,
-    key: CanonicalMediaKey,
     keep: Option<Uuid>,
-    mapped: bool,
 ) -> Result<()> {
     let owner = corpus.account_id();
     let ids = sqlx::query_scalar!(
         r#"SELECT viewing_id FROM watch_viewings
-           WHERE owner_id=$1 AND device_id IS NOT NULL AND channel_id IS NULL
+           WHERE owner_id=$1 AND device_id=$2 AND channel_id IS NULL
              AND channel_screen IS NULL AND progress_policy='ordinary'
-             AND viewing_id IS DISTINCT FROM $4 AND NOT playback_closed
-             AND ((ending_file_id IS NOT NULL AND (device_id=$2 OR canonical_media_key=$3))
-                   OR ($5::boolean AND canonical_media_key=$3))
+             AND viewing_id IS DISTINCT FROM $3 AND NOT playback_closed
+             AND ending_file_id IS NOT NULL
            ORDER BY viewing_id FOR UPDATE"#,
         owner,
         device,
-        key.storage_key(),
-        keep,
-        mapped
+        keep
     )
     .fetch_all(&mut **tx)
     .await?;
@@ -289,31 +283,38 @@ pub(super) async fn apply_on(
     );
     let finished = sample.intent == WatchObservationIntent::Eof
         || end.finished(position, duration);
-    let mut prepared = prepare_target_on(tx, corpus, media).await?;
-    if finished {
-        mark_ordinary_on(tx, owner, &prepared, position, Some(duration))
-            .await?;
-    } else if position == 0 {
-        clear_ordinary_on(tx, owner, &prepared).await?;
+    let publication = if row.newer_resume {
+        None
     } else {
-        prepared.progress.position = position as f32 / 1000.;
-        prepared.progress.duration = duration as f32 / 1000.;
-        let mapped =
-            end.compatible_clock(duration)
-                .then_some(progress::PendingEnding {
+        let mut prepared = prepare_target_on(tx, corpus, media).await?;
+        if finished {
+            mark_ordinary_on(tx, owner, &prepared, position, Some(duration))
+                .await?;
+        } else if position == 0 {
+            clear_ordinary_on(tx, owner, &prepared).await?;
+        } else {
+            prepared.progress.position = position as f32 / 1000.;
+            prepared.progress.duration = duration as f32 / 1000.;
+            let mapped = end.compatible_clock(duration).then_some(
+                progress::PendingEnding {
                     file_id: end.file_id,
                     source_revision: end.revision,
                     reached_credits: end
                         .first_roll_ms
                         .is_some_and(|roll| position >= roll),
-                });
-        PostgresWatchStatusRepository::apply_prepared_on(
-            tx, owner, &prepared, mapped,
+                },
+            );
+            PostgresWatchStatusRepository::apply_prepared_on(
+                tx, owner, &prepared, mapped,
+            )
+            .await?;
+        }
+        Some(
+            bump_ordinary_on(tx, owner, key, None, Some(row.viewing_id))
+                .await?,
         )
-        .await?;
-    }
-    let ordinary_revision =
-        bump_ordinary_on(tx, owner, key, None, Some(row.viewing_id)).await?;
+    };
+    let ordinary_revision = publication.unwrap_or_default();
     let applied = closed
         && finished
         && !row.completion_recorded
@@ -321,7 +322,7 @@ pub(super) async fn apply_on(
     let revision = sqlx::query_scalar!(
         r#"UPDATE watch_viewings SET local_engine_generation=$3,event_sequence=$4,
                   position_ms=$5,duration_ms=$6,completion_recorded=$7,playback_closed=$8,
-                  ending_watch_revision=$9,revision=revision+1,
+                  ending_watch_revision=coalesce($9,ending_watch_revision),revision=revision+1,
                   last_report_at=clock_timestamp(),last_confirmed_at=clock_timestamp()
            WHERE owner_id=$1 AND viewing_id=$2 RETURNING revision"#,
         owner,
@@ -332,7 +333,7 @@ pub(super) async fn apply_on(
         signed(duration)?,
         applied,
         closed,
-        signed(ordinary_revision)?
+        publication.map(signed).transpose()?
     )
     .fetch_one(&mut **tx)
     .await?;
@@ -670,7 +671,7 @@ impl PostgresWatchStatusRepository {
         file_id: Uuid,
         revision: Uuid,
     ) -> Result<Option<StoredPosition>> {
-        // Resolve the newest physical sample first. A manual Finish keeps
+        // Resolve the most recently started viewing with a physical sample. A manual Finish keeps
         // it for details but deletes its pending Resume projection. A later
         // Undo can restore that projection without creating a new sample.
         let point = sqlx::query!(
@@ -698,7 +699,7 @@ impl PostgresWatchStatusRepository {
                JOIN ferrex.playback_marker_sources s ON s.file_id=p.file_id AND s.media_id=p.media_id
                WHERE v.owner_id=$1 AND v.ending_file_id=$2 AND v.ending_revision=$3
                  AND v.canonical_media_key=$4 AND v.media_id=$5 AND v.last_confirmed_at IS NOT NULL
-               ORDER BY v.last_confirmed_at DESC,v.viewing_id DESC LIMIT 1"#,
+               ORDER BY v.created_at DESC,v.viewing_id DESC LIMIT 1"#,
             owner,
             file_id,
             revision,

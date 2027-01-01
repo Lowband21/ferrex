@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT viewing_id FROM watch_viewings\n           WHERE owner_id=$1 AND device_id=$2 AND channel_id IS NULL\n             AND channel_screen IS NULL AND progress_policy='ordinary'\n             AND viewing_id IS DISTINCT FROM $3 AND NOT playback_closed\n             AND ending_file_id IS NOT NULL\n           ORDER BY viewing_id FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "viewing_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9c9e2ddedcc9b999d7df0cfc1ada5314c69ac98354917dbd567153a5e371df32"
+}

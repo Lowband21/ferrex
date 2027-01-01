@@ -94,11 +94,15 @@ During live playback, **Versions** lists the available alternatives. **Watch her
 
 **Listen** starts the selected track from the beginning. Use **Resume** for a paused song. Switching to a separate video edit preserves the paused track and its place in the album. Choose the linked recording again to return. With a verified shared timeline the switch follows the current time in either direction.
 
-Open the queue while listening to move or remove an entry. In a long queue use **Earlier** or **Later** to browse, then **Now playing** to return. **Play next** on a queued entry moves that exact occurrence. On iPhone swipe the entry to the right to see this option. On Android use **Edit**. **Undo queue edit** reverses your last addition, removal or move. It also works for a whole album added at once. If one of the additions is playing, choose another entry first. Shuffling or restoring the order clears Undo. These edits leave saved playlists alone.
+On desktop, open **Now playing → Up Next** and choose the pencil (**Edit queue**). Use the double arrow (**Move to…**) on an upcoming entry and choose where it should go. **Remove from queue** affects only that copy. **Undo queue edit** reverses the last change. [Playback queues](/start/playback/#make-a-queue-for-this-session) can include songs, movies and episodes. Edits stay in that session until you choose to save the order.
+
+On a phone, open the queue and use **Play next** to move one occurrence. Swipe the entry to the right on iPhone or choose **Edit** on Android. **Undo queue edit** reverses the last addition, removal or move, including a whole album added at once. If an added song is playing, choose another entry first. Shuffling or restoring the order clears Undo.
 
 For a live Music queue, open **Sleep timer** from the queue. A timed pause works while the player is minimized and leaves your place ready to resume. **Finish this item** allows the current entry to end, even if repeat is on, and prevents the next entry from starting. Choosing another queue entry yourself cancels that setting. Timers stay on the playing device and end when you close the queue.
 
-**Resume queue** on a library reopens the last unfinished playback order for your account, including repeat mode, duplicate songs and the original order before shuffling. The server refreshes availability when reopening. A full sign-in is required. Starting on a second device gives it an independent queue. Stop playback on the first device if you want to hear only one output. Keep playlists for orders you want to retain permanently.
+On desktop, choose the history icon (**Recent queues**) in **Playlists** or open [Devices](/start/devices/) to choose the session you want. **Resume queue** in a library continues an unfinished order. Ferrex rechecks access and preserves repeated items, repeat mode and the original order before shuffling. Keep a [playlist](/start/music-playlists/) for an order you want to retain.
+
+Two devices can play the same song in separate sessions. Once the newer player reports playback, **Resume** on the title follows that player. A later pause or stop from the first player leaves this position alone. With library history enabled, each session can earn its own listen, even if the plays overlap. In a group, several devices on the same account contribute to one listen for that occurrence. For a playlist set to **Independent**, Ferrex leaves the account’s listening history unchanged.
 
 To play a queue on several of your own devices, choose **Play on my devices** on the source player and use [Devices](/start/music-playlists/#use-another-device). Use **Add** to listen on another player at the same time. **Move** hands playback to a ready player. **Remove** releases a player. When there is no active group, **Resume queue** starts a personal copy.
 
@@ -106,7 +110,7 @@ To play a queue on several of your own devices, choose **Play on my devices** on
 
 **Folders** follows the source hierarchy. **Start radio** builds up to 32 audio selections from a song, artist, genre or album and mixes in other library picks. The queue uses the current viewer’s favorites and recent plays. No listening data leaves the server for recommendations.
 
-On desktop, turn on **Spectrum** on the recording page before starting playback. For mono or stereo tracks with a known sample rate, switch between the bars and **Lyrics** or **Hide spectrum** while listening. The player keeps the same audio stream open. Surround sound and files with missing format details use a video display for the bars. Playback can pause briefly between those songs.
+On desktop, open **Now playing → Visualizer** while a song is playing. Choose **Bar**, **Circle Split**, **String**, **Wave** or **Polygon**. You can switch to **Artwork**, **Up Next** or [timed lyrics](/start/music-and-anime/#listen-while-browsing) while the same track plays. If Ferrex cannot get samples from this output, the audio continues.
 
 On phones and Android TV, choose **Spectrum** in the listening screen. The visualizer needs samples from the local player. Some receivers and direct audio outputs keep those samples on the playback device. If the spectrum is unavailable, playback controls still work. Ferrex uses no microphone or second network stream for the visualizer.
 
