@@ -257,9 +257,10 @@ impl PostgresDatabase {
         corpus: &crate::domain::content_access::AuthorizedCorpus,
         device: Uuid,
         media: crate::types::MediaID,
+        play: Option<Uuid>,
     ) -> Result<Option<(Uuid, Uuid)>> {
         self.watch_status_repository()
-            .current_ordinary_delivery(corpus, device, media)
+            .current_ordinary_delivery(corpus, device, media, play)
             .await
     }
 

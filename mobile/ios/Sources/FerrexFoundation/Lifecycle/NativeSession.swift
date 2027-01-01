@@ -338,6 +338,7 @@ extension NativeAuthorityOwner {
         }
         try Task.checkCancellation()
         guard sessionGeneration == generation else { throw NativeRequestError.stale }
+        if let boot = answer.headers["x-ferrex-boot"] { onServerBoot?(boot) }
         // The host refuses earlier; a port that does not is held to the same limit.
         guard answer.body.count <= prepared.responseLimit else { throw NativeRequestError.tooLarge }
         return NativeResponse(status: answer.status, headers: answer.headers, body: answer.body)

@@ -19,7 +19,9 @@ mod stream;
 struct Pair {
     same_account: bool,
     private_channel: bool,
+    /// The clock of a hub starts with it, and the wall clock goes on.
     started: Instant,
+    wall: Instant,
     devices: [Box<State>; 2],
     hub: HubCore,
     links: [LinkId; 2],
@@ -84,6 +86,7 @@ impl Pair {
             same_account,
             private_channel: false,
             started: Instant::now(),
+            wall: Instant::now(),
             devices,
             hub: HubCore::new(Uuid::new_v4()),
             links: [LinkId(Uuid::new_v4()), LinkId(Uuid::new_v4())],
@@ -205,14 +208,7 @@ impl Pair {
             }
         }
         while let Some(event) = events.pop_front() {
-            let us = self.started.elapsed().as_micros() as u64;
-            for effect in self.hub.step(
-                event,
-                Now {
-                    us,
-                    unix_ms: us / 1000,
-                },
-            ) {
+            for effect in self.hub.step(event, self.now()) {
                 match effect {
                     Effect::CheckParty { link, check } => {
                         let live = self.programme(&check.lookup);
@@ -264,6 +260,53 @@ impl Pair {
                     }
                 }
             }
+        }
+    }
+
+    fn now(&self) -> Now {
+        Now {
+            us: self.started.elapsed().as_micros() as u64,
+            unix_ms: self.wall.elapsed().as_millis() as u64,
+        }
+    }
+
+    /// Another server takes over, with what this one had stored or without.
+    /// Neither screen has found it yet.
+    fn restart(&mut self, stored: bool) {
+        for state in &mut self.devices {
+            let frame = ServerFrame::Error {
+                code: ErrorCode::ServerRestarting,
+            };
+            let received = Instant::now();
+            drop(crate::remote::update(
+                state,
+                Message::Wire { frame, received },
+            ));
+            drop(crate::remote::update(state, Message::Disconnected));
+        }
+        let now = self.now();
+        let saved = self.hub.changed_parties(now);
+        self.uplink = Default::default();
+        self.downlink = Default::default();
+        self.links = [LinkId(Uuid::new_v4()), LinkId(Uuid::new_v4())];
+        self.hub = HubCore::new(Uuid::new_v4());
+        self.started = Instant::now();
+        if stored {
+            let saved = saved.into_iter().filter_map(|(_, party)| party);
+            let now = self.now();
+            self.hub.restore_parties(saved.collect(), now);
+        }
+    }
+
+    /// Both films run, can be heard, and nothing covers them.
+    fn undisturbed(&self) {
+        for (i, state) in self.devices.iter().enumerate() {
+            let output =
+                state.domains.player.state.playback_snapshot().unwrap();
+            assert_eq!(output.state, Native::Playing, "screen {i}");
+            assert!(!state.remote.muted_output, "screen {i}");
+            assert!(!is_open(state), "screen {i}");
+            assert!(!state.remote.controller.open, "screen {i}");
         }
     }
 
@@ -834,5 +877,91 @@ async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
         assert!(!state.remote.muted_output);
         assert_eq!(state.domains.player.state.volume, volume);
         assert!(intercept(state, &PlayerMessage::Play).is_none());
+    }
+}
+
+/// The server restarts under a running film, as it does for every update.
+/// Neither decoder may stop for it, whatever becomes of the party.
+#[tokio::test]
+#[ignore = "requires libmpv, FERREX_TEST_NULL_OUTPUT=1 and at least 55 s of FERREX_TRANSFER_SMOKE_MEDIA"]
+async fn two_native_screens_play_through_a_restart_of_the_server() {
+    fn said(state: &State) -> Vec<&str> {
+        let toasts = &state.domains.ui.state.toast_manager.toasts;
+        toasts.iter().map(|t| t.message.as_str()).collect()
+    }
+    fn position(state: &State) -> Duration {
+        let player = &state.domains.player.state;
+        player.playback_snapshot().unwrap().position
+    }
+    let mut pair = Pair::same_account().await;
+    pair.run_for(Duration::from_millis(650)).await;
+    drop(update(&mut pair.devices[0], Input::Start));
+    pair.run_for(Duration::from_millis(300)).await;
+    drop(intercept(&mut pair.devices[0], &PlayerMessage::Play).unwrap());
+    pair.run_for(Duration::from_secs(1)).await;
+    let code = Text::new("ABC234").unwrap();
+    drop(request(&mut pair.devices[1], PartyRequest::Join { code }));
+    pair.run_for(Duration::from_secs(6)).await;
+    for state in &mut pair.devices {
+        drop(crate::remote::update(state, Message::CloseController));
+    }
+    pair.measure("before_restart", true).await;
+    let before = current(&pair.devices[0]).unwrap().clone();
+
+    for stored in [true, false] {
+        let left = position(&pair.devices[0]);
+        pair.restart(stored);
+        for _ in 0..20 {
+            pair.run_for(Duration::from_millis(100)).await;
+            pair.undisturbed();
+        }
+        for state in &pair.devices {
+            assert!(view(state).reconnecting);
+            assert_eq!(said(state), ["The server is restarting…"]);
+            assert!(position(state) > left + Duration::from_millis(1700));
+        }
+        // They find it again one after the other.
+        for i in [1, 0] {
+            let state = &mut pair.devices[i];
+            drop(crate::remote::update(state, Message::Connected));
+            for _ in 0..10 {
+                pair.run_for(Duration::from_millis(100)).await;
+                pair.undisturbed();
+            }
+        }
+        if !stored {
+            break;
+        }
+        pair.run_for(Duration::from_secs(4)).await;
+        pair.undisturbed();
+        pair.measure("after_restart", true).await;
+        for state in &pair.devices {
+            let room = current(state).unwrap();
+            assert_eq!(room.room, before.room);
+            assert!(!view(state).reconnecting);
+            assert_eq!(
+                said(state),
+                ["The server restarted. You are still watching together."]
+            );
+        }
+        // Each screen still steers the other.
+        drop(intercept(&mut pair.devices[1], &PlayerMessage::Pause).unwrap());
+        pair.run_for(Duration::from_secs(2)).await;
+        pair.measure("pause_after_restart", false).await;
+        drop(intercept(&mut pair.devices[0], &PlayerMessage::Play).unwrap());
+        pair.run_for(Duration::from_secs(7)).await;
+        pair.measure("resume_after_restart", true).await;
+    }
+    let left = position(&pair.devices[0]);
+    pair.run_for(Duration::from_secs(2)).await;
+    pair.undisturbed();
+    for state in &pair.devices {
+        assert!(!active(state) && view(state).problem.is_none());
+        assert_eq!(
+            said(state),
+            ["The server restarted, and that ended the watch party. \
+              This screen goes on by itself."]
+        );
+        assert!(position(state) > left + Duration::from_millis(1500));
     }
 }

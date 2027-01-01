@@ -971,6 +971,80 @@ class RemoteAdapterCancellationTest {
         }
     }
 
+    @Test fun aRestartOfTheServerLeavesTheFilmAloneAndSaysWhatBecameOfTheParty() = runTest(dispatcher) {
+        // Null is an answer about the party that has nothing to do with the restart.
+        for (kept in listOf(true, false, null)) {
+            val host = host(backgroundScope, native = true)
+            val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+            var now = 1_000_000L
+            val media = PartyMedia(id(), id(), false, "Movie", null)
+            val route = PlaybackRouteContract(media.file, media.item, BrowseMediaType.Movie, 0.0, false, "synthetic")
+            val room = PartySnapshot(id(), media, PartyProgramme(id(), null, 1u, emptyList(), false), null,
+                screens(), true, false, PlaybackTimeline(boot, 0u, 0u, 1_000_000), 30u, 40u)
+            val sent = mutableListOf<ClientFrame.Intent>()
+            val adapter = RemoteAdapter(host, backgroundScope, { clock }, { connection }, { boot }, { now },
+                { error("No handoff") }, {}, { _, _ -> }, deviceState("guest", true, false, 1_000_000u, null),
+                sampleFacts = { OrdinaryPlaybackFacts(host.launchId, media.item, now, now, 0, now,
+                    true, false, false, true, 1f, 1f, null) })
+            val party = WatchParty(host, backgroundScope, { clock }, { now }, playerPort(host) { route },
+                { sent.add(it as ClientFrame.Intent) }, adapter)
+            adapter.party = party
+            try {
+                party.welcome(boot, partyProtocol())
+                party.join("ABC234")
+                party.receive(PartyEvent.Joined(sent.single().id, room))
+                runCurrent()
+                val launch = host.launchId
+                val player = made.last()
+                now += 30_000
+                adapter.sample(null)
+                player.nativeCalls.clear()
+
+                party.restart.begun()
+                party.disconnect()
+                assertEquals("The server is restarting…", party.restart.words.value)
+                now += 40_000_000
+                val next = id()
+                party.restart.welcomed(restarted = true, together = party.active)
+                party.welcome(next, if (kept == false) 7u else partyProtocol())
+                if (kept == null) {
+                    party.receive(PartyEvent.Refused(sent.last().id, PartyProblem.UNAVAILABLE))
+                    assertNull("The server is back", party.restart.words.value)
+                    assertEquals(PartyProblem.UNAVAILABLE, party.state.value.problem)
+                    assertTrue("The panel says why", party.panel.value)
+                    continue
+                }
+                if (kept) {
+                    val request = sent.last()
+                    val back = (request.intent as Intent.Party).request as PartyRequest.Return
+                    assertEquals(room.room, back.room)
+                    // The counters of the next server can be a little behind.
+                    party.receive(PartyEvent.Joined(request.id, room.copy(revision = 3u, sequence = 4u,
+                        timeline = PlaybackTimeline(next, 0u, 40_000_000u, 1_000_000))))
+                    runCurrent()
+                    assertTrue(party.watching)
+                    assertEquals(3uL, party.state.value.current!!.revision)
+                    assertEquals("The server restarted. You are still watching together.", party.restart.words.value)
+                } else {
+                    assertFalse(party.active)
+                    assertEquals("The server restarted, and that ended the watch party. This screen goes on by itself.",
+                        party.restart.words.value)
+                }
+                assertFalse(party.state.value.reconnecting)
+                assertNull(party.state.value.problem)
+                assertFalse("No panel covers the film", party.panel.value)
+                assertEquals(launch, host.launchId)
+                assertNotNull(host.activeRoute)
+                assertFalse("The film plays on", player.nativeCalls.contains("playing:false"))
+                advanceTimeBy(9_000)
+                assertNull(party.restart.words.value)
+            } finally {
+                party.close()
+                clock.close()
+            }
+        }
+    }
+
     @Test fun watchPartyGoesOnWhenTheFilmHadToBePreparedAgain() = runTest(dispatcher) {
         val host = host(backgroundScope, native = true)
         val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }

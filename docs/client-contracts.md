@@ -640,9 +640,12 @@ is browsing, pause the shared clock at the last position. `Watch` waits for a
 matching `Watching` acknowledgment before opening the new delivery. Cancel
 retires that request, so a late acknowledgment cannot reopen the player.
 A new occurrence loads on every member screen, including
-browsing screens. Only native end-of-file for the current occurrence and
-revision can trigger automatic advance. A newer seek, pause, stop or explicit
-selection supersedes a pending advance.
+browsing screens. Only native end-of-file for the current occurrence can
+trigger automatic advance. `Finished` names the revision at which the title
+ended, also if it is sent after a reconnect. If somebody used the controls
+since, the end counts only if the title is over by the shared clock too.
+Otherwise that screen is browsing, on a channel only while another one watches.
+A newer seek, pause, stop or explicit selection supersedes a pending advance.
 
 Play, pause and absolute seek compare the transport revision and establish a
 new anchor on the remote server clock. The host may restrict controls or
@@ -655,8 +658,45 @@ if the room was playing. It can reclaim its seat on the same boot within
 30 seconds. Apply the latest state on return, including a pause, a changed
 occurrence or the end of the party. Loss of authority still stops playback.
 Host departure promotes an eligible screen, preferring
-one still connected. A room ends when empty, without an eligible successor,
-after 24 hours or on server restart.
+one still connected. A room ends when empty, without an eligible successor
+or after 24 hours.
+
+Rooms outlast the server. The hub reports each changed room, and each playing
+room once a minute. The shell stores them in `watch_parties` without waiting,
+and writes every room once more as the server stops. A new server restores the
+rows before it admits a connection and holds every seat for two minutes. A
+device that asks for the same code or channel meanwhile gets its seat back. One
+that asks for another room gives the held seat up. So does one that asks for
+nothing within 30 seconds of its connection.
+
+A restored clock stands at the last stored place. The first returning screen
+that is past that place sets it, no further than the film could have come since.
+Without such a screen it starts there once a screen reports that it shows the
+film. A group on a presented channel waits for the same device to present it
+again, by its return or by opening the channel anew. Somebody else who opens
+that channel, or the same account that opens another private channel, waits up to
+30 seconds for the first screen of the group to return. Then the group ends.
+
+From party version 8 on, a client that meets another boot keeps its output and
+sends `Return` instead of `Resume`. Feed `PartyInput::Place` before every
+`Welcome`. The client repeats the end of a title that led to nothing before the
+restart. A restored room can have lower counters than the client remembers.
+`PartyStep.restart` says once what became of the party. `Kept` changes nothing
+for the player. `Lost` releases it without a pause and opens no panel. Name the
+restart to the viewer in either case. A newer client takes the second path with
+an earlier server. An earlier client still pauses, and its seat is free as soon
+as it connects.
+
+Every API answer names the same boot in `X-Ferrex-Boot`. An app that closes its
+link while nobody is in a party learns of a restart from it.
+
+An access check has three answers. Only a refusal takes a seat away. A check
+that fails or takes too long is repeated every five seconds, and the seat
+stays for up to five minutes. A party or a group on a channel that cannot look
+up its next title asks again every second, through any screen that is
+connected, and stops after 30 seconds. On a presented channel nobody loses a
+seat because the presenter is away for a moment, or has gone on before its
+player reports the next title. That group ends 18 seconds after the last report.
 
 Each ordinary viewing keeps its authenticated device, delivery, revision and
 command receipts. The ledger records one qualifying completion per account

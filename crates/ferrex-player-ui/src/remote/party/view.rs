@@ -192,9 +192,20 @@ pub(super) fn controls_description(room: &PartySnapshot) -> &'static str {
     }
 }
 
+/// Why this screen waits for the party.
+pub(super) fn away(state: &State) -> &'static str {
+    if restart::ongoing(state) {
+        "The server is restarting…"
+    } else {
+        "Reconnecting…"
+    }
+}
+
 /// What a room does right now.
 pub(super) fn state_of(state: &State, room: &PartySnapshot) -> &'static str {
-    if view(state).reconnecting {
+    if view(state).reconnecting && restart::ongoing(state) {
+        away(state)
+    } else if view(state).reconnecting {
         "Reconnecting to the party…"
     } else if room.programme.as_ref().is_some_and(|p| p.blocked) {
         "The next title couldn’t play on every screen. Check the queue or choose another title."
@@ -1024,7 +1035,7 @@ pub(in crate::remote) fn panel<'a>(
         body = if let Some(room) = &v.current {
             if admitting(state) {
                 body.push(style.detail(if v.reconnecting {
-                    "Reconnecting…"
+                    away(state)
                 } else {
                     "Opening this title on your screen…"
                 }))
@@ -1163,7 +1174,7 @@ pub(in crate::remote) fn indicator<'a>(
         return content;
     }
     let status = if v.reconnecting {
-        "Reconnecting…"
+        away(state)
     } else if room.waiting {
         "Waiting for buffering…"
     } else {
@@ -1241,7 +1252,7 @@ fn choices<'a>(
     let v = view(state);
     let gap = style.sizes.spacing.sm;
     if v.reconnecting {
-        return body.push(style.detail("Reconnecting…"));
+        return body.push(style.detail(away(state)));
     }
     match &state.remote.party.page {
         Page::Queue => {

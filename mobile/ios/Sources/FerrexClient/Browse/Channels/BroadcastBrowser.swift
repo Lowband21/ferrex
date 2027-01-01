@@ -190,6 +190,7 @@ struct BroadcastBrowser: View {
                 lineup = page
                 guide = updated
             }
+            .restartNotice()
         }
         .confirmationDialog(confirm?.title ?? "", isPresented: Binding(
             get: { confirm != nil }, set: { if !$0 { confirm = nil } }

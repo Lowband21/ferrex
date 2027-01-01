@@ -29,6 +29,7 @@ internal class WatchParty(
     private val playback: PartyPlayback?,
     private val send: (ClientFrame) -> Boolean,
     private val adapter: RemoteAdapter,
+    val restart: RestartNotice = RestartNotice(scope),
 ) : AutoCloseable {
     private val empty = PartyView(available = false, continuous = false, browsing = false, searching = false,
         choosing = false, page = null, joining = false, reconnecting = false, current = null, rooms = emptyList(), problem = null)
@@ -196,6 +197,21 @@ internal class WatchParty(
         if (host.context is ChannelExecutionContext || adapter.state.session?.role == Role.FOLLOWER ||
             route.mediaType !in setOf(BrowseMediaType.Movie, BrowseMediaType.Episode)) return null
         return PartyTarget(route.logicalMediaId, route.targetMediaId, route.mediaType == BrowseMediaType.Episode)
+    }
+
+    /** Where the party's title is on this screen. A server that restarted does not know how far it
+     * got, and no observation has a server clock yet. Also true for a picture that stands still. */
+    private fun place(): DeviceStart? {
+        val room = current ?: return null
+        if (!watching || !matches(room)) return null
+        val target = target() ?: return null
+        val video = watchingVideo
+        val (position, playing) = if (video != null) {
+            val facts = video.observe() ?: return null
+            facts.positionMs to (facts.rendering == Rendering.PLAYING)
+        } else host.place() ?: return null
+        if (position !in 0..(Long.MAX_VALUE / 1000)) return null
+        return DeviceStart(target, (position * 1000).toULongUs(), playing)
     }
 
     private fun scene() = target()?.let { HostScene(it, host.launchId, host.nativeGeneration, adapter.videoOutput) }
@@ -395,6 +411,7 @@ internal class WatchParty(
     }
 
     fun welcome(boot: Uuid, version: UShort?) {
+        reduce(PartyInput.Place(place()))
         reduce(PartyInput.Welcome(boot, version))
         legacy.value = !mutable.value.available
         if (visible.value && !active && !mutable.value.joining && mutable.value.available) discover()
@@ -494,6 +511,7 @@ internal class WatchParty(
 
     override fun close() {
         releaseDirectory()
+        restart.clear()
         installListening = null
         tune = null
         release(pause = true)
@@ -551,6 +569,9 @@ internal class WatchParty(
         val previous = mutable.value
         val step = client.step(input, nowUs().toULongUs())
         val next = step.view
+        val outcome = step.restart
+        if (outcome != null) restart.party(outcome, old?.programme?.live?.playlist != null)
+        else if (previous.reconnecting && !next.reconnecting) restart.settled()
         if (previous.publishing != next.publishing) {
             channelSample = null
             channelClosedAt = null

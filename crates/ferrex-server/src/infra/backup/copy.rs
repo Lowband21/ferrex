@@ -24,9 +24,10 @@ use tracing::warn;
 /// Tables whose rows the server finds out again by itself.
 /// Keep the reviewed templates, published markers, edits and library
 /// settings. Header staging and the budgeted cache can be rebuilt together.
-const LEFT_OUT: [(&str, &str); 5] = [
+const LEFT_OUT: [(&str, &str); 6] = [
     ("ferrex", "media_inspections"),
     ("ferrex", "playbacks"),
+    ("ferrex", "watch_parties"),
     ("ferrex", "playback_marker_imports"),
     ("ferrex", "playback_marker_features"),
     ("ferrex", "playback_marker_storage"),

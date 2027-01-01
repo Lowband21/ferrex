@@ -29,6 +29,7 @@ public struct FerrexClientRoot: View {
         let look = LookGlance(inFront: scenePhase != .background, visit: app.look?.visit)
         SessionGateView(model: app.session) {
             PhoneShellView(model: app.shell)
+                .restartNotice()
                 .environment(app.player)
                 .environment(app.player?.party)
                 .watchPartySheet(app.player?.party, player: false)
@@ -67,7 +68,9 @@ public struct FerrexClientRoot: View {
                              app.player?.party?.playerDismissed()
                              app.links.resume()
                          }) {
-            if let player = app.player { PlayerScreen(controller: player) }
+            if let player = app.player {
+                PlayerScreen(controller: player).restartNotice().environment(player.party)
+            }
         }
         // The design system's appearance: dark, accent tint, primary text.
         .tint(.ferrex(.accent))

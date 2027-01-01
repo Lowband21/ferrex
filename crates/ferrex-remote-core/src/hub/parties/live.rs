@@ -4,9 +4,11 @@
 //! A Music destination joins through the same resolver as a local tune.
 //! Neither a copied lineup nor a device prompt grants access to a recording.
 use super::*;
+use serde::{Deserialize, Serialize};
 mod playback;
 mod publisher;
 mod waiting;
+use publisher::presents;
 pub(super) use waiting::Probe;
 
 // Cover a slow first frame, including a pending feed with no sample yet.
@@ -43,7 +45,7 @@ pub enum ChannelCheck {
     Waiting,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelPresenter {
     pub device: DeviceKey,
     pub launch: Uuid,
@@ -53,7 +55,7 @@ pub struct ChannelPresenter {
 
 /// Who supplies the clock and where the confirmed position belongs.
 /// Private playback has shared controls but no published bookmark.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChannelAuthority {
     Private { account: Uuid },
     Shared,
@@ -61,7 +63,7 @@ pub enum ChannelAuthority {
     Presenter(ChannelPresenter),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveChannel {
     pub link: ChannelLink,
     pub authority: ChannelAuthority,
@@ -71,7 +73,7 @@ pub struct LiveChannel {
 }
 
 impl LiveChannel {
-    fn presenter(&self) -> Option<&ChannelPresenter> {
+    pub(super) fn presenter(&self) -> Option<&ChannelPresenter> {
         match &self.authority {
             ChannelAuthority::Presenter(p) => Some(p),
             _ => None,
@@ -166,12 +168,16 @@ impl Feed {
     }
 }
 
+/// A group on its way to another programme.
 #[derive(Debug)]
 pub(super) struct PendingChange {
     link: LinkId,
     request: Uuid,
     check: PartyCheck,
+    /// It has nothing to show meanwhile, so it ends then.
     deadline: u64,
+    /// The server could not look. The same step is asked for again then.
+    retry: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -208,9 +214,19 @@ impl Room {
     fn bookmark_writer(&self) -> DeviceKey {
         self.screens
             .iter()
-            .filter(|screen| screen.link.is_some())
+            .filter(|s| s.link.is_some() && s.health != PartyHealth::Browsing)
             .min_by_key(|screen| screen.key != self.host)
             .map_or(self.host, |screen| screen.key)
+    }
+
+    /// Whether a screen whose end did not count no longer watches for the
+    /// group. Usually the end of the host follows. If the host has none to
+    /// tell any more, the last screen that still watches decides.
+    fn sits_out(&self, key: DeviceKey, revision: u64) -> bool {
+        let done = |s: &Screen| s.health == PartyHealth::Browsing;
+        let host = self.screens.iter().find(|s| s.key == self.host);
+        (revision < self.acted || host.is_some_and(done))
+            && self.screens.iter().any(|s| s.key != key && !done(s))
     }
 
     pub(super) fn presenter(&self) -> Option<(DeviceKey, Uuid)> {
@@ -233,7 +249,7 @@ impl Room {
 }
 
 impl Parties {
-    fn live_room(&self, channel: Uuid) -> Option<&Room> {
+    pub(super) fn live_room(&self, channel: Uuid) -> Option<&Room> {
         self.rooms.values().find(|r| {
             r.live.as_ref().is_some_and(|c| c.link.channel == channel)
         })
@@ -256,10 +272,16 @@ impl Parties {
                 if feed.source != key {
                     return feed.check();
                 }
-            } else if let Some(occurrence) =
-                self.live_room(channel).and_then(|r| r.occurrence)
-            {
-                return ChannelCheck::Current { occurrence };
+            } else if let Some(room) = self.live_room(channel) {
+                match (room.presenter(), room.occurrence) {
+                    (Some((host, _)), _) if host != key => {
+                        return ChannelCheck::Waiting;
+                    }
+                    (None, Some(occurrence)) => {
+                        return ChannelCheck::Current { occurrence };
+                    }
+                    _ => {}
+                }
             }
         }
         ChannelCheck::Tune { alone }
@@ -306,7 +328,7 @@ impl HubCore {
     ) -> Option<(Uuid, bool)> {
         match admission {
             Admission::Tune { channel, alone, .. } => Some((*channel, *alone)),
-            Admission::Restore(output) => Some((output.channel, false)),
+            Admission::Restore { output, .. } => Some((output.channel, false)),
             Admission::Refresh { room } | Admission::Join { room, .. } => {
                 let live = self.parties.rooms.get(room)?.live.as_ref()?;
                 Some((live.link.channel, false))
@@ -324,6 +346,7 @@ impl HubCore {
         key: DeviceKey,
         channel: Uuid,
         action: ChannelCheck,
+        admission: &Admission,
     ) -> PartyLookup {
         let private_run = match action {
             ChannelCheck::Tune { alone: false }
@@ -361,6 +384,7 @@ impl HubCore {
             action,
             private_run,
             listening: self.devices[&key].party_version >= LISTENING_VERSION,
+            adopting: admission.returns(),
             viewers: Vec::new(),
         }
     }
@@ -381,14 +405,11 @@ impl HubCore {
             return;
         }
         let action = match &admission {
-            Admission::Restore(output) => ChannelCheck::Follow {
-                device: key,
-                launch: output.launch,
-                target: output.target,
-            },
+            Admission::Restore { output, .. } => presents(key, output),
             _ => self.parties.channel_check(key, channel, alone),
         };
-        let check = self.next_check(self.channel_lookup(key, channel, action));
+        let lookup = self.channel_lookup(key, channel, action, &admission);
+        let check = self.next_check(lookup);
         let timeout = if self.devices[&key].party_version >= PRESENCE_VERSION
             && matches!(admission, Admission::Tune { .. })
         {
@@ -439,6 +460,9 @@ impl HubCore {
         let Some(key) = self.key_for(link) else {
             return;
         };
+        if self.seat_is_gone(key, link, now) {
+            return;
+        }
         // A simultaneous first play or title change can supersede even
         // a negative result. Recheck only against another live selection.
         // Losing a host cannot turn a guest into a local playback owner.
@@ -446,7 +470,7 @@ impl HubCore {
             .parties
             .pending
             .get(&link)
-            .is_some_and(|p| matches!(p.admission, Admission::Restore(_)))
+            .is_some_and(|p| matches!(p.admission, Admission::Restore { .. }))
             && !matches!(action, ChannelCheck::Tune { alone: true })
         {
             let actual = self.parties.channel_check(key, channel, false);
@@ -474,8 +498,9 @@ impl HubCore {
         }
         let pending = self.parties.pending.remove(&link).unwrap();
         let request = pending.request;
-        if let Admission::Restore(output) = pending.admission {
-            self.restore_presenter(link, key, request, output, grant, now);
+        if let Admission::Restore { output, at } = pending.admission {
+            let told = (output, at);
+            self.restore_presenter(link, key, request, told, grant, now);
             return;
         }
         let Some(grant) = grant else {
@@ -525,6 +550,11 @@ impl HubCore {
                 return;
             }
             let publish = !alone && grant.can_host;
+            // A group from before a restart can wait for this very host.
+            let awaited = publish
+                && self.parties.live_room(channel).is_some_and(|r| {
+                    r.presenter().is_some_and(|(host, _)| host == key)
+                });
             if publish
                 && let Some(feed) = self
                     .parties
@@ -535,7 +565,9 @@ impl HubCore {
             {
                 feed.admission = request;
             } else {
-                self.stop_presenting(key, now);
+                if !awaited {
+                    self.stop_presenting(key, now);
+                }
                 if publish {
                     self.parties.channels.feeds.insert(
                         channel,
@@ -580,7 +612,39 @@ impl HubCore {
             Some(ChannelGrant::Busy)
                 if matches!(action, ChannelCheck::Tune { .. }) =>
             {
-                self.refuse_party(link, request, PartyProblem::Busy, now);
+                // An account has one such channel at a time. After a restart
+                // that can be one that its screens are still on the way to.
+                let before = self
+                    .parties
+                    .rooms
+                    .values()
+                    .find(|r| {
+                        r.deserted.is_some()
+                            && r.private_account() == Some(key.account_id)
+                    })
+                    .map(|r| (r.id, self.parties.abandoned(r, now)));
+                match before {
+                    Some((room, true)) => {
+                        self.end_party(room, now);
+                        self.request_access(
+                            link,
+                            request,
+                            None,
+                            pending.admission,
+                            now,
+                        );
+                    }
+                    Some((_, false)) => {
+                        let at = now.us.saturating_add(SECOND);
+                        let probe = Some(Probe::again(Uuid::nil(), at));
+                        let waiting = PendingAccess { probe, ..pending };
+                        self.parties.pending.insert(link, waiting);
+                    }
+                    None => {
+                        let problem = PartyProblem::Busy;
+                        self.refuse_party(link, request, problem, now);
+                    }
+                }
                 return;
             }
             Some(ChannelGrant::Empty)
@@ -616,15 +680,16 @@ impl HubCore {
                 launch,
                 target,
             } => {
+                // The host can be away for a moment. That says nothing about
+                // those who follow it, and the group ends if it stays away.
+                let host = self.devices.get(&device);
                 grant.can_join
                     && target == media.target()
                     && live.presenter().is_some_and(|p| {
                         p.device == device && p.launch == launch
                     })
-                    && self
-                        .devices
-                        .get(&device)
-                        .is_some_and(|d| d.link.is_some())
+                    && (pending.admission.has_seat()
+                        || host.is_some_and(|d| d.link.is_some()))
             }
             ChannelCheck::Tune { alone: false } => {
                 grant.can_host
@@ -695,17 +760,17 @@ impl HubCore {
                                 .find(|s| s.key == key && s.link == Some(link))
                         })
                     {
+                        screen.unchecked = None;
                         screen.refresh_at =
                             now.us.saturating_add(ACCESS_INTERVAL);
                         screen.can_host = grant.can_host;
                     }
                     return;
                 }
-                Admission::Join {
-                    room: id,
-                    via: Via::Resume,
-                } if id == room.id
-                    && self.parties.membership.get(&key) == Some(&id) => {}
+                Admission::Join { room: id, via }
+                    if via.has_seat()
+                        && id == room.id
+                        && self.parties.membership.get(&key) == Some(&id) => {}
                 Admission::Join {
                     room: id,
                     via: Via::OwnScreen,
@@ -735,7 +800,16 @@ impl HubCore {
                 }
                 _ => return,
             }
-            room.id
+            let id = room.id;
+            if let Admission::Join {
+                via: Via::Return(start),
+                ..
+            } = pending.admission
+            {
+                let room = self.parties.rooms.get_mut(&id).unwrap();
+                room.find_place(start, now);
+            }
+            id
         } else {
             let id = if live.private_account().is_some() {
                 private_run.expect("private room checked above")
@@ -763,6 +837,10 @@ impl HubCore {
             self.parties.rooms.insert(
                 id,
                 Room {
+                    adrift: None,
+                    host_due: None,
+                    deserted: None,
+                    stored_at: now.us,
                     awaiting_output: live.presenter().is_none()
                         && queued.is_none_or(|(_, playing)| playing),
                     id,
@@ -793,6 +871,7 @@ impl HubCore {
                         rate_ppm: if playing { 1_000_000 } else { 0 },
                     },
                     revision: 1,
+                    acted: 1,
                     sequence: 0,
                 },
             );

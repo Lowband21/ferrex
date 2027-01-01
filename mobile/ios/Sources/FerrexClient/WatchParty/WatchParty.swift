@@ -23,6 +23,7 @@ final class WatchParty {
     private(set) var replacement: Replacement?
     @ObservationIgnored private var routingGeneration: Int?
     private(set) var notice: String?
+    let restart = RestartNotice()
     private(set) var resolving = false
     private(set) var unsupported = false
     private(set) var code = ""
@@ -116,6 +117,13 @@ final class WatchParty {
             self?.devices = devices.filter { $0.key.accountId == you?.accountId }
         }
         link.moveStatus = { [weak self] destination, status in self?.moved(destination, status: status) }
+        link.server = { [weak self] server in
+            guard let self else { return }
+            switch server {
+            case .restarting: restart.begun()
+            case .answered(let boot): answered(boot)
+            }
+        }
     }
 
     var room: PartySnapshot? { state.current }
@@ -500,7 +508,11 @@ final class WatchParty {
         link.reset()
         client = PartyClientHandle(run: link.run)
         state = Self.empty
+        restart.forget()
     }
+
+    /// The run of the server, from the party's own link or any other answer.
+    func answered(_ boot: String) { restart.answered(boot, together: room != nil) }
 
     private func clear() {
         listeningOptions = nil
@@ -561,8 +573,14 @@ final class WatchParty {
             prepareDevice(prompt)
             return
         }
+        if case .welcome = input { _ = client.step(input: .place(start: place()), nowUs: now()) }
         let result = client.step(input: input, nowUs: now())
         state = result.view
+        if let outcome = result.restart {
+            restart.party(outcome, music: old.current?.programme?.live?.playlist != nil)
+        } else if old.reconnecting && !state.reconnecting {
+            restart.settled()
+        }
         if let device = result.selectedDevice, device.accountId == you?.accountId { selected = device }
         for frame in result.outgoing { link.send(frame) }
         if case .welcome = input {
@@ -1076,6 +1094,19 @@ extension WatchParty {
         }
         routingGeneration = screen.generation
         request(.route(route: route))
+    }
+
+    /// Where the party's title is on this screen. A server that restarted does not know how far it
+    /// got without it. Also true for a picture that stands still.
+    private func place() -> DeviceStart? {
+        guard room?.media != nil, !state.browsing, let output, output.current else { return nil }
+        if let catalog {
+            guard let target = catalog.partyTarget, let us = WatchPartyOutput.microseconds(catalog.seconds) else { return nil }
+            return DeviceStart(target: target, positionUs: us, playing: catalog.playing)
+        }
+        guard let player, let target = player.partySource?.partyTarget, let seconds = player.position?.seconds,
+              let us = WatchPartyOutput.microseconds(seconds) else { return nil }
+        return DeviceStart(target: target, positionUs: us, playing: player.status == .playing)
     }
 
     private func prepareDevice(_ prompt: DevicePrompt) {

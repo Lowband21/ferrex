@@ -37,6 +37,17 @@ pub(in super::super) struct Probe {
     retry: Option<u64>,
 }
 
+impl Probe {
+    /// Looks again at that time, whatever the last look found.
+    pub(super) fn again(launch: Uuid, at: u64) -> Self {
+        Self {
+            launch,
+            stamp: 0,
+            retry: Some(at),
+        }
+    }
+}
+
 impl HubCore {
     pub(super) fn probe_renderer(
         &mut self,
@@ -70,23 +81,29 @@ impl HubCore {
             .pending
             .iter_mut()
             .filter_map(|(link, pending)| {
-                let Admission::Tune { channel, alone, .. } = pending.admission
-                else {
-                    return None;
-                };
                 let probe = pending.probe.as_mut()?;
                 if now.us < probe.retry? {
                     return None;
                 }
                 probe.retry = None;
-                Some((*link, channel, alone))
+                Some(*link)
             })
             .collect();
-        for (link, channel, alone) in ready {
-            if let Some(key) = self.key_for(link) {
-                let action = self.parties.channel_check(key, channel, alone);
-                self.recheck_channel(link, channel, action, now);
-            }
+        for link in ready {
+            let Some(key) = self.key_for(link) else {
+                continue;
+            };
+            let (channel, action) = match self.parties.pending[&link].admission
+            {
+                Admission::Tune { channel, alone, .. } => {
+                    (channel, self.parties.channel_check(key, channel, alone))
+                }
+                Admission::Restore { output, .. } => {
+                    (output.channel, presents(key, &output))
+                }
+                _ => continue,
+            };
+            self.recheck_channel(link, channel, action, now);
         }
     }
 
@@ -108,7 +125,9 @@ impl HubCore {
         let Some(key) = self.key_for(link) else {
             return false;
         };
-        let check = self.next_check(self.channel_lookup(key, channel, action));
+        let admission = &self.parties.pending[&link].admission;
+        let lookup = self.channel_lookup(key, channel, action, admission);
+        let check = self.next_check(lookup);
         self.parties.pending.get_mut(&link).unwrap().check = check.clone();
         if action != ChannelCheck::Waiting {
             self.effects.push(Effect::CheckParty { link, check });

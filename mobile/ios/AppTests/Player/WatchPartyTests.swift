@@ -34,7 +34,7 @@ final class WatchPartyTests: XCTestCase {
             switch frame {
             case .hello(let hello):
                 XCTAssertFalse(hello.state.acceptsRemoteStart)
-                XCTAssertEqual(hello.partyVersion, 7)
+                XCTAssertEqual(hello.partyVersion, partyProtocol())
                 XCTAssertNil(hello.state.session)
                 let key = CorpusSession.identity()
                 try respond(["Welcome": ["you": ["account_id": key.account, "client_device_id": key.deviceID.uuidString],
@@ -199,6 +199,29 @@ final class WatchPartyTests: XCTestCase {
         party.open()
         await screen.settle(1.2)
         await screen.checkGrounds("Watch party", hasWhite: true)
+    }
+
+    /// A player covers the page together with the notice on it.
+    @MainActor
+    func testAPlayerInFrontOfThePageSaysThatTheServerRestarts() async throws {
+        let player = PlayerHarness()
+        let party = makeParty(player, peer: Peer(), file: PlayerHarness.file)
+        let screen = LookScreen(Color.black
+            .fullScreenCover(isPresented: .constant(true)) { Color.black.ignoresSafeArea().restartNotice() }
+            .environment(party))
+        defer {
+            party.reset()
+            player.controller.close()
+            screen.close()
+        }
+        await screen.settle(1.2)
+        let quiet = await screen.still()
+        party.restart.begun()
+        let told = await screen.still()
+        XCTAssertNotNil(told.difference(from: quiet), "the player says nothing")
+        party.restart.forget()
+        let after = await screen.still()
+        XCTAssertNil(after.difference(from: quiet))
     }
 
     /// The inset list can hide the titles and give two adjacent buttons very

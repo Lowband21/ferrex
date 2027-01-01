@@ -46,6 +46,8 @@ public final class NativeAuthorityOwner {
     public let playback: NativePlaybackState
     /// Work only the app can do, for recovery actions it said it can execute.
     public var onHostRequest: (@MainActor (NativeHostRequest) -> Void)?
+    /// The run of the server that answered. It has another name after each restart.
+    public var onServerBoot: (@MainActor (String) -> Void)?
     /// Free-form engineering playback note (browse and checkpoint outcomes).
     /// Product screens route on `session.state`, never on this text.
     public private(set) var engineeringNote: String?

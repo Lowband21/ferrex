@@ -3,15 +3,21 @@
 //! again when an answer arrives. No play or queue operation is retried by a
 //! reconnecting client.
 use super::*;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A party between two titles has nothing to show meanwhile, so it does not
+/// wait for the server for long.
+pub(super) const ADVANCE_LIMIT: u64 = 30 * SECOND;
+pub(super) const ADVANCE_RETRY: u64 = SECOND;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelRef {
     pub owner: Uuid,
     pub id: Uuid,
     pub revision: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelItem {
     pub item: Uuid,
     pub episode: bool,
@@ -19,14 +25,14 @@ pub struct ChannelItem {
 }
 
 /// A private, read-only copy of a lineup, with no solo tickets or cursors.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartyChannel {
     pub source: ChannelRef,
     pub title: Text,
     pub remaining: VecDeque<ChannelItem>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PartySource {
     Item(PartyTarget),
     Tune(ChannelRef),
@@ -49,11 +55,14 @@ pub enum PartyLookup {
         /// Only try the Music resolver when the initiating player can
         /// authenticate a recording. An old tune must never start a run.
         listening: bool,
+        /// The title already plays there, and belongs to this group.
+        adopting: bool,
         viewers: Vec<PartyViewer>,
     },
     Admission {
         target: Option<PartyTarget>,
-        creating: bool,
+        /// The title already plays there, and belongs to this room.
+        adopting: bool,
         queued: Vec<(Uuid, PartyTarget)>,
     },
     Catalog {
@@ -66,7 +75,23 @@ pub enum PartyLookup {
     },
 }
 
-#[derive(Debug)]
+impl PartyLookup {
+    /// Whether the answer also takes a channel to another programme. If that
+    /// is cut off, nobody knows whether the step was taken.
+    pub fn takes_step(&self) -> bool {
+        matches!(
+            self,
+            Self::Channel {
+                action: ChannelCheck::Step { .. }
+                    | ChannelCheck::Finished { .. }
+                    | ChannelCheck::Pick { .. },
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Entry {
     pub(super) id: Uuid,
     title: Text,
@@ -96,6 +121,10 @@ pub(super) struct PendingSelection {
     request: Uuid,
     action: Operation,
     deadline: u64,
+    /// When the request, or the end of the title before, arrived.
+    since: u64,
+    /// The server could not look. The room's next title is tried again then.
+    retry: Option<u64>,
 }
 
 impl Room {
@@ -162,6 +191,8 @@ impl Room {
         self.channel = channel;
         self.media = media;
         self.blocked = false;
+        self.awaiting_output = false;
+        self.adrift = None;
         self.anchor(now, self.media.is_some(), Some(position_us));
         for s in &mut self.screens {
             s.health = if s.link.is_none() {
@@ -209,7 +240,7 @@ impl Room {
         Ok(())
     }
 
-    fn watching(&mut self, key: DeviceKey, watching: bool) -> bool {
+    pub(super) fn watching(&mut self, key: DeviceKey, watching: bool) -> bool {
         let Some(s) = self.screens.iter_mut().find(|s| s.key == key) else {
             return false;
         };
@@ -236,38 +267,44 @@ impl Room {
     /// An output reports actual EOF, never a watch-history threshold. A
     /// restricted viewer cannot skip a playing host. If the host has closed
     /// the renderer the remaining screens can carry the programme forward.
+    ///
+    /// A title can also end on a screen whose connection is away. If somebody
+    /// paused or went back since, it has to be over by the clock as well.
     pub(super) fn accepts_finish(
         &self,
         key: DeviceKey,
         revision: u64,
         now: Now,
     ) -> bool {
-        if self.revision != revision
-            || !self
-                .screens
-                .iter()
-                .any(|s| s.key == key && s.health != PartyHealth::Browsing)
+        if !self
+            .screens
+            .iter()
+            .any(|s| s.key == key && s.health != PartyHealth::Browsing)
         {
             return false;
         }
-        if key == self.host {
+        let current = revision >= self.acted;
+        if current && key == self.host {
             return true;
         }
-        let near_end =
-            self.media.as_ref().and_then(|m| m.duration_us).is_some_and(
-                |end| {
-                    self.timeline.position_at(now.us).saturating_add(1_000_000)
-                        >= end
-                },
-            );
+        let position = match self.adrift {
+            Some(seen) if current => seen.furthest(now),
+            _ => self.timeline.position_at(now.us),
+        };
+        let near_end = self
+            .media
+            .as_ref()
+            .and_then(|m| m.duration_us)
+            .is_some_and(|end| position.saturating_add(1_000_000) >= end);
         // Durations can be missing or longer than the actual decode. The last
         // remaining output may finish the item without a metadata estimate.
-        let last_output = self.screens.iter().all(|s| {
-            s.key == key
-                || s.link.is_none()
-                || s.health == PartyHealth::Browsing
-        });
-        self.timeline.rate_ppm > 0 && (near_end || last_output)
+        let last_output = current
+            && self.screens.iter().all(|s| {
+                s.key == key
+                    || s.link.is_none()
+                    || s.health == PartyHealth::Browsing
+            });
+        self.playing() && (near_end || last_output)
     }
 }
 
@@ -325,11 +362,14 @@ impl HubCore {
             } if target == room && Some(occurrence) == r.occurrence => {
                 let advance = r.accepts_finish(key, revision, now);
                 if r.watching(key, false) {
+                    if !advance && !self.parties.advances.contains_key(&room) {
+                        r.pause_if_browsing(now);
+                    }
                     self.parties.membership_revision += 1;
                     self.broadcast_party(room, now);
                 }
                 if advance && !self.parties.advances.contains_key(&room) {
-                    self.advance_programme(room, link, now);
+                    self.advance_programme(room, link, now.us, now);
                 }
                 return true;
             }
@@ -384,7 +424,7 @@ impl HubCore {
                 self.check_selection(
                     link,
                     room,
-                    id,
+                    (id, now.us),
                     Operation::Find,
                     lookup,
                     now,
@@ -452,7 +492,12 @@ impl HubCore {
                         Operation::Append
                     };
                     self.check_selection(
-                        link, room, id, operation, lookup, now,
+                        link,
+                        room,
+                        (id, now.us),
+                        operation,
+                        lookup,
+                        now,
                     );
                     return true;
                 }
@@ -470,7 +515,7 @@ impl HubCore {
         &mut self,
         link: LinkId,
         room: Uuid,
-        request: Uuid,
+        (request, since): (Uuid, u64),
         action: Operation,
         lookup: PartyLookup,
         now: Now,
@@ -490,6 +535,8 @@ impl HubCore {
             check: check.clone(),
             action,
             deadline: now.us.saturating_add(ACCESS_TIMEOUT),
+            since,
+            retry: None,
         };
         if advance {
             self.parties.advances.insert(room, pending);
@@ -508,7 +555,13 @@ impl HubCore {
         }
     }
 
-    fn advance_programme(&mut self, room: Uuid, link: LinkId, now: Now) {
+    fn advance_programme(
+        &mut self,
+        room: Uuid,
+        link: LinkId,
+        since: u64,
+        now: Now,
+    ) {
         let r = &self.parties.rooms[&room];
         let Some(occurrence) = r.occurrence else {
             return;
@@ -524,7 +577,7 @@ impl HubCore {
         self.check_selection(
             link,
             room,
-            Uuid::nil(),
+            (Uuid::nil(), since),
             Operation::Advance { occurrence, entry },
             lookup,
             now,
@@ -541,25 +594,76 @@ impl HubCore {
         now: Now,
     ) {
         self.reassign_private_change(room, link, now);
-        if !self
-            .parties
-            .advances
-            .get(&room)
-            .is_some_and(|p| p.link == link)
+        if let Some(pending) = self.parties.advances.get_mut(&room)
+            && pending.link == link
+            && pending.retry.is_none()
         {
-            return;
+            pending.retry = Some(now.us);
+            self.retry_advance(room, now);
         }
-        self.parties.advances.remove(&room);
-        if let Some(next) = self
+    }
+
+    /// Every screen may be away for a moment, and the server too. The next
+    /// title waits for whichever comes back first.
+    fn retry_advance(&mut self, room: Uuid, now: Now) {
+        let Some(pending) = self.parties.advances.get(&room) else {
+            return;
+        };
+        let since = pending.since;
+        let Operation::Advance { occurrence, .. } = pending.action else {
+            return;
+        };
+        let Some(r) = self
             .parties
             .rooms
             .get(&room)
-            .and_then(|r| r.screens.iter().find_map(|s| s.link))
-        {
-            self.advance_programme(room, next, now);
-        } else {
+            .filter(|r| r.occurrence == Some(occurrence))
+        else {
+            self.parties.advances.remove(&room);
+            return;
+        };
+        if let Some(link) = r.screens.iter().find_map(|s| s.link) {
+            self.parties.advances.remove(&room);
+            self.advance_programme(room, link, since, now);
+        } else if now.us.saturating_sub(since) >= ADVANCE_LIMIT {
+            self.parties.advances.remove(&room);
             self.stop_at_end(room, true, now);
         }
+    }
+
+    /// Whether the check was for a choice or for a next title.
+    pub(super) fn selection_unchecked(
+        &mut self,
+        link: LinkId,
+        check: &PartyCheck,
+        now: Now,
+    ) -> bool {
+        if let Some((&room, pending)) = self
+            .parties
+            .advances
+            .iter_mut()
+            .find(|(_, p)| p.link == link && p.check == *check)
+        {
+            if now.us.saturating_sub(pending.since) < ADVANCE_LIMIT {
+                pending.retry = Some(now.us.saturating_add(ADVANCE_RETRY));
+            } else {
+                self.parties.advances.remove(&room);
+                self.stop_at_end(room, true, now);
+            }
+            return true;
+        }
+        if self
+            .parties
+            .selections
+            .get(&link)
+            .is_none_or(|p| p.check != *check)
+        {
+            return false;
+        }
+        let pending = self.parties.selections.remove(&link).unwrap();
+        let problem = PartyProblem::Disconnected;
+        self.refuse_party(link, pending.request, problem, now);
+        true
     }
 
     pub(super) fn selection_access(
@@ -572,7 +676,7 @@ impl HubCore {
         let automatic = self.parties.advances.iter().find_map(|(room, p)| {
             (p.link == link && p.check == check).then_some(*room)
         });
-        let pending = if let Some(room) = automatic {
+        let mut pending = if let Some(room) = automatic {
             self.parties.advances.remove(&room).unwrap()
         } else if self
             .parties
@@ -593,8 +697,12 @@ impl HubCore {
             .key_for(link)
             .filter(|k| self.active_party(*k, link, room))
         else {
+            // The screen that asked is away, and with it the right to use
+            // the answer.
             if automatic.is_some() {
-                self.stop_at_end(room, true, now);
+                pending.retry = Some(now.us);
+                self.parties.advances.insert(room, pending);
+                self.retry_advance(room, now);
             }
             return;
         };
@@ -640,7 +748,7 @@ impl HubCore {
                 || r.next_source() != Some((source, entry))
             {
                 // A new viewer or a changed queue needs a new permission check.
-                self.advance_programme(room, link, now);
+                self.advance_programme(room, link, pending.since, now);
                 return;
             }
         }
@@ -674,16 +782,25 @@ impl HubCore {
     }
 
     pub(super) fn expire_selections(&mut self, now: Now) {
+        let due: Vec<_> = self
+            .parties
+            .advances
+            .iter()
+            .filter_map(|(room, p)| (now.us >= p.retry?).then_some(*room))
+            .collect();
+        for room in due {
+            self.retry_advance(room, now);
+        }
         let expired = self
             .parties
             .selections
             .values()
             .chain(self.parties.advances.values())
-            .filter(|p| now.us >= p.deadline)
+            .filter(|p| p.retry.is_none() && now.us >= p.deadline)
             .map(|p| (p.link, p.check.clone()))
             .collect::<Vec<_>>();
         for (link, check) in expired {
-            self.selection_access(link, check, None, now);
+            self.selection_unchecked(link, &check, now);
         }
     }
 }

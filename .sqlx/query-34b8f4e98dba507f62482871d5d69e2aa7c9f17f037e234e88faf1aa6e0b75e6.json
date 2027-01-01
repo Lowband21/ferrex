@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM watch_parties WHERE room = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "34b8f4e98dba507f62482871d5d69e2aa7c9f17f037e234e88faf1aa6e0b75e6"
+}

@@ -35,7 +35,13 @@ Adding a channel to the queue contributes a copy of its current lineup. For a pe
 | **Leave party** | Just your screen leaves. If the host leaves, another eligible screen takes over or the party ends. |
 | **End for everyone** | The host pauses all screens and closes the party. |
 
-A party closes after 30 minutes with nobody watching, and ends after 24 hours or a server restart. A paused title still counts as watching. Each account keeps its own watch history.
+A party closes after 30 minutes with nobody watching, and ends after 24 hours. A paused title still counts as watching. Each account keeps its own watch history.
+
+## If the server restarts
+
+The party goes on. Each screen plays what it has loaded, says that the server is restarting, and takes its seat back by itself. The title, queue and code stay the same. Seats wait two minutes for their screens. After a longer interruption the party resumes from the first screen that is back, so nobody misses a scene. If you closed the app meanwhile, enter the same code again.
+
+If a party can't go on, each screen says so and keeps playing on its own.
 
 ## If a screen falls behind
 

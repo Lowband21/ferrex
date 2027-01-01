@@ -80,7 +80,7 @@ struct LibraryScreen: View {
             if browser?.screen.playback == nil { browser?.close() }
         }
         .fullScreenCover(isPresented: Binding(get: { current?.screen.playback != nil }, set: { _ in })) {
-            if let current { PersonalPlayback(browser: current, phase: phase) }
+            if let current { PersonalPlayback(browser: current, phase: phase).restartNotice() }
         }
         .sheet(item: $sheet, onDismiss: {
             // Dismissing the editor without Apply drops the draft (Android Cancel).

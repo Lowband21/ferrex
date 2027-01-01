@@ -3,7 +3,7 @@
 use super::*;
 use crate::devices::{
     DEVICES_VERSION, DeviceGroup, DeviceOperation, DevicePrompt, DeviceRoute,
-    DeviceRouting, DeviceSource, DeviceStart, device_controls,
+    DeviceRouting, DeviceSource, device_controls,
 };
 
 #[derive(Debug, Clone, Copy)]

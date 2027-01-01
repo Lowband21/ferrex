@@ -97,6 +97,48 @@ final class WatchPartyLinkTests: XCTestCase {
         XCTAssertEqual(state.lastIntents.first?.outcome, .done)
     }
 
+    func testTheLinkSaysThatTheServerRestartsAndWhichRunAnswers() async throws {
+        let time = Time()
+        let account = UUID().uuidString.lowercased()
+        let identity = NativeSessionIdentity(
+            authority: Authority(account: account, server: "local", epoch: 3, corpusRevision: 1),
+            access: AccessSnapshot(accountId: account, serverId: "local", policyRevision: 1, corpusRevision: 1,
+                                   permittedLibraryIds: [], verifiedAt: "now", expiresAt: "later"),
+            deviceID: UUID(), deviceSessionID: UUID())
+        var sockets: [Socket] = []
+        let link = WatchPartyLink(now: { time.us }, identity: { identity }, dial: { _ in
+            sockets.append(Socket())
+            return sockets[sockets.count - 1]
+        })
+        defer { link.reset(); sockets.forEach { $0.finish() } }
+        var told: [WatchPartyLink.Server] = []
+        link.server = { told.append($0) }
+        func welcome(_ boot: String) async throws -> Socket {
+            // Longer than any wait between two attempts.
+            time.us += 6_000_000
+            link.pump(needed: true)
+            let socket = try XCTUnwrap(sockets.last)
+            try await expect { socket.sent.count == 1 && socket.waiting != nil }
+            try socket.deliver(["Welcome": ["boot_id": boot, "server_us": time.us, "party_version": 8,
+                "you": ["account_id": account, "client_device_id": identity.deviceID.uuidString]] as [String: Any]])
+            try await expect { socket.sent.count == 2 && socket.waiting != nil }
+            return socket
+        }
+        let (first, second) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+        _ = try await welcome(first)
+        XCTAssertEqual(told, [.answered(boot: first)])
+        // A lost connection is nothing that the server does.
+        time.us += 9_000_000
+        link.pump(needed: true)
+        XCTAssertFalse(link.connected)
+        let socket = try await welcome(first)
+        XCTAssertEqual(told, [.answered(boot: first), .answered(boot: first)])
+        try socket.deliver(["Error": ["code": "ServerRestarting"]])
+        try await expect { told.last == .restarting && !link.connected }
+        _ = try await welcome(second)
+        XCTAssertEqual(told.suffix(2), [.restarting, .answered(boot: second)])
+    }
+
     func testTimedOutConnectionRetiresItsClockAndRejectsLatePartyFrames() async throws {
         let time = Time()
         let boot = UUID().uuidString.lowercased()
@@ -123,7 +165,7 @@ final class WatchPartyLinkTests: XCTestCase {
         try await expect { first.sent.count == 1 && first.waiting != nil }
         guard case .hello(let hello) = first.sent[0] else { return XCTFail("Hello must go first") }
         XCTAssertFalse(hello.state.acceptsRemoteStart)
-        XCTAssertEqual(hello.partyVersion, 7)
+        XCTAssertEqual(hello.partyVersion, partyProtocol())
         // The server can negotiate an older version on either connection.
         let welcome: [String: Any] = ["Welcome": ["boot_id": boot, "server_us": time.us, "party_version": 1,
             "you": ["account_id": account, "client_device_id": identity.deviceID.uuidString]] as [String: Any]]
@@ -156,7 +198,7 @@ final class WatchPartyLinkTests: XCTestCase {
         link.pump(needed: true)
         try await expect { second.sent.count == 1 && second.waiting != nil }
         guard case .hello(let retry) = second.sent[0] else { return XCTFail("Reconnect must start with Hello") }
-        XCTAssertEqual(retry.partyVersion, 7)
+        XCTAssertEqual(retry.partyVersion, partyProtocol())
         try second.deliver(welcome)
         try await expect { second.sent.count == 2 && second.waiting != nil }
         XCTAssertEqual(received.last, .welcome(boot: boot, version: 1))

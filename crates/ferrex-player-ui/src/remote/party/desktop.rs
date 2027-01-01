@@ -1,7 +1,7 @@
 //! A watch party on the desktop. It says and offers the same as on the
 //! television.
 use super::view::{
-    hosting, member_name, others, own_rooms, platform, state_of,
+    away, hosting, member_name, others, own_rooms, platform, state_of,
 };
 use super::*;
 use crate::remote::surface::{apart, fact, group, line, over, remark, stage};
@@ -105,7 +105,7 @@ fn asking<'a>(
 fn opening<'a>(state: &State, kit: &Kit) -> Dialog<'a, DomainMessage> {
     let v = view(state);
     let words = if v.reconnecting {
-        "Reconnecting…"
+        away(state)
     } else if v.current.is_some() {
         "Opening this title on your screen…"
     } else {
@@ -246,7 +246,7 @@ fn in_room<'a>(
         Page::Queue => queue(state, kit, room, programme, page)
             .above(sections(kit, room, programme, false)),
         Page::Find | Page::Results if view(state).reconnecting => {
-            page.push(stage(kit, waiting(kit, "Reconnecting…")))
+            page.push(stage(kit, waiting(kit, away(state))))
         }
         Page::Find => page.above(search(state, kit)).push(stage(
             kit,
@@ -738,7 +738,7 @@ fn selection<'a>(
         let words = if v.choosing {
             "Checking access on every screen…"
         } else {
-            "Reconnecting…"
+            away(state)
         };
         let content = Column::new().push(title).push(waiting(kit, words));
         return page.push(stage(kit, content.spacing(kit.px(space::GAP))));

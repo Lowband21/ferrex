@@ -1,4 +1,4 @@
-use super::{RemoteHub, actor::Registration};
+use super::{RemoteHub, actor::Registration, party::No};
 use crate::{
     handlers::users::auth::middleware::ValidatedAuthSessionContext,
     infra::app_state::AppState,
@@ -17,6 +17,12 @@ use ferrex_remote_core::{Event, wire::*};
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use uuid::Uuid;
+
+/// How long a look at the access of a screen can take.
+const LOOK_LIMIT: Duration = Duration::from_secs(8);
+/// A step to another programme is written down as well. If it is cut off,
+/// nobody knows whether it was taken.
+const STEP_LIMIT: Duration = Duration::from_secs(25);
 
 fn device_key(
     account_id: Uuid,
@@ -322,12 +328,20 @@ async fn serve_registered(
                 // link. Neither a slow catalog nor cancellation blocks the
                 // account hub, clock exchange or other players.
                 code = async {
+                    let mut told = false;
                     while let Some(check) = incoming.checks.recv().await {
                         let decision = if let Some(state) = &access {
-                            tokio::time::timeout(Duration::from_secs(8),
-                                super::party::authorize(state, registration.key, &check))
-                                .await.ok().flatten()
-                        } else { None };
+                            let limit = if check.lookup.takes_step() { STEP_LIMIT } else { LOOK_LIMIT };
+                            tokio::time::timeout(limit,
+                                super::party::authorize(state, registration.key, registration.login(), &check))
+                                .await.unwrap_or(Err(No::Failed))
+                        } else { Err(No::Refused) };
+                        let failed = matches!(decision, Err(No::Failed));
+                        // Once per outage. A screen keeps its seat meanwhile.
+                        if failed && !told {
+                            tracing::warn!("Access to a watch party could not be checked");
+                        }
+                        told = failed;
                         if !hub.party_access(link, check, decision).await {
                             break;
                         }

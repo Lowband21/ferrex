@@ -13,6 +13,9 @@ public final class WatchPartyLink {
     public var receive: (@MainActor (PartyInput) -> Void)?
     public var roster: (@MainActor (DeviceKey?, [Device]) -> Void)?
     public var moveStatus: (@MainActor (DeviceKey, Status) -> Void)?
+    /// What the server does, as far as somebody who watches has to know.
+    public enum Server: Equatable { case restarting, answered(boot: String) }
+    public var server: (@MainActor (Server) -> Void)?
     private var you: DeviceKey?
     private var state = WatchPartyLink.controllerState()
     private struct Move {
@@ -214,6 +217,8 @@ public final class WatchPartyLink {
             clock = RemoteClockHandle(context: context, boot: bootId)
             backoff = 250_000
             ping()
+            // A party that ends with the restart says so itself, right after this.
+            server?(.answered(boot: bootId))
             receive?(.welcome(boot: bootId, version: version))
             roster?(key, [])
             if var operation = moving {
@@ -234,7 +239,9 @@ public final class WatchPartyLink {
             lastPong = time
             rtt = time - c0 - min(time - c0, s2 - s1)
         case let .party(event): receive?(.received(event: event))
-        case .error: lost(context.connection)
+        case .error(let code):
+            if code == .serverRestarting { server?(.restarting) }
+            lost(context.connection)
         case let .rosterChanged(bootId, revision, total):
             guard let client, let you, bootId == boot else { return }
             var devices: [Device] = []

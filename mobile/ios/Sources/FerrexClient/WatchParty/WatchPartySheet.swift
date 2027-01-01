@@ -35,7 +35,7 @@ struct WatchPartyStatus: View {
     let party: WatchParty
 
     var body: some View {
-        if let room = party.room, room.waiting || party.state.reconnecting {
+        if let room = party.room, room.waiting || party.state.reconnecting, party.restart.words == nil {
             VStack {
                 Label(party.state.reconnecting ? "Reconnecting to watch party…" : "Waiting for buffering to finish…",
                       systemImage: "person.2")
@@ -313,7 +313,9 @@ private struct WatchPartySheet: View {
     }
 
     private func status(_ room: PartySnapshot) -> String {
-        if party.state.reconnecting { return "Reconnecting to the party…" }
+        if party.state.reconnecting {
+            return party.restart.ongoing ? "The server is restarting…" : "Reconnecting to the party…"
+        }
         if room.programme?.blocked == true { return "The next title couldn’t play on every screen. Check the queue or pick another." }
         if room.media == nil { return "Everyone stays in the party between titles." }
         if room.waiting { return "Waiting for buffering to finish. Playback will resume together." }

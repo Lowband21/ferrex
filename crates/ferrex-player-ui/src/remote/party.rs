@@ -557,7 +557,32 @@ pub(super) fn welcome(
     boot: Uuid,
     version: Option<u16>,
 ) -> Task<DomainMessage> {
-    step(state, PartyInput::Welcome { boot, version })
+    let start = place(state);
+    let told = step(state, PartyInput::Place { start });
+    Task::batch([told, step(state, PartyInput::Welcome { boot, version })])
+}
+
+/// Where the party's title is on this screen, also if it ran out of picture
+/// while the server was away.
+fn place(state: &mut State) -> Option<DeviceStart> {
+    if let Some(video) = state.domains.player.state.video_opt.as_mut() {
+        video.synchronize_snapshot();
+    }
+    let bound = state.remote.party.bound.as_ref()?;
+    if !same_output(state, bound) {
+        return None;
+    }
+    let native = state.domains.player.state.playback_snapshot()?;
+    let playing = match native.state {
+        Native::Playing => true,
+        Native::Paused | Native::Buffering => false,
+        _ => return None,
+    };
+    Some(DeviceStart {
+        target: source(state)?,
+        position_us: native.position.as_micros() as u64,
+        playing,
+    })
 }
 
 /// Exercise the deferred frame on the same path as a fresh socket.
@@ -870,7 +895,15 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
     let old_play = current(state).and_then(PartySnapshot::occurrence);
     let before = current(state).map(|s| (s.room, s.revision));
     let now = state.remote.us(Instant::now());
+    let music = current(state)
+        .and_then(PartySnapshot::live)
+        .is_some_and(|live| live.playlist.is_some());
     let update = state.remote.party.client.step(input, now);
+    if let Some(outcome) = update.restart {
+        restart::party(state, outcome, music);
+    } else if reconnecting && !update.view.reconnecting {
+        restart::settled(state);
+    }
     if state.domains.player.state.story.shared
         && (local_exit
             || update.view.reconnecting

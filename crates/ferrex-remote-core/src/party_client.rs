@@ -41,6 +41,11 @@ pub enum PartyInput {
     },
     /// The caller changed or the player could not open its local session.
     CancelChannelStart,
+    /// What this screen plays, told before every Welcome. A server that
+    /// restarted does not know how far the party got without it.
+    Place {
+        start: Option<DeviceStart>,
+    },
     Welcome {
         boot: Uuid,
         version: Option<u16>,
@@ -81,6 +86,16 @@ pub enum PartyEffect {
     Stop,
 }
 
+/// What a restart of the server did to the party of this screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PartyRestart {
+    /// It goes on.
+    Kept,
+    /// It is over, and a film plays on by itself.
+    Lost,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PartyStep {
@@ -95,6 +110,9 @@ pub struct PartyStep {
     /// Only set on the correlated local decision of a presence-aware server.
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub idle_channel: bool,
+    /// Set once, as soon as it is known.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub restart: Option<PartyRestart>,
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +123,8 @@ struct Admission {
 }
 
 const CONNECTION_WAIT_US: u64 = 15_000_000;
+/// The server answers within ten seconds once it is there.
+const RETURN_WAIT_US: u64 = 30_000_000;
 
 /// Check the old renderer once more before giving it up. A seek,
 /// a stalled decoder, or a very late reply must not rewind a personal
@@ -131,6 +151,13 @@ pub struct PartyClient {
     pulse: Option<(Uuid, Uuid, u64)>,
     run: Uuid,
     boot: Option<Uuid>,
+    /// The server restarted and has not given the seat back yet.
+    restarted: bool,
+    place: Option<DeviceStart>,
+    /// The title that came to its end here, and the revision it had then.
+    /// Until the party goes on, a lost connection or server may have taken
+    /// the message along.
+    finished: Option<(Uuid, u64)>,
     next: u64,
     view: PartyView,
     devices: bool,
@@ -159,6 +186,9 @@ impl PartyClient {
             pulse: None,
             run,
             boot: None,
+            restarted: false,
+            place: None,
+            finished: None,
             next: 0,
             view: PartyView::default(),
             devices: false,
@@ -298,6 +328,23 @@ impl PartyClient {
         self.pending = None;
         self.returning = None;
         self.control = None;
+        self.restarted = false;
+        self.finished = None;
+    }
+
+    /// The server came back without the party. Nobody asked for an end, so a
+    /// film plays on by itself. A channel has nothing to go on with.
+    fn lose(&mut self, out: &mut PartyStep) {
+        let live = self
+            .view
+            .current
+            .as_ref()
+            .is_some_and(|room| room.live().is_some());
+        self.clear(None, out);
+        if !live {
+            out.effect = None;
+        }
+        out.restart = Some(PartyRestart::Lost);
     }
 
     fn reset_choices(&mut self) {
@@ -410,30 +457,31 @@ impl PartyClient {
             | PartyRequest::Create { .. }
             | PartyRequest::Join { .. }
             | PartyRequest::JoinOwn { .. }
-            | PartyRequest::Resume { .. } => {
+            | PartyRequest::Resume { .. }
+            | PartyRequest::Return { .. } => {
+                let back = matches!(
+                    request,
+                    PartyRequest::Resume { .. } | PartyRequest::Return { .. }
+                );
                 if self.route.is_some()
-                    && !matches!(
-                        request,
-                        PartyRequest::AcceptDevice { .. }
-                            | PartyRequest::Resume { .. }
-                    )
+                    && !back
+                    && !matches!(request, PartyRequest::AcceptDevice { .. })
                 {
                     self.view.problem = Some(PartyProblem::Busy);
                     return;
                 }
                 if self.pending.is_some()
-                    || (self.view.current.is_some()
-                        && !matches!(request, PartyRequest::Resume { .. }))
+                    || (self.view.current.is_some() && !back)
                 {
                     return;
                 }
-                let timeout = if self.presence
-                    && matches!(request, PartyRequest::WatchChannel { .. })
-                {
+                let timeout = match request {
                     // The hub can wait for an abandoned opening reservation.
-                    60_000_000
-                } else {
-                    15_000_000
+                    PartyRequest::WatchChannel { .. } if self.presence => {
+                        60_000_000
+                    }
+                    PartyRequest::Return { .. } => RETURN_WAIT_US,
+                    _ => 15_000_000,
                 };
                 let id = self.send(request.clone(), out);
                 self.pending = Some(Admission {
@@ -561,18 +609,29 @@ impl PartyClient {
             self.view.joining = false;
             self.view.browsing = snapshot.media.is_none();
             self.view.problem = None;
+            self.finished = None;
             Self::load(snapshot, out);
         } else if old.media != snapshot.media {
             return false;
         } else if resuming && let Some(occurrence) = snapshot.occurrence() {
-            self.send(
-                PartyRequest::Watching {
-                    room: snapshot.room,
+            let room = snapshot.room;
+            let request = match self.finished {
+                // Somebody may have paused or gone back since. The server
+                // knows that by the revision.
+                Some((ended, revision)) if ended == occurrence => {
+                    PartyRequest::Finished {
+                        room,
+                        occurrence,
+                        revision,
+                    }
+                }
+                _ => PartyRequest::Watching {
+                    room,
                     occurrence,
                     watching: !self.view.browsing,
                 },
-                out,
-            );
+            };
+            self.send(request, out);
         }
         true
     }
@@ -618,6 +677,7 @@ impl PartyClient {
                 Some((self.send(request, out), now.saturating_add(15_000_000)));
             self.view.joining = true;
             self.view.problem = None;
+            self.finished = None;
             return;
         }
         if self.returning.take().is_some() {
@@ -626,6 +686,9 @@ impl PartyClient {
             return;
         }
         self.view.browsing = true;
+        if input == PartyInput::Finished {
+            self.finished = Some((occurrence, snapshot.revision));
+        }
         if self.view.available && !self.view.reconnecting {
             let room = snapshot.room;
             let request = if input == PartyInput::Finished {
@@ -817,9 +880,23 @@ impl PartyClient {
                     }
                     | PartyRequest::Create { target, .. }
                         if Some(*target) == snapshot.target() => {}
-                    PartyRequest::Resume { room } if *room == snapshot.room => {
+                    PartyRequest::Resume { room }
+                    | PartyRequest::Return { room, .. }
+                        if *room == snapshot.room =>
+                    {
+                        // The counters of a room go on from what the server
+                        // had stored, which can be a little less.
+                        if self.restarted
+                            && let Some(old) = &mut self.view.current
+                        {
+                            old.revision = 0;
+                            old.sequence = 0;
+                        }
                         if !self.update(&snapshot, true, out) {
                             return;
+                        }
+                        if std::mem::take(&mut self.restarted) {
+                            out.restart = Some(PartyRestart::Kept);
                         }
                     }
                     _ => return,
@@ -857,7 +934,11 @@ impl PartyClient {
                     self.view.problem = Some(problem);
                 } else if self.pending.as_ref().is_some_and(|p| p.id == request)
                 {
-                    self.clear(Some(problem), out);
+                    if self.restarted && problem == PartyProblem::Ended {
+                        self.lose(out);
+                    } else {
+                        self.clear(Some(problem), out);
+                    }
                 } else if self.returning.is_some_and(|(id, _)| id == request) {
                     self.returning = None;
                     self.view.joining = false;
@@ -888,10 +969,17 @@ impl PartyClient {
                 .as_ref()
                 .is_some_and(|(_, until)| now >= *until)
         {
+            let lost = self.restarted && self.view.current.is_some();
             self.withdraw(&mut out, now);
             self.clear(Some(PartyProblem::Disconnected), &mut out);
+            if lost {
+                out.effect = out.effect.filter(|e| *e == PartyEffect::Stop);
+                out.restart = Some(PartyRestart::Lost);
+                self.view.problem = None;
+            }
         }
         match input {
+            PartyInput::Place { start } => self.place = start,
             PartyInput::Welcome { boot, version } => {
                 self.connected = true;
                 let waiting = self.waiting_channel.take();
@@ -909,7 +997,14 @@ impl PartyClient {
                 self.devices = negotiated >= DEVICES_VERSION;
                 self.view.available = negotiated >= 1;
                 self.view.continuous = negotiated >= PARTY_VERSION;
-                if self.boot.is_some_and(|old| old != boot)
+                let start = self.place.take();
+                let another = self.boot.is_some_and(|old| old != boot);
+                // Only from this version on does a party outlast its server.
+                let forgotten = another && negotiated < RETURN_VERSION;
+                if another && !forgotten && self.view.current.is_some() {
+                    self.restarted = true;
+                }
+                if forgotten
                     || !self.view.available
                     || (!self.listening
                         && (self.pending.as_ref().is_some_and(|p| {
@@ -927,7 +1022,14 @@ impl PartyClient {
                 {
                     self.leaving = None;
                     self.cancelling = None;
-                    if self.view.current.is_some() || self.pending.is_some() {
+                    if forgotten
+                        && self.view.available
+                        && self.view.current.is_some()
+                    {
+                        self.lose(&mut out);
+                    } else if self.view.current.is_some()
+                        || self.pending.is_some()
+                    {
                         self.clear(Some(PartyProblem::Ended), &mut out);
                     }
                 }
@@ -939,6 +1041,11 @@ impl PartyClient {
                     if let Some(room) = self.leaving {
                         self.send(PartyRequest::Leave { room }, &mut out);
                     }
+                    // Say anew where this screen is, and not where it was
+                    // when an earlier connection was lost.
+                    if self.restarted {
+                        self.pending = None;
+                    }
                     if let Some(p) = &self.pending {
                         out.outgoing.push(ClientFrame::Intent {
                             id: p.id,
@@ -947,13 +1054,13 @@ impl PartyClient {
                             },
                         });
                     } else if let Some(snapshot) = &self.view.current {
-                        self.request(
-                            PartyRequest::Resume {
-                                room: snapshot.room,
-                            },
-                            now,
-                            &mut out,
-                        );
+                        let room = snapshot.room;
+                        let request = if self.restarted {
+                            PartyRequest::Return { room, start }
+                        } else {
+                            PartyRequest::Resume { room }
+                        };
+                        self.request(request, now, &mut out);
                     }
                 }
                 if let Some((mut request, until)) = waiting {
@@ -1034,6 +1141,11 @@ impl PartyClient {
                     self.clear(Some(PartyProblem::Disconnected), &mut out);
                 }
                 self.view.available = false;
+                // The next connection asks for the seat anew.
+                if self.view.current.is_some() {
+                    self.pending = None;
+                    self.view.joining = false;
+                }
                 if self.returning.take().is_some() {
                     self.view.joining = false;
                 }

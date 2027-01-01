@@ -10,7 +10,7 @@ pub(super) async fn page(
     corpus: &AuthorizedCorpus,
     catalog: &PartyCatalog,
     offset: u32,
-) -> Option<PartyPage> {
+) -> Look<PartyPage> {
     let mut page = PartyPage {
         catalog: catalog.clone(),
         offset,
@@ -27,7 +27,7 @@ pub(super) async fn page(
             if !crate::infra::config::catalog_features(state.config()).music
                 || crate::infra::demo_mode::is_demo_mode(state)
             {
-                return None;
+                return Err(No::Refused);
             }
             let (first, more, rows) =
                 crate::handlers::catalog::repository(state)
@@ -38,8 +38,7 @@ pub(super) async fn page(
                         page.offset,
                         PARTY_PAGE_SIZE as u32,
                     )
-                    .await
-                    .ok()?;
+                    .await?;
             page.offset = first;
             page.more = more;
             for (entry, title) in rows {
@@ -48,7 +47,7 @@ pub(super) async fn page(
                     title: label(title)?,
                 });
             }
-            return Some(page);
+            return Ok(page);
         }
         PartyCatalog::Channels => {
             let choices = channels::list(state, corpus.account_id()).await?;
@@ -58,12 +57,12 @@ pub(super) async fn page(
                 .skip(offset)
                 .take(PARTY_PAGE_SIZE)
                 .collect();
-            return Some(page);
+            return Ok(page);
         }
         PartyCatalog::Titles { query } => {
             let text = query.as_str().trim();
             if text.is_empty() || text.chars().count() > 256 {
-                return None;
+                return Err(No::Refused);
             }
             uow.query
                 .global_search_media_ids(
@@ -72,21 +71,19 @@ pub(super) async fn page(
                     offset,
                     PARTY_PAGE_SIZE + 1,
                 )
-                .await
-                .ok()?
+                .await?
         }
         PartyCatalog::Episodes { series } => {
             let id = SeriesID(*series);
             let (_, Media::Series(parent)) = uow
                 .media_refs
                 .get_media_reference_authorized(corpus, &MediaID::Series(id))
-                .await
-                .ok()??
+                .await?
+                .ok_or(No::Refused)?
             else {
-                return None;
+                return Err(No::Refused);
             };
-            let mut episodes =
-                uow.media_refs.get_series_episodes(&id).await.ok()?;
+            let mut episodes = uow.media_refs.get_series_episodes(&id).await?;
             episodes.retain(|e| {
                 e.series_id == id && e.library_id == parent.library_id
             });
@@ -106,8 +103,7 @@ pub(super) async fn page(
         let Some((_, reference)) = uow
             .media_refs
             .get_media_reference_authorized(corpus, &id)
-            .await
-            .ok()?
+            .await?
         else {
             continue;
         };
@@ -132,5 +128,5 @@ pub(super) async fn page(
         };
         page.results.push(result);
     }
-    Some(page)
+    Ok(page)
 }

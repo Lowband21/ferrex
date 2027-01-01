@@ -1,4 +1,12 @@
-use super::{StoryParty, party_progress::PartyProgress};
+use super::{
+    StoryParty,
+    party::{Access, Look, No},
+    party_progress::PartyProgress,
+    party_store::PartyStore,
+};
+use ferrex_core::database::repositories::{
+    channels::PostgresChannelRepository, watch_parties::WatchParties,
+};
 use ferrex_remote_core::{
     Effect, Event, HubCore, LinkId, Now, hub::PartyCheck, wire::*,
 };
@@ -23,6 +31,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub struct RemoteHub {
+    boot: Uuid,
     tx: mpsc::Sender<Input>,
     stories: mpsc::Sender<StoryRead>,
     pub(crate) party_progress: PartyProgress,
@@ -30,6 +39,8 @@ pub struct RemoteHub {
     revoked: Arc<Notify>,
     cached_revocations: Arc<Mutex<BTreeMap<DeviceKey, bool>>>,
     shutdown: CancellationToken,
+    /// The hub has stopped, and its parties are written down.
+    stopped: CancellationToken,
     clock: Instant,
     pub(super) serialization: Arc<Semaphore>,
     #[cfg(test)]
@@ -48,7 +59,7 @@ enum Input {
     PartyAccess {
         link: LinkId,
         check: PartyCheck,
-        decision: Option<super::party::Access>,
+        decision: Look<Access>,
     },
 }
 /// Internal socket identity. Never print auth session IDs in actor traces.
@@ -78,6 +89,11 @@ pub(super) struct Registration {
     pub display_name: NameSlot,
     security: SecurityLinks,
 }
+impl Registration {
+    pub fn login(&self) -> Uuid {
+        self.login.0
+    }
+}
 impl Drop for Registration {
     fn drop(&mut self) {
         self.security.lock().unwrap().remove(&self.link);
@@ -92,29 +108,41 @@ pub struct Incoming {
 impl RemoteHub {
     #[cfg(test)]
     pub fn spawn() -> Self {
-        Self::with_channels(None)
+        Self::with_database(None)
     }
-    pub(crate) fn with_channels(
-        channels: Option<ferrex_core::database::repositories::channels::PostgresChannelRepository>,
-    ) -> Self {
+    /// Goes on with the parties of the server before this one, if it can
+    /// read them.
+    pub(crate) fn with_database(pool: Option<sqlx::PgPool>) -> Self {
+        let channels = pool.clone().map(PostgresChannelRepository::new);
+        let store = pool.map(|pool| PartyStore::new(WatchParties::new(pool)));
         let (tx, rx) = mpsc::channel(256);
         let (stories, reads) = mpsc::channel(32);
         let shutdown = CancellationToken::new();
+        let stopped = CancellationToken::new();
         let clock = Instant::now();
         let security = SecurityLinks::default();
         let revoked = Arc::new(Notify::new());
         let cached_revocations = Arc::new(Mutex::new(BTreeMap::new()));
         let party_progress = PartyProgress::with_channels(channels);
-        tokio::spawn(run(
+        let boot = Uuid::new_v4();
+        let hub = run(
+            boot,
             (rx, reads),
             party_progress.clone(),
+            store,
             security.clone(),
             revoked.clone(),
             cached_revocations.clone(),
             shutdown.clone(),
             clock,
-        ));
+        );
+        let done = stopped.clone().drop_guard();
+        tokio::spawn(async move {
+            hub.await;
+            drop(done);
+        });
         Self {
+            boot,
             tx,
             stories,
             party_progress,
@@ -122,6 +150,7 @@ impl RemoteHub {
             revoked,
             cached_revocations,
             shutdown,
+            stopped,
             clock,
             serialization: Arc::new(Semaphore::new(64)),
             #[cfg(test)]
@@ -145,6 +174,7 @@ impl RemoteHub {
         let entered = Arc::new(Notify::new());
         (
             Self {
+                boot: Uuid::new_v4(),
                 tx,
                 stories,
                 party_progress: PartyProgress::default(),
@@ -152,6 +182,7 @@ impl RemoteHub {
                 revoked: Arc::new(Notify::new()),
                 cached_revocations: Arc::new(Mutex::new(BTreeMap::new())),
                 shutdown: CancellationToken::new(),
+                stopped: CancellationToken::new(),
                 clock: Instant::now(),
                 serialization: Arc::new(Semaphore::new(64)),
                 attach_entered: Some(entered.clone()),
@@ -196,6 +227,10 @@ impl RemoteHub {
         }));
     }
 
+    /// Names this run of the server. The next one has another name.
+    pub fn boot(&self) -> Uuid {
+        self.boot
+    }
     pub fn now_us(&self) -> u64 {
         self.clock.elapsed().as_micros() as u64
     }
@@ -204,6 +239,10 @@ impl RemoteHub {
     }
     pub fn shutdown(&self) {
         self.shutdown.cancel();
+    }
+    /// After this the next server finds every party.
+    pub async fn stopped(&self) {
+        self.stopped.cancelled().await
     }
     pub async fn event(&self, event: Event) -> bool {
         self.tx.send(Input::Event(event)).await.is_ok()
@@ -227,7 +266,7 @@ impl RemoteHub {
         &self,
         link: LinkId,
         check: PartyCheck,
-        decision: Option<super::party::Access>,
+        decision: Look<Access>,
     ) -> bool {
         self.tx
             .send(Input::PartyAccess {
@@ -352,16 +391,50 @@ fn story_snapshot(
     })
 }
 
+fn now(clock: Instant) -> Now {
+    Now {
+        us: clock.elapsed().as_micros() as u64,
+        unix_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run(
+    boot: Uuid,
     (mut rx, mut stories): (mpsc::Receiver<Input>, mpsc::Receiver<StoryRead>),
     party_progress: PartyProgress,
+    store: Option<PartyStore>,
     security: SecurityLinks,
     revoked: Arc<Notify>,
     cached_revocations: Arc<Mutex<BTreeMap<DeviceKey, bool>>>,
     shutdown: CancellationToken,
     clock: Instant,
 ) {
-    let mut core = HubCore::new(Uuid::new_v4());
+    let mut core = HubCore::new(boot);
+    let mut writer = None;
+    if let Some(store) = &store {
+        // Whoever connects meanwhile waits for its Welcome.
+        let saved = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return,
+            saved = store.load() => saved,
+        };
+        if !saved.is_empty() {
+            tracing::info!(
+                parties = saved.len(),
+                "watch parties wait for their screens after a restart"
+            );
+        }
+        let at = now(clock);
+        core.restore_parties(saved, at);
+        store.keep(core.changed_parties(at));
+        party_progress.sync(&core, Instant::now(), None);
+        party_progress.expect_all();
+        writer = Some(tokio::spawn(store.clone().write()));
+    }
     let mut membership = core.party_membership_revision();
     let mut last_sweep = Instant::now();
     let mut outputs = BTreeMap::<LinkId, Output>::new();
@@ -369,6 +442,7 @@ async fn run(
     loop {
         let stopping;
         let mut opening = None;
+        let mut adopted = None;
         let events = tokio::select! {
             biased;
             _ = shutdown.cancelled() => { stopping = true; vec![Event::Shutdown] }
@@ -388,15 +462,17 @@ async fn run(
                         if let Some(name) = display_name.lock().unwrap().clone() { events.push(Event::Rename { key, name }); }
                         events
                     }
-                    Some(Input::PartyAccess { link, check, decision }) => {
-                        // An expired, refused or superseded check cannot create
-                        // its freshly allocated room, so its hint is discarded.
-                        let grant = decision.map(|access| {
-                            opening = access.existing.map(|ids| (access.grant.room, ids));
-                            access.grant
-                        });
-                        vec![Event::PartyAccess { link, check, grant }]
-                    }
+                    Some(Input::PartyAccess { link, check, decision }) => match decision {
+                        Ok(access) => {
+                            // An expired or superseded check cannot create its
+                            // freshly allocated room, so its hint is discarded.
+                            opening = access.existing.map(|(_, ids)| (access.grant.room, ids));
+                            adopted = outputs.get(&link).map(|out| (out.key, access.existing, access.listening));
+                            vec![Event::PartyAccess { link, check, grant: Some(access.grant) }]
+                        }
+                        Err(No::Refused) => vec![Event::PartyAccess { link, check, grant: None }],
+                        Err(No::Failed) => vec![Event::PartyUnchecked { link, check }],
+                    },
                     Some(Input::Event(event)) => {
                         if let Event::Lost { link } = &event { outputs.remove(link); security.lock().unwrap().remove(link); }
                         vec![event]
@@ -428,17 +504,30 @@ async fn run(
         let mut events = VecDeque::from(events);
         while let Some(event) = events.pop_front() {
             // Read time after waiting, so deadlines and Ping presence use receipt time.
-            let now = Now {
-                us: clock.elapsed().as_micros() as u64,
-                unix_ms: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
-            };
+            let now = now(clock);
+            // The next server goes on from where every film is now.
+            if stopping && let Some(store) = &store {
+                store.keep(core.all_parties(now));
+            }
             let effects = core.step(event, now);
             if membership != core.party_membership_revision() {
                 membership = core.party_membership_revision();
                 party_progress.sync(&core, Instant::now(), opening.take());
+            }
+            if let Some((key, playing, listening)) = adopted.take() {
+                if let Some((target, delivery)) = playing {
+                    party_progress.adopt(key, target, delivery);
+                }
+                if let Some((play, lease)) = listening {
+                    party_progress.adopt_lease(key, play, lease);
+                }
+            }
+            // Every link goes down with the server. That changes no party.
+            if !stopping {
+                let changes = core.changed_parties(now);
+                if let Some(store) = &store {
+                    store.keep(changes);
+                }
             }
             // Only keys currently retained by the pure core are observed;
             // offline revocations coalesce without depending on socket presence.
@@ -456,10 +545,9 @@ async fn run(
                         if let Some(out) = outputs.get(&link)
                             && out.checks.try_send(check.clone()).is_err()
                         {
-                            events.push_back(Event::PartyAccess {
+                            events.push_back(Event::PartyUnchecked {
                                 link,
                                 check,
-                                grant: None,
                             });
                         }
                     }
@@ -499,6 +587,10 @@ async fn run(
         if stopping {
             break;
         }
+    }
+    if let (Some(store), Some(writer)) = (store, writer) {
+        store.finish().await;
+        writer.abort();
     }
 }
 

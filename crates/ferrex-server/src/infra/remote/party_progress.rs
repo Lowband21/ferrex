@@ -9,7 +9,7 @@ use ferrex_core::{
     domain::watch::{OrdinaryViewingBinding, OrdinaryViewingTerminal},
     types::{EpisodeID, MediaID, MovieID},
 };
-use ferrex_remote_core::{HubCore, wire::DeviceKey};
+use ferrex_remote_core::{HubCore, party::PartyTarget, wire::DeviceKey};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -27,6 +27,9 @@ struct Participation {
     occurrence: Uuid,
     media: MediaID,
     delivery: Option<Delivery>,
+    /// The seat is from before a restart. Its screen can report what it plays
+    /// of the title before it has taken the seat back.
+    expected: bool,
 }
 
 #[derive(Default, Debug)]
@@ -139,16 +142,19 @@ impl PartyProgress {
             } else {
                 MediaID::Movie(MovieID(target.item))
             };
-            let delivery =
-                if old.get(&key).is_some_and(|g| g.occurrence == occurrence) {
-                    old.remove(&key).and_then(|g| g.delivery)
-                } else {
-                    // Only the creator's already-playing initial occurrence
-                    // adopts an existing delivery. Every new play needs a Begin.
-                    opening
-                        .filter(|(id, _)| *id == occurrence)
-                        .map(|(_, ids)| ids)
-                };
+            let before = old
+                .get(&key)
+                .is_some_and(|g| g.occurrence == occurrence)
+                .then(|| old.remove(&key))
+                .flatten();
+            let delivery = match &before {
+                Some(group) => group.delivery,
+                // Only the creator's already-playing initial occurrence
+                // adopts an existing delivery. Every new play needs a Begin.
+                None => opening
+                    .filter(|(id, _)| *id == occurrence)
+                    .map(|(_, ids)| ids),
+            };
             let channel = hub.channel_screen(key);
             groups.active.insert(
                 key,
@@ -164,6 +170,7 @@ impl PartyProgress {
                     occurrence,
                     media,
                     delivery,
+                    expected: before.is_some_and(|g| g.expected),
                 },
             );
         }
@@ -219,6 +226,41 @@ impl PartyProgress {
             {
                 old.checkpoint = false;
             }
+        }
+    }
+
+    /// Right after a restart nobody is back in the parties that go on.
+    pub(super) fn expect_all(&self) {
+        for group in self.groups.lock().unwrap().active.values_mut() {
+            group.expected = true;
+        }
+    }
+
+    /// This server does not know the viewings that began under the one before
+    /// it. A screen that returns to its party brings its own along.
+    pub(super) fn adopt(
+        &self,
+        key: DeviceKey,
+        target: PartyTarget,
+        delivery: Delivery,
+    ) {
+        let mut groups = self.groups.lock().unwrap();
+        if !groups.departed.contains_key(&(key, delivery))
+            && let Some(group) = groups.active.get_mut(&key)
+            && group.delivery.is_none()
+            && *group.media.as_uuid() == target.item
+        {
+            group.delivery = Some(delivery);
+        }
+    }
+
+    /// The same for a track that plays. Anything opened since then is newer.
+    pub(super) fn adopt_lease(&self, key: DeviceKey, play: Uuid, lease: Uuid) {
+        let mut groups = self.groups.lock().unwrap();
+        if let Some((seat, open @ None)) = groups.listening.get_mut(&key)
+            && seat.occurrence == play
+        {
+            *open = Some(lease);
         }
     }
 
@@ -350,7 +392,13 @@ impl PartyProgress {
             .active
             .get(&key)
             .filter(|g| g.media == binding.media_id);
-        if let Some(current) = active.filter(|g| g.delivery == Some(ids)) {
+        // Two screens of one account that see the end of a film in a party
+        // count once, also if one of them is not back in it yet.
+        let ours = |g: &&Participation| match g.delivery {
+            Some(known) => known == ids,
+            None => g.expected && g.channel.is_none(),
+        };
+        if let Some(current) = active.filter(ours) {
             return current.registration();
         }
         if let Some((old, until)) = groups.departed.get(&(key, ids))

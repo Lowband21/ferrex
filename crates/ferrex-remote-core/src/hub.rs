@@ -4,9 +4,9 @@ pub use parties::{
     ChannelAuthority, ChannelCheck, ChannelGrant, ChannelItem,
     ChannelParticipation, ChannelPresenter, ChannelRef, LiveChannel,
     PartyChannel, PartyCheck, PartyGrant, PartyLookup, PartySource,
-    PartyViewer, StoryAdmissions, StoryParty,
+    PartyViewer, SavedParty, StoryAdmissions, StoryParty,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use uuid::Uuid;
 
 pub const MAX_PENDING: usize = 128;
@@ -62,11 +62,17 @@ pub enum Event {
         key: DeviceKey,
         name: Text,
     },
-    /// Reply from the authenticated link's content resolver.
+    /// Reply from the authenticated link's content resolver. Without a grant
+    /// it refuses, which takes a seat away.
     PartyAccess {
         link: LinkId,
         check: PartyCheck,
         grant: Option<Box<PartyGrant>>,
+    },
+    /// The resolver did not get as far as an answer. Nobody loses a seat.
+    PartyUnchecked {
+        link: LinkId,
+        check: PartyCheck,
     },
     Tick,
     Shutdown,
@@ -93,6 +99,7 @@ pub enum Effect {
 #[derive(Clone, Debug)]
 struct LiveDevice {
     link: Option<LinkId>,
+    connected_at: u64,
     lost_at: Option<u64>,
     last_ping: u64,
     party_version: u16,
@@ -262,6 +269,9 @@ impl HubCore {
             }
             Event::PartyAccess { link, check, grant } => {
                 self.party_access(link, check, grant.map(|g| *g), now);
+            }
+            Event::PartyUnchecked { link, check } => {
+                self.party_unchecked(link, check, now);
             }
             Event::ChannelChanged {
                 channel,
@@ -509,11 +519,16 @@ impl HubCore {
             .party_version
             .unwrap_or(1)
             .clamp(1, crate::party::party_protocol());
+        // An app from before `Return` gave its party up together with the
+        // server before this one. Nobody has to wait for its seat.
+        let forgotten = party_version < crate::party::RETURN_VERSION
+            && !self.devices.contains_key(&key);
         self.devices.insert(
             key,
             LiveDevice {
                 party_version,
                 link: Some(link),
+                connected_at: now.us,
                 lost_at: None,
                 last_ping: now.us,
                 caps: hello.caps,
@@ -536,6 +551,9 @@ impl HubCore {
             },
             now,
         );
+        if forgotten {
+            self.drop_member(key, None, now);
+        }
         self.changed();
     }
     fn ensure_floor(&mut self, account: Uuid, session: Option<&Session>) {

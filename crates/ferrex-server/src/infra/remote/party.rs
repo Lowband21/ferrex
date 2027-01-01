@@ -8,11 +8,15 @@ mod playlist;
 use crate::infra::app_state::AppState;
 use ferrex_core::{
     domain::{content_access::AuthorizedCorpus, users::rbac::permissions},
+    error::MediaError,
     sync_session::SyncSession,
     types::{EpisodeID, Media, MediaID, MovieID},
 };
 use ferrex_remote_core::{
-    hub::{PartyCheck, PartyGrant, PartyLookup, PartySource, PartyViewer},
+    hub::{
+        ChannelGrant, PartyCheck, PartyGrant, PartyLookup, PartySource,
+        PartyViewer,
+    },
     party::{PartyMedia, PartyTarget},
     wire::{DeviceKey, Text},
 };
@@ -21,7 +25,37 @@ use uuid::Uuid;
 #[derive(Debug)]
 pub(super) struct Access {
     pub grant: Box<PartyGrant>,
-    pub existing: Option<(Uuid, Uuid)>,
+    /// What this screen already plays of the title, if that belongs to the
+    /// party from now on.
+    pub existing: Option<(PartyTarget, (Uuid, Uuid))>,
+    /// The same for a track, which has a lease: its play, and the lease.
+    pub listening: Option<(Uuid, Uuid)>,
+}
+
+/// Why there is no answer, or a negative one. Only a refusal takes a seat
+/// away. A database that is slow or gone says nothing about a viewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum No {
+    Refused,
+    Failed,
+}
+
+pub(super) type Look<T> = Result<T, No>;
+
+impl From<MediaError> for No {
+    fn from(error: MediaError) -> Self {
+        match error {
+            MediaError::NotFound(_)
+            | MediaError::InvalidMedia(_)
+            | MediaError::Conflict(_) => Self::Refused,
+            error => {
+                // No title, account or device. Errors of the database name
+                // none of them either.
+                tracing::debug!(%error, "a watch party check failed");
+                Self::Failed
+            }
+        }
+    }
 }
 
 struct Viewer {
@@ -31,40 +65,40 @@ struct Viewer {
     name: Text,
 }
 
-async fn viewer(state: &AppState, account: Uuid) -> Option<Viewer> {
+async fn viewer(state: &AppState, account: Uuid) -> Look<Viewer> {
     let uow = state.unit_of_work();
-    let user = uow.users.get_user_by_id(account).await.ok()??;
-    if !user.is_active {
-        return None;
-    }
-    let rights = uow.rbac.get_user_permissions(account).await.ok()?;
+    let user = uow.users.get_user_by_id(account).await?;
+    let user = user.filter(|u| u.is_active).ok_or(No::Refused)?;
+    let rights = uow.rbac.get_user_permissions(account).await?;
     let can_host = rights.allows(permissions::SYNC_CREATE);
     let can_join = rights.allows(permissions::SYNC_JOIN);
     if !rights.allows(permissions::MEDIA_STREAM) {
-        return None;
+        return Err(No::Refused);
     }
-    Some(Viewer {
-        corpus: uow.content_access.resolve_corpus(account).await.ok()?,
+    Ok(Viewer {
+        corpus: uow.content_access.resolve_corpus(account).await?,
         can_host,
         can_join,
-        name: Text::new(user.display_name).ok()?,
+        name: Text::new(user.display_name).map_err(|_| No::Refused)?,
     })
 }
 
+/// Somebody can change libraries or rights during a look. What it found
+/// before and after may not belong together, so it has to begin again.
 async fn still_current(
     state: &AppState,
     corpus: &AuthorizedCorpus,
-) -> Option<()> {
+) -> Look<()> {
     let current = state
         .unit_of_work()
         .content_access
         .resolve_corpus(corpus.account_id())
-        .await
-        .ok()?;
+        .await?;
     (current.server_id() == corpus.server_id()
         && current.policy_revision() == corpus.policy_revision()
         && current.corpus_revision() == corpus.corpus_revision())
     .then_some(())
+    .ok_or(No::Failed)
 }
 
 fn media_id(item: Uuid, episode: bool) -> MediaID {
@@ -75,8 +109,9 @@ fn media_id(item: Uuid, episode: bool) -> MediaID {
     }
 }
 
-fn label(title: String) -> Option<Text> {
-    Text::new(title.chars().take(256).collect::<String>()).ok()
+fn label(title: String) -> Look<Text> {
+    Text::new(title.chars().take(256).collect::<String>())
+        .map_err(|_| No::Refused)
 }
 
 fn playable(reference: Media) -> Option<PartyMedia> {
@@ -105,7 +140,7 @@ fn playable(reference: Media) -> Option<PartyMedia> {
         file: file.id,
         episode,
         duration_us,
-        title: label(title)?,
+        title: label(title).ok()?,
     })
 }
 
@@ -113,31 +148,34 @@ async fn resolve(
     state: &AppState,
     corpus: &AuthorizedCorpus,
     id: MediaID,
-) -> Option<PartyMedia> {
-    let (_, reference) = state
+) -> Look<PartyMedia> {
+    let found = state
         .unit_of_work()
         .media_refs
         .get_media_reference_authorized(corpus, &id)
-        .await
-        .ok()??;
-    let media = playable(reference)?;
-    (media_id(media.item, media.episode) == id).then_some(media)
+        .await?;
+    found
+        .and_then(|(_, reference)| playable(reference))
+        .filter(|media| media_id(media.item, media.episode) == id)
+        .ok_or(No::Refused)
 }
 
 async fn exact(
     state: &AppState,
     corpus: &AuthorizedCorpus,
     target: PartyTarget,
-) -> Option<PartyMedia> {
-    if let Some(media) =
-        resolve(state, corpus, media_id(target.item, target.episode)).await
-    {
-        return (media.target() == target).then_some(media);
+) -> Look<PartyMedia> {
+    let id = media_id(target.item, target.episode);
+    match resolve(state, corpus, id).await {
+        Ok(media) if media.target() == target => return Ok(media),
+        Ok(_) => return Err(No::Refused),
+        Err(No::Failed) => return Err(No::Failed),
+        Err(No::Refused) => {}
     }
     if !crate::infra::config::catalog_features(state.config()).anime
         || crate::infra::demo_mode::is_demo_mode(state)
     {
-        return None;
+        return Err(No::Refused);
     }
     let selection = ferrex_core::api::types::catalog::VideoSelection {
         item: target.item,
@@ -146,18 +184,17 @@ async fn exact(
     };
     let manifest = crate::handlers::catalog::repository(state)
         .selected_video(corpus, selection)
-        .await
-        .ok()?;
-    let part = manifest.parts.first()?;
+        .await?;
+    let part = manifest.parts.first().ok_or(No::Refused)?;
     use ferrex_core::api::types::catalog::Extent;
     let duration = match part.extent {
         Extent::Segment { start_ms, end_ms } => Some(end_ms - start_ms),
         Extent::Whole => part.duration_ms,
-        Extent::Shared { .. } => return None,
+        Extent::Shared { .. } => return Err(No::Refused),
     };
     // A host who has watched an episode must not reveal its title to a
     // joining viewer who masks spoilers. Each device hydrates its own label.
-    Some(PartyMedia {
+    Ok(PartyMedia {
         item: selection.item,
         file: selection.file,
         episode: selection.episode,
@@ -173,7 +210,7 @@ async fn check_viewers(
     requester: &Viewer,
     viewers: &[PartyViewer],
     media: &PartyMedia,
-) -> Option<()> {
+) -> Look<()> {
     // Include disconnected seats in their grace period. Same-account viewers
     // can have different roles and must still satisfy both permission checks.
     for seat in viewers {
@@ -190,19 +227,56 @@ async fn check_viewers(
         } else {
             user.can_join
         }) {
-            return None;
+            return Err(No::Refused);
         }
         still_current(state, &user.corpus).await?;
     }
-    Some(())
+    Ok(())
+}
+
+/// What a player has open already. Without an answer it only counts anew.
+async fn running(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    key: DeviceKey,
+    target: PartyTarget,
+    play: Option<Uuid>,
+) -> Option<(PartyTarget, (Uuid, Uuid))> {
+    let media = media_id(target.item, target.episode);
+    let found = state
+        .postgres()
+        .current_ordinary_delivery_authorized(
+            corpus,
+            key.client_device_id,
+            media,
+            play,
+        )
+        .await;
+    Some((target, found.ok()??))
 }
 
 pub(super) async fn authorize(
     state: &AppState,
     key: DeviceKey,
+    login: Uuid,
     check: &PartyCheck,
-) -> Option<Access> {
+) -> Look<Access> {
     let user = viewer(state, key.account_id).await?;
+    let found = look(state, key, login, check, &user).await;
+    if matches!(found, Err(No::Refused)) {
+        // A title also reads as missing while its library changes.
+        still_current(state, &user.corpus).await?;
+    }
+    found
+}
+
+async fn look(
+    state: &AppState,
+    key: DeviceKey,
+    login: Uuid,
+    check: &PartyCheck,
+    user: &Viewer,
+) -> Look<Access> {
     if !(user.can_host
         || user.can_join
         || matches!(
@@ -213,7 +287,7 @@ pub(super) async fn authorize(
             }
         ))
     {
-        return None;
+        return Err(No::Refused);
     }
     let corpus = &user.corpus;
     let mut grant = Box::new(PartyGrant {
@@ -228,42 +302,65 @@ pub(super) async fn authorize(
         name: user.name.clone(),
         member: Uuid::new_v4(),
         room: Uuid::new_v4(),
-        code: Text::new(SyncSession::generate_room_code()).ok()?,
+        code: Text::new(SyncSession::generate_room_code())
+            .map_err(|_| No::Failed)?,
     });
     let mut existing = None;
+    let mut listening = None;
     match check.lookup.as_ref() {
-        PartyLookup::Channel { .. } => {
-            grant.live =
-                Some(match live::authorize(state, key, &user, check).await {
-                    Some(channel) => channel,
-                    None => playlist::authorize(state, &user, check).await?,
-                });
+        PartyLookup::Channel { adopting, .. } => {
+            let found = match live::authorize(state, key, user, check).await {
+                Ok(channel) => channel,
+                // A station is no channel. Whether it is one of the two stays
+                // open if the first look failed.
+                Err(no) => {
+                    match playlist::authorize(state, user, check).await {
+                        Err(No::Refused) => return Err(no),
+                        found => found?,
+                    }
+                }
+            };
+            if *adopting
+                && let ChannelGrant::Programme { live, media, .. } = &found
+            {
+                let play = live.occurrence;
+                if live.link.playlist.is_some() {
+                    let lease = crate::handlers::catalog::repository(state)
+                        .playlist_lease(
+                            key.account_id,
+                            login,
+                            live.link.channel,
+                            play,
+                        )
+                        .await;
+                    listening = lease.ok().flatten().map(|id| (play, id));
+                } else {
+                    let target = media.target();
+                    existing =
+                        running(state, corpus, key, target, Some(play)).await;
+                }
+            }
+            grant.live = Some(found);
         }
         PartyLookup::Admission {
             target,
-            creating,
+            adopting,
             queued,
         } => {
             if let Some(target) = target {
                 grant.media = Some(exact(state, corpus, *target).await?);
-                // Only creation inherits an already running delivery. Every
-                // later occurrence opens fresh, ordinary, identified viewings.
-                if *creating && user.can_host {
-                    existing = state
-                        .postgres()
-                        .current_ordinary_delivery_authorized(
-                            corpus,
-                            key.client_device_id,
-                            media_id(target.item, target.episode),
-                        )
-                        .await
-                        .ok()
-                        .flatten();
+                // Only creation, and a return after a restart, inherit an
+                // already running delivery. Every later occurrence opens
+                // fresh, ordinary, identified viewings.
+                if *adopting {
+                    existing = running(state, corpus, key, *target, None).await;
                 }
             }
             for &(entry, target) in queued {
-                if exact(state, corpus, target).await.is_some() {
-                    grant.visible.push(entry);
+                match exact(state, corpus, target).await {
+                    Ok(_) => grant.visible.push(entry),
+                    Err(No::Refused) => {}
+                    Err(No::Failed) => return Err(No::Failed),
                 }
             }
         }
@@ -278,7 +375,7 @@ pub(super) async fn authorize(
                 }
                 PartySource::Tune(channel) => {
                     if !viewers.iter().any(|v| v.account == channel.owner) {
-                        return None;
+                        return Err(No::Refused);
                     }
                     let (item, lineup) = channels::tune(state, channel).await?;
                     grant.channel = Some(lineup);
@@ -289,7 +386,7 @@ pub(super) async fn authorize(
                 PartySource::Next(channel, item) => {
                     // A copied programme never authorizes its own next file.
                     if !viewers.iter().any(|v| v.account == channel.owner) {
-                        return None;
+                        return Err(No::Refused);
                     }
                     channels::definition(state, channel).await?;
                     grant.position_us = item.position_us;
@@ -297,10 +394,14 @@ pub(super) async fn authorize(
                         .await?
                 }
             };
-            check_viewers(state, &user, viewers, &media).await?;
+            check_viewers(state, user, viewers, &media).await?;
             grant.media = Some(media);
         }
     }
     still_current(state, corpus).await?;
-    Some(Access { grant, existing })
+    Ok(Access {
+        grant,
+        existing,
+        listening,
+    })
 }

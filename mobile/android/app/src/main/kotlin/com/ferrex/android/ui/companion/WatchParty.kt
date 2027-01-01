@@ -101,6 +101,25 @@ private fun PartyHealth.detail() = when (this) {
 
 private class Confirmation(val copy: String, val label: String, val member: String? = null, val accept: () -> Unit)
 
+/** Why this screen waits for the party. */
+@Composable
+private fun WatchParty.away(otherwise: String = "Reconnecting…"): String {
+    val restarting by restart.ongoing.collectAsState()
+    return if (restarting) "The server is restarting…" else otherwise
+}
+
+/** A few words over whatever is on the screen, also over a film. */
+@Composable
+private fun Pill(words: String, tag: String) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 24.dp, start = 24.dp, end = 24.dp),
+        contentAlignment = Alignment.TopCenter) {
+        Text(words,
+            modifier = Modifier.testTag(tag).background(T.Canvas.copy(alpha = .94f), RoundedCornerShape(12.dp))
+                .semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 16.dp, vertical = 10.dp),
+            color = T.Text, fontSize = 16.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
 /** One dialog over the current destination. Neither a code nor a host action survives sign-out.
  * An explicit keypad keeps the TV entry usable with just a remote and no software keyboard. */
 @Composable
@@ -108,7 +127,9 @@ internal fun WatchPartyHost(party: WatchParty, playingHere: Boolean, tv: Boolean
     connected: DeviceConnection? = null) {
     val open by party.panel.collectAsState()
     val state by party.state.collectAsState()
+    val restart by party.restart.words.collectAsState()
     val room = state.current
+    restart?.let { Pill(it, "server-restart") }
     if (!open) {
         if (state.joining && party.checkingChannel) {
             // A quick join should not flash a dialog. An abandoned player may
@@ -121,14 +142,9 @@ internal fun WatchPartyHost(party: WatchParty, playingHere: Boolean, tv: Boolean
                 text = { Text(party.connectingMusic
                     ?: "Waiting for the other screen to reconnect. If playback has ended, this channel will start here.") },
                 confirmButton = { TextButton(onClick = ::cancel) { Text("Cancel") } })
-        } else if (playingHere && room != null && (room.waiting || state.reconnecting)) {
-            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 24.dp),
-                contentAlignment = Alignment.TopCenter) {
-                Text(if (state.reconnecting) "Reconnecting to watch party…" else "Watch party · Waiting for buffering…",
-                    modifier = Modifier.background(T.Canvas.copy(alpha = .94f), RoundedCornerShape(12.dp))
-                        .semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 16.dp, vertical = 10.dp),
-                    color = T.Text, fontSize = 16.sp)
-            }
+        } else if (restart == null && playingHere && room != null && (room.waiting || state.reconnecting)) {
+            Pill(if (state.reconnecting) "Reconnecting to watch party…" else "Watch party · Waiting for buffering…",
+                "party-waiting")
         }
         return
     }
@@ -248,7 +264,7 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
                                             question.accept()
                                         }
                                     } else {
-                                        if (opening) Text(if (state.reconnecting) "Reconnecting…" else "Opening this title on your screen…", color = T.Muted)
+                                        if (opening) Text(if (state.reconnecting) party.away() else "Opening this title on your screen…", color = T.Muted)
                                         else if (room != null && pages.page != PartyPanel.People && room.programme != null &&
                                             (room.programme?.live == null || room.programme?.live?.playlist != null)) {
                                             Programme(party, state, room, pages, tv, pageFocus)
@@ -440,7 +456,7 @@ private fun RoomOverview(party: WatchParty, room: PartySnapshot, state: PartyVie
             Text(room.media?.title ?: "Nothing playing", color = T.Text, fontWeight = FontWeight.SemiBold,
                 fontSize = if (tv) 23.sp else 20.sp, lineHeight = 28.sp)
             Text(when {
-                state.reconnecting -> "Reconnecting to the party…"
+                state.reconnecting -> party.away("Reconnecting to the party…")
                 room.programme?.blocked == true -> "The next item couldn’t play on every screen. Check the queue or choose another title."
                 room.media == null -> "Everyone stays in the party between titles."
                 room.waiting -> "Waiting for buffering to finish. Playback will resume together."

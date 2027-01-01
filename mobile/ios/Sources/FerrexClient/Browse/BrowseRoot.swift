@@ -91,15 +91,19 @@ private struct MusicDock: View {
             set: { if !$0 { store.showingMusic = false } }
         )) {
             if let browser = store.listening {
-                if browser.screen.playback != nil {
-                    PersonalPlayback(browser: browser, phase: phase, minimize: { store.showingMusic = false })
-                } else {
-                    VStack(spacing: 18) {
-                        if let notice = browser.screen.notice { Text(notice) }
-                        else { ProgressView("Loading next track…") }
-                        Button("Stop") { store.stopListening(browser) }
-                    }.interactiveDismissDisabled()
-                }
+                Group {
+                    if browser.screen.playback != nil {
+                        PersonalPlayback(browser: browser, phase: phase, minimize: { store.showingMusic = false })
+                    } else {
+                        VStack(spacing: 18) {
+                            if let notice = browser.screen.notice { Text(notice) }
+                            else { ProgressView("Loading next track…") }
+                            Button("Stop") { store.stopListening(browser) }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .interactiveDismissDisabled()
+                    }
+                }.restartNotice()
             }
         }
     }

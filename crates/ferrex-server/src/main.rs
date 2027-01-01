@@ -1628,6 +1628,12 @@ where
                 drop(broadcasts.await)
             }
         },
+        // The next server goes on with the watch parties.
+        async {
+            let stopped = context.remote();
+            let saved = stopped.stopped();
+            let _ = tokio::time::timeout(Duration::from_secs(3), saved).await;
+        },
         async { drop(inspection.await) },
         async { drop(markers.await) },
         async { drop(playbacks.await) },

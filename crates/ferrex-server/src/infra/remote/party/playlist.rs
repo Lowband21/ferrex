@@ -10,11 +10,11 @@ pub(super) async fn authorize(
     state: &AppState,
     user: &Viewer,
     check: &PartyCheck,
-) -> Option<ChannelGrant> {
+) -> Look<ChannelGrant> {
     if !crate::infra::config::catalog_features(state.config()).music
         || crate::infra::demo_mode::is_demo_mode(state)
     {
-        return None;
+        return Err(No::Refused);
     }
     let PartyLookup::Channel {
         channel,
@@ -24,7 +24,7 @@ pub(super) async fn authorize(
         ..
     } = check.lookup.as_ref()
     else {
-        return None;
+        return Err(No::Refused);
     };
     let change = match *action {
         ChannelCheck::Tune { alone: false } if user.can_host => {
@@ -59,10 +59,10 @@ pub(super) async fn authorize(
                     PlaylistChange::Previous(occurrence)
                 }
                 LiveNavigation::Next => PlaylistChange::Next(occurrence),
-                LiveNavigation::NextTurn => return None,
+                LiveNavigation::NextTurn => return Err(No::Refused),
             }
         }
-        _ => return None,
+        _ => return Err(No::Refused),
     };
     let mut present = Vec::with_capacity(viewers.len());
     for seat in viewers {
@@ -72,16 +72,15 @@ pub(super) async fn authorize(
         } else {
             listener.can_join
         }) {
-            return None;
+            return Err(No::Refused);
         }
         present.push(listener.corpus);
     }
     let programme = crate::handlers::catalog::repository(state)
         .playlist_programme(&user.corpus, *channel, change, &present)
-        .await
-        .ok()?;
+        .await?;
     let Some(p) = programme else {
-        return Some(ChannelGrant::Empty);
+        return Ok(ChannelGrant::Empty);
     };
     let live = LiveChannel {
         link: ChannelLink {
@@ -110,7 +109,7 @@ pub(super) async fn authorize(
         title: label(p.title)?,
         duration_us: p.duration_ms.and_then(|ms| ms.checked_mul(1000)),
     };
-    Some(ChannelGrant::Programme {
+    Ok(ChannelGrant::Programme {
         live: Box::new(live),
         media,
         position_us: p.position_ms.saturating_mul(1000),

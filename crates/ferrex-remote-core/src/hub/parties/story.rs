@@ -85,7 +85,7 @@ impl HubCore {
             if !matches!(
                 screen.health,
                 PartyHealth::Ready | PartyHealth::BestEffort
-            ) || screen.lost_at.is_some()
+            ) || screen.held_until.is_some()
                 || device.link != Some(link)
                 || device.ping_deadline() <= now_us
                 || self.parties.membership.get(&screen.key) != Some(id)

@@ -31,7 +31,7 @@ impl Audience<'_> {
         &self,
         media: &PartyMedia,
         progress: ChannelProgress,
-    ) -> Option<()> {
+    ) -> Look<()> {
         check_viewers(self.state, self.user, self.viewers, media).await?;
         for seat in self.viewers {
             if seat.account == self.user.corpus.account_id() {
@@ -42,19 +42,14 @@ impl Audience<'_> {
                 .unit_of_work()
                 .content_access
                 .resolve_corpus(seat.account)
-                .await
-                .ok()?;
-            if self
-                .repo
-                .channel_progress_for(&other, self.channel)
-                .await
-                .ok()?
+                .await?;
+            if self.repo.channel_progress_for(&other, self.channel).await?
                 != progress
             {
-                return None;
+                return Err(No::Refused);
             }
         }
-        Some(())
+        Ok(())
     }
 
     async fn follow(
@@ -63,10 +58,10 @@ impl Audience<'_> {
         source: DeviceKey,
         launch: Uuid,
         target: PartyTarget,
-    ) -> Option<ChannelGrant> {
+    ) -> Look<ChannelGrant> {
         let publisher = viewer(self.state, source.account_id).await?;
         if !publisher.can_host || (source != key && !self.user.can_join) {
-            return None;
+            return Err(No::Refused);
         }
         let programme = self
             .repo
@@ -76,11 +71,17 @@ impl Audience<'_> {
                 self.channel,
                 &self.user.corpus,
             )
-            .await
-            .ok()??;
-        if programme.media_id != media_id(target.item, target.episode) {
-            return None;
-        }
+            .await?
+            .filter(|p| p.media_id == media_id(target.item, target.episode));
+        let Some(programme) = programme else {
+            // The host went on, and its player is about to say so. That says
+            // nothing about those who follow it, if they still see the
+            // channel at all.
+            self.repo
+                .channel_progress_for(&self.user.corpus, self.channel)
+                .await?;
+            return Err(No::Failed);
+        };
         exact(self.state, &publisher.corpus, target).await?;
         let media = exact(self.state, &self.user.corpus, target).await?;
         self.validate(&media, ChannelProgress::Individual).await?;
@@ -106,14 +107,14 @@ impl Audience<'_> {
             ),
             record_history: programme.record_history,
         });
-        Some(ChannelGrant::Programme {
+        Ok(ChannelGrant::Programme {
             live,
             media,
             position_us: 0,
         })
     }
 
-    async fn native(&self, key: DeviceKey) -> Option<ChannelGrant> {
+    async fn native(&self, key: DeviceKey) -> Look<ChannelGrant> {
         if self
             .state
             .context()
@@ -122,31 +123,27 @@ impl Audience<'_> {
             .private_room(key.account_id)
             .is_some()
         {
-            return Some(ChannelGrant::Busy);
+            return Ok(ChannelGrant::Busy);
         }
-        Some(
-            match self.repo.channel_presence(key.account_id).await.ok()? {
-                None => ChannelGrant::LocalIdle,
-                Some(player) if player.room.is_some() => {
-                    if !self
-                        .repo
-                        .retire_private_presence(key.account_id, player.room?)
-                        .await
-                        .ok()?
-                    {
-                        return None;
-                    }
-                    ChannelGrant::LocalIdle
-                }
-                Some(player) if player.device == key.client_device_id => {
-                    ChannelGrant::Local
-                }
-                Some(player) => ChannelGrant::Occupied {
-                    launch: player.launch,
-                    stamp: player.stamp,
-                },
+        let presence = self.repo.channel_presence(key.account_id).await?;
+        if let Some(room) = presence.as_ref().and_then(|p| p.room) {
+            return self
+                .repo
+                .retire_private_presence(key.account_id, room)
+                .await?
+                .then_some(ChannelGrant::LocalIdle)
+                .ok_or(No::Refused);
+        }
+        Ok(match presence {
+            None => ChannelGrant::LocalIdle,
+            Some(player) if player.device == key.client_device_id => {
+                ChannelGrant::Local
+            }
+            Some(player) => ChannelGrant::Occupied {
+                launch: player.launch,
+                stamp: player.stamp,
             },
-        )
+        })
     }
 
     async fn private(
@@ -154,11 +151,11 @@ impl Audience<'_> {
         key: DeviceKey,
         room: Uuid,
         mut change: PrivateChannelChange,
-    ) -> Option<ChannelGrant> {
+    ) -> Look<ChannelGrant> {
         if !self.user.can_host
             || self.viewers.iter().any(|s| s.account != key.account_id)
         {
-            return None;
+            return Err(No::Refused);
         }
         if change == PrivateChannelChange::Start
             && self
@@ -169,7 +166,7 @@ impl Audience<'_> {
                 .private_room(key.account_id)
                 .is_some_and(|active| active != room)
         {
-            return Some(ChannelGrant::Busy);
+            return Ok(ChannelGrant::Busy);
         }
         // HTTP EOF and the room's Finished can arrive in either order. Wait
         // outside the transaction for the confirmed sample. If delivery was
@@ -179,15 +176,14 @@ impl Audience<'_> {
             let result = self
                 .repo
                 .private_channel(&self.user.corpus, self.channel, room, change)
-                .await
-                .ok()?;
+                .await?;
             match result {
                 PrivateProgramme::Native => return self.native(key).await,
-                PrivateProgramme::Busy => return Some(ChannelGrant::Busy),
-                PrivateProgramme::Empty => return Some(ChannelGrant::Empty),
+                PrivateProgramme::Busy => return Ok(ChannelGrant::Busy),
+                PrivateProgramme::Empty => return Ok(ChannelGrant::Empty),
                 PrivateProgramme::AwaitingEof => {
                     let PrivateChannelChange::Finished(id) = change else {
-                        return None;
+                        return Err(No::Refused);
                     };
                     if started.elapsed() >= std::time::Duration::from_secs(2) {
                         change = PrivateChannelChange::Next(id);
@@ -211,7 +207,7 @@ impl Audience<'_> {
                         resolve(self.state, &self.user.corpus, media).await?;
                     self.validate(&media, ChannelProgress::Individual).await?;
                     still_current(self.state, &self.user.corpus).await?;
-                    return Some(ChannelGrant::Programme {
+                    return Ok(ChannelGrant::Programme {
                         live: Box::new(LiveChannel {
                             link: ChannelLink {
                                 channel: self.channel,
@@ -235,18 +231,14 @@ impl Audience<'_> {
         }
     }
 
-    async fn shared(
-        &self,
-        change: SharedChannelChange,
-    ) -> Option<ChannelGrant> {
+    async fn shared(&self, change: SharedChannelChange) -> Look<ChannelGrant> {
         // A single compare-and-swap winner chooses the initial shuffled
         // round. A concurrent Start reads that winner. Next is never retried.
         for _ in 0..2 {
             let plan = self
                 .repo
                 .plan_shared_channel(&self.user.corpus, self.channel, change)
-                .await
-                .ok()?;
+                .await?;
             let selection = if let Some(item) = &plan.current {
                 let media =
                     resolve(self.state, &self.user.corpus, item.media_id)
@@ -276,17 +268,17 @@ impl Audience<'_> {
             ) {
                 ChannelGrant::Empty
             } else {
-                return None;
+                return Err(No::Refused);
             };
             still_current(self.state, &self.user.corpus).await?;
-            if self.repo.commit_shared_channel(&plan).await.ok()? {
-                return Some(selection);
+            if self.repo.commit_shared_channel(&plan).await? {
+                return Ok(selection);
             }
             if change != SharedChannelChange::Start {
-                return None;
+                return Err(No::Refused);
             }
         }
-        None
+        Err(No::Refused)
     }
 }
 
@@ -295,7 +287,7 @@ pub(super) async fn authorize(
     key: DeviceKey,
     user: &Viewer,
     check: &PartyCheck,
-) -> Option<ChannelGrant> {
+) -> Look<ChannelGrant> {
     let PartyLookup::Channel {
         channel,
         action,
@@ -304,7 +296,7 @@ pub(super) async fn authorize(
         ..
     } = check.lookup.as_ref()
     else {
-        return None;
+        return Err(No::Refused);
     };
     let audience = Audience {
         state,
@@ -318,8 +310,7 @@ pub(super) async fn authorize(
             let (visibility, progress) = audience
                 .repo
                 .channel_playback_policy_for(&user.corpus, *channel)
-                .await
-                .ok()?;
+                .await?;
             if progress == ChannelProgress::Individual {
                 if !alone
                     && user.can_host
@@ -333,7 +324,7 @@ pub(super) async fn authorize(
                 return audience.native(key).await;
             }
             if alone || !user.can_host {
-                return None;
+                return Err(No::Refused);
             }
             audience.shared(SharedChannelChange::Start).await
         }
@@ -366,7 +357,7 @@ pub(super) async fn authorize(
                         user.can_join
                     }
             }) {
-                return None;
+                return Err(No::Refused);
             }
             if let Some(room) = *private_run {
                 let change = match *action {
@@ -384,7 +375,7 @@ pub(super) async fn authorize(
                             PrivateChannelChange::NextTurn(occurrence)
                         }
                     },
-                    _ => return None,
+                    _ => return Err(No::Refused),
                 };
                 return audience.private(key, room, change).await;
             }
@@ -400,10 +391,10 @@ pub(super) async fn authorize(
                 | ChannelCheck::Finished { .. } => {
                     SharedChannelChange::Next(occurrence)
                 }
-                _ => return None,
+                _ => return Err(No::Refused),
             };
             audience.shared(change).await
         }
-        ChannelCheck::Waiting | ChannelCheck::Pick { .. } => None,
+        ChannelCheck::Waiting | ChannelCheck::Pick { .. } => Err(No::Refused),
     }
 }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO watch_parties (room, saved)\n                 SELECT * FROM unnest($1::uuid[], $2::jsonb[])\n                 ON CONFLICT (room) DO UPDATE\n                 SET saved = EXCLUDED.saved, saved_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "JsonbArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6c63cdfb5cb74b1649ede5ade07bfebb4b75d8214112b1d9a4a4b507333ae916"
+}

@@ -488,6 +488,58 @@ async fn published_screen_joins_without_a_code_and_loses_access_when_removed(
     assert_eq!(repo.session(guest, channel).await?, personal);
     assert_eq!(library_seconds(guest).await?, Some(36.0));
     assert_eq!(repo.mode(author).await?, original);
+
+    // The host goes on to its next title. Until its player says so, nobody
+    // loses a seat who comes back just then.
+    let session = repo.session(author, channel).await?;
+    let next = repo
+        .command(
+            author,
+            ChannelCommandRequest {
+                command_id: Uuid::new_v4(),
+                device_id: device,
+                expected_mode_revision: original.mode.revision,
+                expected_definition_revision: None,
+                expected_session_revision: Some(session.revision),
+                command: ChannelCommand::NextItem {
+                    ticket,
+                    observation: None,
+                },
+            },
+        )
+        .await?
+        .directive
+        .context("next native title")?;
+    viewer =
+        Screen::again(&console, viewer.auth.clone(), CHANNEL_VERSION).await?;
+    viewer
+        .request(PartyRequest::Resume {
+            room: followed.room,
+        })
+        .await?;
+    let back = viewer.snapshot(|_| true).await?;
+    assert_eq!(back.room, followed.room);
+    assert_eq!(back.occurrence(), followed.occurrence());
+    host.request(PartyRequest::ChannelPlayback {
+        output: Some(ChannelOutput {
+            channel,
+            launch: next.directive_id,
+            target: PartyTarget {
+                item: catalog::id(1),
+                file: catalog::movie_file(1),
+                episode: false,
+            },
+            position_us: 1_000_000,
+            playing: true,
+        }),
+    })
+    .await?;
+    let moved = viewer
+        .snapshot(|s| s.occurrence() != followed.occurrence())
+        .await?;
+    assert_eq!(moved.room, followed.room);
+    assert_eq!(moved.media.as_ref().unwrap().item, catalog::id(1));
+
     share(SharingVisibility::Private, 3, None)
         .await
         .assert_status_ok();

@@ -371,6 +371,23 @@ final class NativeSessionAPITests: XCTestCase {
         XCTAssertEqual(fixture.product.last?.body, Data([1, 2, 3]))
     }
 
+    func testAnAnswerTellsWhichRunOfTheServerGaveIt() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        var boots: [String] = []
+        owner.onServerBoot = { boots.append($0) }
+        // A server from before this says nothing.
+        _ = try await owner.send(NativeRequest(path: "api/v1/catalog"))
+        XCTAssertEqual(boots, [])
+        for (boot, status) in [("one", 200), ("two", 503)] {
+            fixture.deviceExchange = { _ in NativeExchange(body: Data(), status: status, headers: ["x-ferrex-boot": boot]) }
+            _ = try await owner.send(NativeRequest(path: "api/v1/catalog"))
+        }
+        XCTAssertEqual(boots, ["one", "two"])
+    }
+
     func testSeamRefusesOwnedHeadersBadPathsAndUnverifiedSessions() async throws {
         let fixture = SessionAPIFixture()
         let owner = try started(fixture)

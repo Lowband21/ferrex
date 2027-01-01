@@ -23,10 +23,10 @@ fn repo(state: &AppState) -> PostgresChannelRepository {
 fn description(document: ChannelDocument) -> Option<(Uuid, u64, Text)> {
     match document {
         ChannelDocument::Finite(d) if !d.archived => {
-            Some((d.id, d.revision, label(d.preview.request.title)?))
+            Some((d.id, d.revision, label(d.preview.request.title).ok()?))
         }
         ChannelDocument::Personal(d) if !d.archived => {
-            Some((d.id, d.revision, label(d.title)?))
+            Some((d.id, d.revision, label(d.title).ok()?))
         }
         _ => None,
     }
@@ -35,8 +35,8 @@ fn description(document: ChannelDocument) -> Option<(Uuid, u64, Text)> {
 pub(super) async fn list(
     state: &AppState,
     owner: Uuid,
-) -> Option<Vec<PartyResult>> {
-    let documents = repo(state).list_negotiated(owner, VERSIONS).await.ok()?;
+) -> Look<Vec<PartyResult>> {
+    let documents = repo(state).list_negotiated(owner, VERSIONS).await?;
     let mut choices: Vec<_> = documents
         .into_iter()
         .filter_map(description)
@@ -46,52 +46,53 @@ pub(super) async fn list(
         })
         .collect();
     choices.sort_by(|a, b| a.title.as_str().cmp(b.title.as_str()));
-    Some(choices)
+    Ok(choices)
 }
 
 pub(super) async fn definition(
     state: &AppState,
     source: ChannelRef,
-) -> Option<(Text, bool)> {
+) -> Look<(Text, bool)> {
     let repo = repo(state);
     let ChannelRef {
         owner,
         id,
         revision,
     } = source;
-    let personal = repo.is_personal_channel(owner, id).await.ok()?;
+    let personal = repo.is_personal_channel(owner, id).await?;
     let document = if personal {
-        ChannelDocument::Personal(
-            repo.personal_get(owner, id, VERSIONS).await.ok()?,
-        )
+        ChannelDocument::Personal(repo.personal_get(owner, id, VERSIONS).await?)
     } else {
         ChannelDocument::Finite(
             repo.get_qualified(owner, id, VERSIONS.collection_source_version)
-                .await
-                .ok()?,
+                .await?,
         )
     };
-    let (channel, current, title) = description(document)?;
-    (channel == id && current == revision).then_some((title, personal))
+    description(document)
+        .filter(|(channel, current, _)| *channel == id && *current == revision)
+        .map(|(_, _, title)| (title, personal))
+        .ok_or(No::Refused)
 }
 
-fn entry(media: MediaID, ms: u64) -> Option<ChannelItem> {
+fn entry(media: MediaID, ms: u64) -> Look<ChannelItem> {
     let (item, episode) = match media {
         MediaID::Movie(id) => (id.0, false),
         MediaID::Episode(id) => (id.0, true),
-        _ => return None,
+        _ => return Err(No::Refused),
     };
-    (!item.is_nil()).then_some(ChannelItem {
-        item,
-        episode,
-        position_us: ms.saturating_mul(1_000),
-    })
+    (!item.is_nil())
+        .then_some(ChannelItem {
+            item,
+            episode,
+            position_us: ms.saturating_mul(1_000),
+        })
+        .ok_or(No::Refused)
 }
 
 pub(super) async fn tune(
     state: &AppState,
     source: ChannelRef,
-) -> Option<(ChannelItem, PartyChannel)> {
+) -> Look<(ChannelItem, PartyChannel)> {
     let (title, personal) = definition(state, source).await?;
     let mut remaining = VecDeque::new();
     let repo = repo(state);
@@ -101,11 +102,11 @@ pub(super) async fn tune(
         revision,
     } = source;
     if personal {
-        let session = repo.personal_session(owner, id, VERSIONS).await.ok()?;
+        let session = repo.personal_session(owner, id, VERSIONS).await?;
         if session.definition_revision != revision
             || session.status == PersonalSessionStatus::NeedsAttention
         {
-            return None;
+            return Err(No::Refused);
         }
         if let Some(turn) = session.current_turn {
             for (index, item) in turn
@@ -132,11 +133,11 @@ pub(super) async fn tune(
             }
         }
     } else {
-        let session = repo.session(owner, id).await.ok()?;
+        let session = repo.session(owner, id).await?;
         if session.lineup.definition_revision != revision
             || session.status == ChannelSessionStatus::NeedsAttention
         {
-            return None;
+            return Err(No::Refused);
         }
         let exhausted = session.status == ChannelSessionStatus::Exhausted;
         let cursor = if exhausted { 0 } else { session.cursor };
@@ -151,8 +152,8 @@ pub(super) async fn tune(
             remaining.push_back(entry(item.media_id, ms)?);
         }
     }
-    Some((
-        remaining.pop_front()?,
+    Ok((
+        remaining.pop_front().ok_or(No::Refused)?,
         PartyChannel {
             source,
             title,

@@ -889,11 +889,13 @@ async fn open_ordinary_on(
 impl PostgresWatchStatusRepository {
     /// A party can start around a movie which already has an ordinary
     /// delivery. Capture its identity without resuming or reissuing playback.
+    /// On a channel it has to belong to that very `play`.
     pub(crate) async fn current_ordinary_delivery(
         &self,
         corpus: &AuthorizedCorpus,
         device: Uuid,
         media: MediaID,
+        play: Option<Uuid>,
     ) -> Result<Option<(Uuid, Uuid)>> {
         let mut tx = self.pool.begin().await?;
         Self::lock_identified_on(&mut tx, corpus).await?;
@@ -903,7 +905,12 @@ impl PostgresWatchStatusRepository {
             open_ordinary_on(&mut tx, owner, key, device).await?
         {
             let row = viewing_on(&mut tx, owner, id).await?;
-            let matches = row.channel_screen.is_none()
+            let screen: Option<ChannelScreen> = row
+                .channel_screen
+                .as_ref()
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()?;
+            let matches = screen.map(|s| s.occurrence) == play
                 && resolved == media
                 && row.media_id == serde_json::to_value(media)?;
             row.delivery_id

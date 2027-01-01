@@ -592,9 +592,12 @@ fn interrupted_join_reuses_the_original_request_and_late_admission_cannot_launch
         },
         10,
     );
+    // This server keeps no party. Nobody asked for an end, so the film goes
+    // on, and no panel opens.
     assert!(restarted.view.current.is_none());
-    assert_eq!(restarted.effect, Some(PartyEffect::Pause));
-    assert_eq!(restarted.view.problem, Some(PartyProblem::Ended));
+    assert_eq!(restarted.effect, None);
+    assert_eq!(restarted.restart, Some(PartyRestart::Lost));
+    assert_eq!(restarted.view.problem, None);
     assert!(restarted.outgoing.is_empty());
 }
 
@@ -1411,3 +1414,5 @@ fn a_party_closes_quietly_after_half_an_hour_with_nobody_watching() {
 
 #[path = "party/channels.rs"]
 mod channels;
+#[path = "party/restart.rs"]
+mod restart;

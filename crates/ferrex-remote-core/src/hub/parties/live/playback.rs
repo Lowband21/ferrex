@@ -41,7 +41,7 @@ impl HubCore {
             let Some(p) = self.parties.pending.remove(&link) else {
                 continue;
             };
-            if matches!(p.admission, Admission::Restore(_)) {
+            if matches!(p.admission, Admission::Restore { .. }) {
                 self.party_send(
                     link,
                     PartyEvent::ChannelDetached { channel },
@@ -104,24 +104,17 @@ impl HubCore {
     }
 
     pub(in crate::hub) fn stop_presenting(&mut self, key: DeviceKey, now: Now) {
-        let Some(channel) = self
-            .parties
-            .channels
-            .feeds
+        let feeds = &mut self.parties.channels.feeds;
+        let channel = feeds
             .iter()
-            .find_map(|(id, f)| (f.source == key).then_some(*id))
-        else {
-            return;
-        };
-        let opening = self
-            .parties
-            .channels
-            .feeds
-            .remove(&channel)
-            .is_some_and(|feed| feed.sample.is_none());
-        if let Some(link) = self.devices.get(&key).and_then(|d| d.link) {
+            .find_map(|(id, f)| (f.source == key).then_some(*id));
+        let feed = channel.and_then(|id| feeds.remove(&id));
+        if let Some(channel) = channel
+            && let Some(link) = self.devices.get(&key).and_then(|d| d.link)
+        {
             self.party_send(link, PartyEvent::ChannelDetached { channel }, now);
         }
+        // Also one from before a restart, which waits for this host.
         let rooms: Vec<_> = self
             .parties
             .rooms
@@ -133,7 +126,9 @@ impl HubCore {
             self.end_party(id, now);
         }
         // A cancelled reservation with no output was never a live host.
-        if opening {
+        if let Some(channel) = channel
+            && feed.is_some_and(|feed| feed.sample.is_none())
+        {
             self.wake_channel(channel, true, now);
         }
     }
@@ -161,6 +156,16 @@ impl HubCore {
         for key in timed_out {
             self.stop_presenting(key, now);
         }
+        let given_up: Vec<_> = self
+            .parties
+            .rooms
+            .values()
+            .filter(|r| self.parties.host_is_gone(r, now))
+            .map(|r| r.id)
+            .collect();
+        for room in given_up {
+            self.end_party(room, now);
+        }
         let expired: Vec<_> = self
             .parties
             .channels
@@ -170,6 +175,21 @@ impl HubCore {
             .collect();
         for room in expired {
             self.end_party(room, now);
+        }
+        let due: Vec<_> = self
+            .parties
+            .channels
+            .changes
+            .iter()
+            .filter(|(_, c)| match c.retry {
+                Some(at) => now.us >= at,
+                // Nobody is there any more who could hand over the answer.
+                None => self.key_for(c.link).is_none(),
+            })
+            .map(|(room, _)| *room)
+            .collect();
+        for room in due {
+            self.retry_change(room, now);
         }
     }
 
@@ -181,12 +201,9 @@ impl HubCore {
         now: Now,
     ) {
         let Some(sample) = output else {
-            if self
-                .parties
-                .pending
-                .get(&link)
-                .is_some_and(|p| matches!(p.admission, Admission::Restore(_)))
-            {
+            if self.parties.pending.get(&link).is_some_and(|p| {
+                matches!(p.admission, Admission::Restore { .. })
+            }) {
                 self.parties.pending.remove(&link);
             }
             self.stop_presenting(key, now);
@@ -200,6 +217,7 @@ impl HubCore {
             .get_mut(&channel)
             .filter(|f| f.source == key)
         else {
+            self.presenter_moved(link, key, sample, now);
             return;
         };
         if sample.launch.is_nil() || sample.position_us > MAX_POSITION {
@@ -224,23 +242,28 @@ impl HubCore {
         if publisher.device != key {
             return;
         }
-        if publisher.launch != sample.launch
-            || room.target() != Some(sample.target)
-        {
+        let another = publisher.launch != sample.launch
+            || room.target() != Some(sample.target);
+        self.parties.rooms.get_mut(&id).unwrap().deserted = None;
+        if another {
             if !self.parties.channels.changes.contains_key(&id) {
                 self.change_channel(link, Uuid::nil(), id, action, now);
             }
             return;
         }
+        let room = &self.parties.rooms[&id];
         let drift = room
             .timeline
             .position_at(now.us)
             .abs_diff(sample.position_us);
-        if (room.timeline.rate_ppm > 0) != sample.playing || drift >= 200_000 {
-            self.parties.rooms.get_mut(&id).unwrap().anchor(
+        if (room.timeline.rate_ppm > 0) != sample.playing
+            || drift >= 200_000
+            || room.adrift.is_some()
+        {
+            self.parties.rooms.get_mut(&id).unwrap().go_on(
                 now,
                 sample.playing,
-                Some(sample.position_us),
+                sample.position_us,
             );
             self.broadcast_party(id, now);
         }
@@ -282,9 +305,10 @@ impl HubCore {
                 occurrence,
                 revision,
             } if target == id && room.occurrence == Some(occurrence) => {
-                if room.may_step(intent.controller)
+                let key = intent.controller;
+                if room.may_step(key)
                     && !pending
-                    && room.accepts_finish(intent.controller, revision, now)
+                    && room.accepts_finish(key, revision, now)
                 {
                     self.change_channel(
                         link,
@@ -293,6 +317,12 @@ impl HubCore {
                         ChannelCheck::Finished { occurrence },
                         now,
                     );
+                } else if room.sits_out(key, revision)
+                    && let Some(room) = self.parties.rooms.get_mut(&id)
+                    && room.watching(key, false)
+                {
+                    self.parties.membership_revision += 1;
+                    self.broadcast_party(id, now);
                 }
             }
             PartyRequest::Find {
@@ -405,32 +435,79 @@ impl HubCore {
         link: LinkId,
         now: Now,
     ) {
-        let Some(pending) = self.parties.channels.changes.get(&room) else {
+        let asked = |c: &PendingChange| c.link == link;
+        let private = |r: &Room| r.private_account().is_some();
+        if self.parties.channels.changes.get(&room).is_some_and(asked)
+            && self.parties.rooms.get(&room).is_some_and(private)
+        {
+            self.retry_change(room, now);
+        }
+    }
+
+    /// The server could not look for the group's next programme, which says
+    /// nothing about anybody in it.
+    pub(in super::super) fn change_unchecked(
+        &mut self,
+        link: LinkId,
+        check: &PartyCheck,
+        now: Now,
+    ) -> bool {
+        let changes = &mut self.parties.channels.changes;
+        let Some(pending) = changes
+            .values_mut()
+            .find(|c| c.link == link && c.check == *check)
+        else {
+            return false;
+        };
+        pending.retry = Some(now.us.saturating_add(ADVANCE_RETRY));
+        true
+    }
+
+    /// Asks for the same step again. It names the programme that it leaves,
+    /// so the server never takes it twice. Any screen of the group can ask,
+    /// also one that is on its way back and waits for the step.
+    fn retry_change(&mut self, id: Uuid, now: Now) {
+        let (Some(pending), Some(room)) = (
+            self.parties.channels.changes.get(&id),
+            self.parties.rooms.get(&id),
+        ) else {
             return;
         };
-        if pending.link != link {
-            return;
-        }
+        let (asked, request) = (pending.link, pending.request);
+        let deadline = pending.deadline;
         let PartyLookup::Channel {
-            private_run: Some(run),
-            action,
-            ..
+            channel, action, ..
         } = *pending.check.lookup
         else {
             return;
         };
-        let Some(active) = self.parties.rooms.get(&room) else {
-            return;
-        };
-        if run == room
-            && active.private_account().is_some()
-            && let Some(next) = active
+        let connected = |key| self.devices.get(&key).and_then(|d| d.link);
+        let (link, action) = if let Some((host, _)) = room.presenter() {
+            // It may play something else by now.
+            let feed = self.parties.channels.feeds.get(&channel);
+            (connected(host), feed.map_or(action, Feed::check))
+        } else {
+            let account = room.host.account_id;
+            let link = room
                 .screens
                 .iter()
-                .find_map(|s| s.link.filter(|l| *l != link))
-        {
-            self.change_channel(next, Uuid::nil(), room, action, now);
-        }
+                .map(|s| s.key)
+                .filter(|key| room.shared || key.account_id == account)
+                .filter_map(connected)
+                .min_by_key(|link| *link != asked);
+            (link, action)
+        };
+        let Some(link) = link.filter(|_| action != ChannelCheck::Waiting)
+        else {
+            // Nobody can ask at the moment.
+            let pending = self.parties.channels.changes.get_mut(&id).unwrap();
+            pending.retry = Some(now.us.saturating_add(ADVANCE_RETRY));
+            return;
+        };
+        let request = if link == asked { request } else { Uuid::nil() };
+        self.change_channel(link, request, id, action, now);
+        let pending = self.parties.channels.changes.get_mut(&id).unwrap();
+        pending.deadline = deadline;
     }
 
     fn change_channel(
@@ -448,6 +525,7 @@ impl HubCore {
             action,
             private_run: room.private_account().map(|_| id),
             listening: room.playlist(),
+            adopting: false,
             viewers: room.viewers(),
         });
         self.parties.channels.changes.insert(
@@ -456,7 +534,8 @@ impl HubCore {
                 link,
                 request,
                 check: check.clone(),
-                deadline: now.us.saturating_add(ACCESS_TIMEOUT),
+                deadline: now.us.saturating_add(ADVANCE_LIMIT),
+                retry: None,
             },
         );
         self.effects.push(Effect::CheckParty { link, check });
@@ -615,7 +694,7 @@ impl HubCore {
             && room.occurrence == Some(live.occurrence)
             && room.target() == Some(media.target())
         {
-            room.anchor(now, playing, Some(position));
+            room.go_on(now, playing, position);
         } else {
             room.replace(
                 now,

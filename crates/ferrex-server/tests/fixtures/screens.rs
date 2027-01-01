@@ -69,7 +69,15 @@ impl Screen {
         user: &str,
         version: u16,
     ) -> Result<Self> {
-        let auth = device_login(c, user).await?;
+        Self::again(c, device_login(c, user).await?, version).await
+    }
+
+    /// The same device on a new connection, such as after a restart.
+    pub async fn again(
+        c: &Console,
+        auth: String,
+        version: u16,
+    ) -> Result<Self> {
         let mut url = c.server.server_address().unwrap();
         url.set_scheme("ws").unwrap();
         url.set_path("/api/v1/remote");

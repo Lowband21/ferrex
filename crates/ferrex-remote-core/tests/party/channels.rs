@@ -1677,7 +1677,7 @@ fn playlist_queue_starts_paused_at_the_native_clock_and_rejects_unrelated_output
         // require a fresh authorization for it.
         refused(
             &send(&mut h, 1, 92, PartyRequest::Resume { room: uuid(404) }, 10),
-            PartyProblem::Unavailable,
+            PartyProblem::Busy,
         );
         pending(&send(
             &mut h,

@@ -42,5 +42,14 @@ internal suspend fun PlaybackSessionHost.sampleOrdinaryPlayback(): OrdinaryPlayb
         actual.duration.takeIf { ready && it != androidx.media3.common.C.TIME_UNSET && it > 0 }?.times(1000),
         buffered?.times(1000))
 }
+/** Where the film is, and whether it moves. Without more of it the last picture stands, also while
+ * the player waits for the server to open the film again. */
+internal fun PlaybackSessionHost.place(): Pair<Long, Boolean>? {
+    val actual = player ?: return null
+    if (activeRoute == null || !ordinaryRenderingObserved) return null
+    val interrupted = (state.value as? PlaybackPlayerState.Loading)?.reconnecting == true
+    if (!interrupted && actual.playbackState != Player.STATE_READY && actual.playbackState != Player.STATE_BUFFERING) return null
+    return actual.currentPosition.coerceAtLeast(0) to actual.isPlaying
+}
 internal fun PlaybackSessionHost.setOrdinaryRate(rate: Float): Boolean = dispatchControl(
     PlaybackControl.Parameters(PlaybackParameters(rate)),origin=PlaybackInputOrigin.Receiver)

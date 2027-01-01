@@ -142,6 +142,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         native?.onStoryObservation = { [weak story] file, value in story?.observe(file: file, value: value) }
         native?.onStoryInvalidated = { [weak story] in story?.leave(resume: false) }
         native?.onStorySeek = { [weak story] in story?.clearExchangeClock() }
+        native?.onServerBoot = { [weak self] boot in self?.party?.answered(boot) }
         changes.session = (owner as? LivePlaybackOwner)?.owner.session
         (owner as? LivePlaybackOwner)?.owner.onChannelTransport = { [weak self] launch, playing in
             guard let self, let channel = self.channel, channel.launch == launch else { return }

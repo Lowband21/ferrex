@@ -521,7 +521,7 @@ fn present<'a>(
         for item in &news.toasts {
             let playback = news.playback == Some(item.id);
             if !item.level.needs_answer()
-                && (if playback {
+                && (if playback || item.where_it_plays {
                     playing_here
                 } else {
                     window == WindowKind::Main

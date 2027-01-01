@@ -43,6 +43,8 @@ pub struct ToastNotification {
     pub level: ToastLevel,
     /// Selecting the toast sends this and closes it.
     pub action: Option<Box<UiMessage>>,
+    /// Shows over a film, also if its controls have a window of their own.
+    pub where_it_plays: bool,
 }
 
 impl ToastNotification {
@@ -51,6 +53,7 @@ impl ToastNotification {
             message: message.into(),
             level: ToastLevel::Info,
             action: None,
+            where_it_plays: false,
         }
     }
 
@@ -59,6 +62,7 @@ impl ToastNotification {
             message: message.into(),
             level: ToastLevel::Success,
             action: None,
+            where_it_plays: false,
         }
     }
 
@@ -68,7 +72,14 @@ impl ToastNotification {
             message: message.into(),
             level: ToastLevel::Warning,
             action: None,
+            where_it_plays: false,
         }
+    }
+
+    /// Concerns somebody who watches as much as somebody who browses.
+    pub fn where_it_plays(mut self) -> Self {
+        self.where_it_plays = true;
+        self
     }
 
     /// Make the toast selectable: selecting it sends `action`.
@@ -82,6 +93,7 @@ impl ToastNotification {
             message: message.into(),
             level: ToastLevel::Error,
             action: None,
+            where_it_plays: false,
         }
     }
 }
@@ -93,6 +105,7 @@ pub struct ActiveToast {
     pub message: String,
     pub level: ToastLevel,
     pub action: Option<UiMessage>,
+    pub where_it_plays: bool,
     pub expires_at: Instant,
 }
 
@@ -170,6 +183,7 @@ impl ToastManager {
             message: notification.message,
             level: notification.level,
             action: notification.action.map(|action| *action),
+            where_it_plays: notification.where_it_plays,
             expires_at,
         };
         self.toasts.push(toast);

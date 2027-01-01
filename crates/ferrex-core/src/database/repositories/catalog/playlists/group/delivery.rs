@@ -1,6 +1,29 @@
 use super::*;
 
 impl PostgresCatalogRepository {
+    /// What this login listens with already. A server that restarted does not
+    /// know it, and has to count the track for the same group.
+    pub async fn playlist_lease(
+        &self,
+        account: Uuid,
+        login: Uuid,
+        station: Uuid,
+        occurrence: Uuid,
+    ) -> Result<Option<Uuid>> {
+        Ok(sqlx::query_scalar!(
+            "SELECT id FROM ferrex.catalog_leases
+              WHERE account_id=$1 AND playlist_login=$2 AND playlist_station=$3
+                AND playlist_occurrence=$4 AND expires_at>clock_timestamp()
+              ORDER BY expires_at DESC LIMIT 1",
+            account,
+            login,
+            station,
+            occurrence
+        )
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     pub(in crate::database::repositories::catalog) async fn bind_playlist(
         tx: &mut PgConnection,
         corpus: &AuthorizedCorpus,

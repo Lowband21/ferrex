@@ -15,10 +15,12 @@ pub const PRESENCE_VERSION: u16 = 5;
 pub const PRIVATE_CHANNEL_VERSION: u16 = 6;
 /// Version 7 routes Music through a verified catalog selection on every device.
 pub const LISTENING_VERSION: u16 = 7;
+/// Version 8 takes a seat back after the server restarted.
+pub const RETURN_VERSION: u16 = 8;
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn party_protocol() -> u16 {
-    LISTENING_VERSION
+    RETURN_VERSION
 }
 pub const PARTY_QUEUE_LIMIT: usize = 32;
 pub const PARTY_PAGE_SIZE: usize = 12;
@@ -127,6 +129,13 @@ pub enum PartyRequest {
     },
     Resume {
         room: Uuid,
+    },
+    /// Take a seat back from a server that restarted meanwhile. The clock of
+    /// the room began anew, and the first screen that still plays says where
+    /// the party is.
+    Return {
+        room: Uuid,
+        start: Option<crate::devices::DeviceStart>,
     },
     Cancel {
         admission: Uuid,
