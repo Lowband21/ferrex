@@ -23,7 +23,7 @@ fn artist(tags: &MusicTags) -> String {
     }
 }
 
-fn same(left: &str, right: &str) -> bool {
+pub(super) fn same(left: &str, right: &str) -> bool {
     left.split_whitespace()
         .map(str::to_lowercase)
         .eq(right.split_whitespace().map(str::to_lowercase))

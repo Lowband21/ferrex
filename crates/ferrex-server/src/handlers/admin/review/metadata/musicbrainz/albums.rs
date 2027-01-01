@@ -10,6 +10,7 @@ use music_review::{Diagnostic, Stage, Status};
 use reqwest::Url;
 use serde_json::json;
 
+mod editions;
 mod pending;
 use pending::Search;
 
@@ -37,7 +38,7 @@ fn search_url(artist: &str, title: &str) -> Option<Url> {
     let mut url = Url::parse("https://musicbrainz.org/ws/2/release/").ok()?;
     url.query_pairs_mut()
         .append_pair("fmt", "json")
-        .append_pair("limit", &LIMIT.to_string())
+        .append_pair("limit", &editions::PAGE.to_string())
         .append_pair("query", &query);
     Some(url)
 }
@@ -112,31 +113,7 @@ async fn releases(
         None,
     ))?;
     let result = source.get(work, url).await?;
-    let rows = result["releases"].as_array().ok_or(Failure::Failed(
-        Status::Parse,
-        Some(200),
-        None,
-    ))?;
-    let count = result["count"].as_u64().ok_or(Failure::Failed(
-        Status::Parse,
-        Some(200),
-        None,
-    ))?;
-    let mut ids = Vec::new();
-    for row in rows.iter().take(LIMIT) {
-        let id = uuid(&row["id"]).ok_or(Failure::Failed(
-            Status::Parse,
-            Some(200),
-            None,
-        ))?;
-        if !ids.contains(&id) {
-            ids.push(id)
-        }
-    }
-    let complete = count == ids.len() as u64
-        && rows.len() == ids.len()
-        && result["offset"].as_u64() == Some(0);
-    Ok((ids, complete))
+    editions::choose(&result, &title, work.members.len())
 }
 
 async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
@@ -243,6 +220,12 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
                 // Review reads the actual committed deadline from the DB.
                 diagnostic.retry_at = None;
             }
+            // The provider-wide pause already backs off across requests.
+            // A long run of intermittent overloads must not consign this
+            // album to one attempt per day or outlive its search.
+            if transport::busy(status, code) {
+                backoff = backoff.min(3600);
+            }
             result.retry_seconds = delay.map(|after| after.max(backoff));
             album.reason = match status {
                 Status::LocalEvidence => "The embedded names cannot be safely searched. Check the album and artist tags.",
@@ -267,7 +250,7 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
     };
     let mut status = Status::Uncertain;
     album.reason = if !complete {
-        "The search did not return every edition. Compare the available releases."
+        "Only some editions were compared. Check the available releases."
     } else if album.candidates.is_empty() {
         status = Status::NoResults;
         "No release found for the tagged album and artist."

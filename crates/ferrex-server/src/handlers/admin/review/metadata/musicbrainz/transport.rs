@@ -64,16 +64,21 @@ pub(super) fn release_url(id: Uuid) -> Url {
         .expect("fixed MusicBrainz endpoint and canonical UUID")
 }
 
+fn requested_delay(value: &str) -> Option<i32> {
+    let seconds = value.trim().parse::<u64>().ok().or_else(|| {
+        let when = httpdate::parse_http_date(value.trim()).ok()?;
+        Some(
+            when.duration_since(SystemTime::now())
+                .ok()?
+                .as_secs()
+                .saturating_add(1),
+        )
+    })?;
+    Some(seconds.min(i32::MAX as u64) as i32)
+}
+
 pub(super) fn retry_after(value: Option<&str>) -> i32 {
-    value
-        .and_then(|v| {
-            v.parse::<u64>().ok().or_else(|| {
-                let when = httpdate::parse_http_date(v).ok()?;
-                Some(when.duration_since(SystemTime::now()).ok()?.as_secs() + 1)
-            })
-        })
-        .unwrap_or(RETRY as u64)
-        .clamp(RETRY as u64, i32::MAX as u64) as i32
+    value.and_then(requested_delay).unwrap_or(RETRY).max(RETRY)
 }
 
 fn classify(
@@ -157,11 +162,7 @@ fn refusal(code: StatusCode, bytes: &[u8]) -> Status {
         .as_str()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if error.contains("search server is currently busy") {
-        Status::SearchBusy
-    } else if error.contains("web server is currently busy") {
-        Status::ProviderBusy
-    } else if code == StatusCode::TOO_MANY_REQUESTS
+    if code == StatusCode::TOO_MANY_REQUESTS
         || error.contains("rate limit")
         || error.contains("rate-limit")
         || error.contains("too many requests")
@@ -174,6 +175,10 @@ fn refusal(code: StatusCode, bytes: &[u8]) -> Status {
         } else {
             Status::RateLimited
         }
+    } else if error.contains("search server is currently busy") {
+        Status::SearchBusy
+    } else if error.contains("web server is currently busy") {
+        Status::ProviderBusy
     } else {
         Status::Http
     }
@@ -191,6 +196,37 @@ async fn refusal_status(response: &mut reqwest::Response) -> Status {
     refusal(response.status(), &bytes)
 }
 
+const BUSY_WAIT: i32 = 10;
+
+pub(super) fn busy(status: Status, code: Option<u16>) -> bool {
+    code == Some(503)
+        && matches!(status, Status::SearchBusy | Status::ProviderBusy)
+}
+
+fn provider_error(
+    status: StatusCode,
+    reason: Status,
+    after: Option<&str>,
+) -> Failure {
+    let mut failure = http(status, after);
+    if let Failure::Failed(kind, code, delay) = &mut failure {
+        *kind = reason;
+        // A temporary global overload can advertise a short wait. Only
+        // that explicit category uses the shorter floor. Respect the full
+        // requested duration and keep the conservative fallback on malformed
+        // headers, 429 and unclassified responses.
+        if busy(reason, *code) {
+            *delay = Some(match after {
+                None => BUSY_WAIT,
+                Some(value) => {
+                    requested_delay(value).unwrap_or(RETRY).max(BUSY_WAIT)
+                }
+            });
+        }
+    }
+    failure
+}
+
 async fn receive(request: RequestBuilder) -> Reply<Value> {
     let mut response = request
         .header("Accept", "application/json")
@@ -200,21 +236,19 @@ async fn receive(request: RequestBuilder) -> Reply<Value> {
         .map_err(transport)?;
     let status = response.status();
     if status != StatusCode::OK {
-        let mut failure = http(
-            status,
-            response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok()),
-        );
-        if matches!(
+        let reason = if matches!(
             status,
             StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-        ) && let Failure::Failed(reason, ..) = &mut failure
-        {
-            *reason = refusal_status(&mut response).await;
-        }
-        return Err(failure);
+        ) {
+            refusal_status(&mut response).await
+        } else {
+            Status::Http
+        };
+        let after = response
+            .headers()
+            .get("retry-after")
+            .map(|v| v.to_str().unwrap_or(""));
+        return Err(provider_error(status, reason, after));
     }
     if response.content_length().is_some_and(|n| n > BYTES as u64) {
         return Err(Failure::Failed(Status::TooLarge, Some(200), None));
@@ -254,10 +288,17 @@ impl Pace {
                 (_, Some(_)) if delay.is_some() => {
                     // Back off across albums as well as on each album. A
                     // larger provider Retry-After always takes precedence.
+                    let interval = if busy(*status, *code)
+                        && delay.is_some_and(|n| n < RETRY)
+                    {
+                        BUSY_WAIT
+                    } else {
+                        RETRY
+                    };
                     let wait = delay
                         .unwrap_or(0)
-                        .max((RETRY << self.refusals).min(600));
-                    self.refusals = (self.refusals + 1).min(4);
+                        .max((interval << self.refusals).min(600));
+                    self.refusals = (self.refusals + 1).min(6);
                     *delay = Some(wait);
                     wait
                 }
@@ -429,6 +470,10 @@ mod tests {
             ("Rate limit exceeded for IP address", Status::IpLimited),
             ("User-Agent rate limit exceeded", Status::AgentLimited),
             ("Service unavailable", Status::Http),
+            (
+                "Web server is currently busy. Rate limit exceeded for IP address.",
+                Status::IpLimited,
+            ),
         ] {
             let body =
                 serde_json::json!({"error":error,"help":"private"}).to_string();
@@ -464,6 +509,66 @@ mod tests {
         pace.observe(&mut Ok(Value::Null));
         assert_eq!(pace.remaining(), None);
         assert_eq!(pace.refusals, 0);
+    }
+
+    #[test]
+    fn musicbrainz_busy_service_backs_off_without_overriding_a_provider_delay()
+    {
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        let mut pace = Pace::default();
+        for seconds in [10, 20, 40, 80, 160, 320, 600, 600] {
+            let mut result = Err(provider_error(
+                unavailable,
+                Status::ProviderBusy,
+                Some("2"),
+            ));
+            pace.observe(&mut result);
+            assert_eq!(
+                result,
+                Err(Failure::Failed(
+                    Status::ProviderBusy,
+                    Some(503),
+                    Some(seconds)
+                ))
+            );
+        }
+        pace.observe(&mut Ok(Value::Null));
+        assert_eq!(pace.remaining(), None);
+        for (code, reason, after, wait) in [
+            (unavailable, Status::SearchBusy, None, 10),
+            (unavailable, Status::SearchBusy, Some(""), 60),
+            (unavailable, Status::SearchBusy, Some("45"), 45),
+            (unavailable, Status::ProviderBusy, Some("2"), 10),
+            (unavailable, Status::ProviderBusy, Some("not-a-date"), 60),
+            (unavailable, Status::ProviderBusy, Some(" 120 "), 120),
+            (unavailable, Status::ProviderBusy, Some("0"), 10),
+            (unavailable, Status::IpLimited, Some("2"), 60),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Status::RateLimited,
+                Some("2"),
+                60,
+            ),
+            (unavailable, Status::ProviderBusy, Some("14400"), 14400),
+            (unavailable, Status::IpLimited, None, 60),
+            (unavailable, Status::AgentLimited, None, 60),
+            (unavailable, Status::RateLimited, None, 60),
+            (unavailable, Status::Http, None, 60),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Status::ProviderBusy,
+                None,
+                60,
+            ),
+        ] {
+            let mut result = Err(provider_error(code, reason, after));
+            pace.observe(&mut result);
+            assert_eq!(
+                result,
+                Err(Failure::Failed(reason, Some(code.as_u16()), Some(wait)))
+            );
+            pace.observe(&mut Ok(Value::Null));
+        }
     }
 
     #[test]

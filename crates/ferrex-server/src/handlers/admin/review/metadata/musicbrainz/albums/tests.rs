@@ -27,6 +27,7 @@ fn musicbrainz_search_sends_only_two_literal_fields() {
     assert_eq!(url.path(), "/ws/2/release/");
     let pairs = url.query_pairs().collect::<HashMap<_, _>>();
     assert_eq!(pairs.len(), 3);
+    assert_eq!(pairs["limit"], "25");
     assert_eq!(
         pairs["query"],
         r#"artist:"A & B" AND release:"One\" OR \"*""#
@@ -60,6 +61,7 @@ struct Fixture {
     calls: Mutex<Vec<Url>>,
     count: u64,
     failed: bool,
+    failure_status: Status,
     stop_after: Option<usize>,
     retry_after: i32,
 }
@@ -71,6 +73,7 @@ impl Fixture {
             calls: Mutex::default(),
             count: ids.len() as u64,
             failed: false,
+            failure_status: Status::Http,
             stop_after: None,
             retry_after: 420,
         }
@@ -108,7 +111,7 @@ impl Source for Fixture {
                 > self.stop_after.unwrap_or(usize::MAX)
         {
             return Err(Failure::Failed(
-                Status::Http,
+                self.failure_status,
                 Some(503),
                 Some(self.retry_after),
             ));
@@ -698,6 +701,15 @@ async fn musicbrainz_search_survives_a_busy_release_endpoint(
     let deferred = lookup(&busy, &stuck).await.unwrap();
     assert_eq!(deferred.retry_seconds, Some(4 * 60 * 60));
     assert_eq!(deferred.choices["_search_v1"]["misses"], 255);
+    busy.failure_status = Status::ProviderBusy;
+    let retrying = lookup(&busy, &stuck).await.unwrap();
+    assert_eq!(retrying.retry_seconds, Some(3600));
+    assert!(retrying.album.chosen.is_none());
+    busy.retry_after = 8100;
+    assert_eq!(
+        lookup(&busy, &stuck).await.unwrap().retry_seconds,
+        Some(8100)
+    );
     let good = Fixture::new(&[id]);
     let recovered = lookup(&good, &retry).await.unwrap();
     assert_eq!(good.calls.lock().await.as_slice(), [release_url(id)]);
