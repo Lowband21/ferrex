@@ -409,7 +409,10 @@ pub(super) fn update(
                     state.domains.ui.state.sharing = None;
                     match target {
                         Playlist(_, id, _)
-                            if matches!(state.domains.ui.state.view, ViewState::CollectionDetail { .. }) =>
+                            if matches!(
+                                state.domains.ui.state.view,
+                                ViewState::CollectionDetail { .. }
+                            ) =>
                         {
                             use super::collections::{
                                 CollectionsMessage, ordered::Action,

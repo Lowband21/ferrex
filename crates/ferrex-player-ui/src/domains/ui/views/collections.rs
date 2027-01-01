@@ -252,7 +252,8 @@ pub fn view_collection_detail(
         return editor;
     }
     let tab = collections::collections_tab(state);
-    if let Some(order) = collections::ordered::detail_view(state, collection_id) {
+    if let Some(order) = collections::ordered::detail_view(state, collection_id)
+    {
         return order;
     }
     let found = tab.and_then(|tab| tab.detail_states.get(&collection_id));

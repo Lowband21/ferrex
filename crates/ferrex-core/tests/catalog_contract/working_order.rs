@@ -334,8 +334,10 @@ async fn recovery_preserves_order_but_never_bypasses_an_independent_source(
         .await
         .unwrap();
 
-    let OrderReply::Recent(rows) =
-        repo.working_order(&account, OrderAction::Recent).await.unwrap()
+    let OrderReply::Recent(rows) = repo
+        .working_order(&account, OrderAction::Recent)
+        .await
+        .unwrap()
     else {
         panic!()
     };

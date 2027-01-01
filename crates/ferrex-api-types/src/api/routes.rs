@@ -245,7 +245,8 @@ pub mod v1 {
 
     pub mod collections {
         pub const ORDERED_DIRECTORY: &str = v1_path!("/collections/ordered");
-        pub const ORDERED: &str = v1_path!("/collections/{collection_id}/ordered");
+        pub const ORDERED: &str =
+            v1_path!("/collections/{collection_id}/ordered");
         pub const AUTHORING_EDITS: &str =
             v1_path!("/collections/{collection_id}/edits");
         pub const AUTHORING_MEMBERS: &str =

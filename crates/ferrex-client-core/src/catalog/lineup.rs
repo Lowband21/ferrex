@@ -95,7 +95,8 @@ enum Sleep {
 #[derive(Clone, Default)]
 pub struct CatalogLineup {
     pub(super) publication: Option<super::PersonalPlaylist>,
-    pub(super) source: Option<ferrex_api_types::api::types::catalog::OrderSource>,
+    pub(super) source:
+        Option<ferrex_api_types::api::types::catalog::OrderSource>,
     pub(super) rows: Vec<CatalogSlot>,
     pub(super) index: usize,
     pub(super) serial: u64,
