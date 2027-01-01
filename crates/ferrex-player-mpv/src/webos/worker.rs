@@ -169,7 +169,16 @@ impl Decoder {
         })
     }
 
+    fn check_owner(&self) -> Result<(), Error> {
+        let s = &self.lease.signals;
+        if s.error.load(Acquire) || s.released.load(Acquire) {
+            return Err(Error::Interrupted);
+        }
+        Ok(())
+    }
+
     fn control(&mut self, op: Control) -> Result<(), Error> {
+        self.check_owner()?;
         self.player
             .control(op)
             .then_some(())
@@ -209,6 +218,7 @@ impl Decoder {
             return Ok(());
         }
         for _ in 0..32 {
+            self.check_owner()?;
             if self.pending.is_none() {
                 let mut q = shared.get();
                 if q.epoch != self.start.epoch || q.stop_requested() {
@@ -266,10 +276,8 @@ impl Decoder {
     }
 
     fn update_time(&mut self, shared: &Shared) -> Result<(), Error> {
+        self.check_owner()?;
         let s = &self.lease.signals;
-        if s.error.load(Acquire) || s.released.load(Acquire) {
-            return Err(Error::Interrupted);
-        }
         let mut ended = s.ended.load(Acquire);
         if ended && self.eos.is_none() {
             return Err(Error::Interrupted);
@@ -278,6 +286,8 @@ impl Decoder {
             let mut pts = s.pts.load(Acquire) as f64 / 1e9;
             if self.queried.elapsed() >= Duration::from_millis(100) {
                 let value = self.player.position();
+                // A system preemption can be delivered inside this call.
+                self.check_owner()?;
                 if let Some(t) = queried_seconds(value, self.last, self.end) {
                     pts = pts.max(t);
                 }
@@ -406,8 +416,12 @@ impl Decoder {
     }
 
     fn release(&mut self, shared: &Shared) {
-        self.player.control(Control::Background);
-        self.player.control(Control::Unload);
+        if !self.lease.signals.released.load(Acquire) {
+            self.player.control(Control::Background);
+        }
+        if !self.lease.signals.released.load(Acquire) {
+            self.player.control(Control::Unload);
+        }
         let since = Instant::now();
         // A missing acknowledgement must not hang the UI or let a second
         // owner use the same hardware. Keep this single player, its buffers
@@ -436,7 +450,7 @@ pub(super) fn run(shared: Arc<Shared>) {
             if q.closed || q.status.error.is_some() {
                 break;
             }
-            if q.status.ended {
+            if q.status.ended || q.background || q.parked {
                 None
             } else {
                 match Start::ready(&mut q) {

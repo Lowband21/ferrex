@@ -40,6 +40,10 @@ pub enum Remote {
     Back,
     Menu,
     Search,
+    Play,
+    Pause,
+    PlayPause,
+    Stop,
 }
 
 impl Remote {
@@ -54,6 +58,10 @@ impl Remote {
             Self::Back => 27,
             Self::Menu => mask | 101,
             Self::Search => mask | 268,
+            Self::Play => mask | 450,
+            Self::Pause => mask | 72,
+            Self::PlayPause => mask | 261,
+            Self::Stop => mask | 260,
         }
     }
 }
@@ -63,12 +71,13 @@ pub enum Command {
     #[default]
     Wait,
     Press(Remote),
+    Standby(Duration),
     Capture,
     Done,
 }
 
 /// Optional test client. It can inspect application state but can only drive
-/// the app by a remote control or capture a presented frame.
+/// the app by SDL events or capture a presented frame.
 pub trait Driver<S> {
     fn active(&self) -> bool {
         true
@@ -90,6 +99,9 @@ impl<S> Driver<S> for () {
 /// Remote buttons address the TV controller, including when an editor
 /// has keyboard focus. Ordinary typing and pointer events stay with Iced.
 pub trait TvProgram: Program<Theme = Theme, Renderer = Renderer> {
+    /// Native app transitions, separate from text field and keyboard focus.
+    fn visibility(&self, _state: &mut Self::State, _visible: bool) {}
+    fn memory_pressure(&self, _state: &mut Self::State) {}
     fn retained_scroll(&self) -> bool {
         false
     }
@@ -176,6 +188,7 @@ impl Screen {
         };
         let mut clock = FrameClock::new(Instant::now());
         let mut input = Vec::new();
+        let mut resume_at = None;
         loop {
             let dirty = app.dispatch(&mut display, graphics, win)?;
             if display.exiting {
@@ -188,12 +201,23 @@ impl Screen {
             if dirty {
                 clock.wake();
             }
+            if resume_at.is_some_and(|at| Instant::now() >= at) {
+                win.visibility(true)?;
+                resume_at = None;
+            }
             win.events(
                 if display.hidden { 40 } else { clock.wait_ms() },
                 &mut input,
             );
             for evt in input.drain(..) {
+                let hidden = display.hidden;
+                if matches!(evt, input::Event::MemoryPressure) {
+                    app.program.memory_pressure(&mut app.state);
+                }
                 display.ingest(evt);
+                if display.hidden != hidden {
+                    app.program.visibility(&mut app.state, !display.hidden);
+                }
                 clock.wake();
             }
             if display.exiting {
@@ -220,6 +244,10 @@ impl Screen {
             match driver.next(&app.state)? {
                 Command::Wait => {}
                 Command::Press(key) => win.press(key)?,
+                Command::Standby(duration) => {
+                    win.visibility(false)?;
+                    resume_at = Some(Instant::now() + duration);
+                }
                 Command::Capture => capture = true,
                 Command::Done => break,
             }
@@ -555,6 +583,10 @@ impl Display {
             input::Event::Expose => self
                 .events
                 .push(Event::Window(window::Event::Resized(SIZE))),
+            input::Event::MemoryPressure => {
+                #[cfg(feature = "scroll-cache")]
+                scroll::invalidate();
+            }
             input::Event::Visibility(visible) => {
                 if self.hidden == visible {
                     self.hidden = !visible;

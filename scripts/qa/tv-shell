@@ -72,10 +72,12 @@ if [[ ${1:-} == --decoder ]]; then
     }
     generate avc.mp4 aac -c:v libx264 -bf 2 -sc_threshold 0
     generate hevc.mkv eac3 -c:v libx265 -x265-params 'pools=none:frame-threads=1:bframes=2:log-level=error:scenecut=0'
-    FERREX_TV_QA=decoder FERREX_TV_QA_OUTPUT="$frames" FERREX_SERVER_URL=http://127.0.0.1:9 \
+    FERREX_TV_QA_STANDBY=1 FERREX_TV_QA=decoder FERREX_TV_QA_OUTPUT="$frames" FERREX_SERVER_URL=http://127.0.0.1:9 \
       LD_LIBRARY_PATH="$lib/lib:$LD_LIBRARY_PATH" RUST_LOG=warn,ferrex_player_playback=debug \
+      python3 -B scripts/qa/tv-packets.d/reconnect.py "$frames/hdr.mkv" \
       timeout -k 5s 80s "$work/player" --10ft 2>&1 | tee "$work/decoder.log"
     if grep -q 'panicked at' "$work/decoder.log"; then exit 1; fi
+    grep -q '^STANDBY .* releases=1' "$work/decoder.log"
     grep -q 'MOVIES finished=8' "$work/decoder.log"
     exit 0
 fi

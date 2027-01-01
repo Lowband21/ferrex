@@ -1551,6 +1551,20 @@ impl MpvPlaybackAdapter {
         }
     }
 
+    #[cfg(ferrex_webos)]
+    pub(crate) fn set_tv_backgrounded(&mut self, hidden: bool) {
+        if let Some(tv) = self.output.as_ref()
+            && let Some(position) = tv.set_backgrounded(hidden)
+            && self.snapshot.duration.is_some()
+            && self.film_takes_seeks()
+            && !self.mapper.stopping
+            && !self.mapper.terminal
+            && let Err(error) = self.queue_seek(SeekTarget::Absolute(position))
+        {
+            self.record(PlaybackEvent::Error(error));
+        }
+    }
+
     pub(crate) fn poll_events(&mut self) {
         #[cfg(ferrex_webos)]
         if !self.reported_tv_error

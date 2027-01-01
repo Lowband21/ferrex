@@ -148,12 +148,16 @@ fn follower(app: &mut State, mut s: Session) -> Session {
 }
 
 #[tokio::test]
-async fn playing_follow_acquires_muted_and_an_equivalent_refresh_keeps_progress()
+async fn playing_follow_uses_the_output_and_keeps_progress_on_refresh()
  {
     let (mut app, s) = fixture();
     let s = follower(&mut app, s);
     follow(&mut app, &s, 1_000_000);
-    assert!(app.remote.muted_output, "the joining output acquires muted");
+    assert_eq!(
+        app.remote.muted_output,
+        !crate::WEBOS,
+        "joining without gain control leaves the decoder at its own level"
+    );
     assert!(
         app.remote.discontinuity_at.is_some(),
         "acquisition seeks ahead through the ordinary player"
@@ -183,7 +187,7 @@ async fn paused_follow_is_not_muted_and_discard_restores_output() {
         "paused acquisition is silent anyway"
     );
     follow(&mut app, &s, 1_000_000);
-    assert!(app.remote.muted_output);
+    assert_eq!(app.remote.muted_output, !crate::WEBOS);
     let discard = tests::command(CommandBody::Discard {
         session: s.id,
         item: s.item.clone(),

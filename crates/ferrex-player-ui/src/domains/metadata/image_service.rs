@@ -15,6 +15,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::infra::runtime_config::image_ram;
 use ferrex_player_foundation::units::ByteSize;
 use ferrex_player_metadata::constants::{
     image::{IMAGE_MAX_RETRY_ATTEMPTS, IMAGE_RETRY_THROTTLE},
@@ -172,13 +173,22 @@ impl UnifiedImageService {
     pub(crate) fn for_route(
         direct: bool,
     ) -> (Self, mpsc::UnboundedReceiver<()>) {
-        let ceiling = if direct { 48 } else { Self::MAX_CONCURRENT };
+        let ceiling = if direct {
+            48.min(Self::MAX_CONCURRENT)
+        } else {
+            Self::MAX_CONCURRENT
+        };
         let (mut service, receiver) = Self::new(ceiling);
         service.concurrency_ceiling = ceiling;
         (service, receiver)
     }
 
     pub fn new(max_concurrent: usize) -> (Self, mpsc::UnboundedReceiver<()>) {
+        let max_concurrent = if crate::WEBOS {
+            max_concurrent.min(Self::MAX_CONCURRENT)
+        } else {
+            max_concurrent
+        };
         let (load_sender, load_receiver) = mpsc::unbounded_channel();
 
         let service = Self {
@@ -194,9 +204,9 @@ impl UnifiedImageService {
             telemetry: Arc::new(Telemetry::default()),
             retry_slot_counter: Arc::new(AtomicUsize::new(0)),
             last_known_ram_usage: Arc::new(AtomicU64::new(0)),
-            ram_max_bytes: Arc::new(AtomicU64::new(
+            ram_max_bytes: Arc::new(AtomicU64::new(image_ram(
                 memory_usage::MAX_RAM_BYTES,
-            )),
+            ))),
             theater_plate_analysis_cache: Arc::new(Mutex::new(
                 TheaterPlateAnalysisCache::default(),
             )),
@@ -305,7 +315,7 @@ impl UnifiedImageService {
     /// Hard cap for loaded image handles held in RAM (best-effort).
     pub fn set_ram_max_bytes(&self, byte_size: ByteSize) {
         self.ram_max_bytes
-            .store(byte_size.as_bytes(), Ordering::SeqCst);
+            .store(image_ram(byte_size.as_bytes()), Ordering::SeqCst);
         self.enforce_ram_budget();
     }
 
@@ -985,7 +995,22 @@ impl UnifiedImageService {
     /// This is best-effort and intentionally simple: it prioritizes stability
     /// (no unbounded growth) over perfect LRU fidelity.
     pub fn enforce_ram_budget(&self) {
-        let max = self.ram_max_bytes.load(Ordering::Relaxed);
+        self.trim_to(self.ram_max_bytes());
+    }
+
+    /// Drop old image handles and sidecars immediately without overwriting
+    /// the configured cap or cancelling the current library's requests.
+    pub fn memory_pressure(&self) {
+        self.set_max_concurrent(
+            Self::MIN_CONCURRENT.min(self.max_concurrent()),
+        );
+        if let Ok(mut analysis) = self.theater_plate_analysis_cache.lock() {
+            *analysis = TheaterPlateAnalysisCache::default();
+        }
+        self.trim_to(self.ram_max_bytes().min(8 * 1024 * 1024));
+    }
+
+    fn trim_to(&self, max: u64) {
         let mut resident = self.last_known_ram_usage.load(Ordering::Relaxed);
         if resident <= max {
             return;
@@ -1178,8 +1203,8 @@ impl UnifiedImageService {
     }
 
     /// Outer bounds for adaptive image loading concurrency.
-    const MIN_CONCURRENT: usize = 8;
-    const MAX_CONCURRENT: usize = 128;
+    const MIN_CONCURRENT: usize = if crate::WEBOS { 2 } else { 8 };
+    const MAX_CONCURRENT: usize = if crate::WEBOS { 4 } else { 128 };
 
     /// Adjusts concurrency based on observed load latency.
     /// Uses a target-relative approach: compares current latency to a learned baseline.
@@ -1488,7 +1513,16 @@ mod tests {
                 service.mark_loading(&next);
                 admitted += 1;
             }
-            assert_eq!(admitted, if direct { 48 } else { 128 });
+            assert_eq!(
+                admitted,
+                if crate::WEBOS {
+                    4
+                } else if direct {
+                    48
+                } else {
+                    128
+                }
+            );
             assert_eq!(service.queue_len(), 128 - admitted);
         }
     }
@@ -1664,6 +1698,28 @@ mod tests {
         assert!(service.get(&request).is_none());
         assert!(receiver.try_recv().is_ok());
         assert!(service.get_next_request().is_none());
+    }
+
+    #[test]
+    fn memory_pressure_returns_room_without_changing_the_budget() {
+        let (svc, _rx) = UnifiedImageService::new(48);
+        let mib = 1024 * 1024;
+        svc.set_ram_max_bytes(ByteSize::from_bytes(512 * mib));
+        let cap = svc.ram_max_bytes();
+        assert_eq!(cap, if crate::WEBOS { 48 } else { 512 } * mib);
+        for _ in 0..15 {
+            let req = ImageRequest::new(
+                Uuid::new_v4(),
+                ImageSize::Poster(PosterSize::W185),
+            );
+            svc.mark_loaded(&req, rgba_handle(1, 1), 4 * mib);
+        }
+        assert!(svc.resident_bytes().as_bytes() <= cap);
+        assert!(svc.resident_bytes().as_bytes() > 8 * mib);
+        svc.memory_pressure();
+        assert!(svc.resident_bytes().as_bytes() <= 8 * mib);
+        assert_eq!(svc.ram_max_bytes(), cap);
+        assert_eq!(svc.max_concurrent(), UnifiedImageService::MIN_CONCURRENT);
     }
 
     #[test]

@@ -124,7 +124,7 @@ default = ["desktop-integration"]
 desktop-integration = ["ferrex-player-ui/desktop-integration"]
 tv-shell = ["dep:ferrex-tv-shell", "ferrex-player-ui/tv-shell"]
 webos = [
-    "tv-shell", "ferrex-player-ui/webos", "ferrex-tv-shell/scroll-cache",
+    "tv-shell", "ferrex-player-ui/webos", "ferrex-tv-shell/webos",
     "mpv", "dep:url", "ferrex-player-playback/webos",
 ]
 tv-shell-qa = ["tv-shell", "dep:anyhow"]

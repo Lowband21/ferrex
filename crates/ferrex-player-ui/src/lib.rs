@@ -4,6 +4,13 @@
 //! tokens, theme helpers, shader widgets and WGSL assets, Iced views/widgets,
 //! UI state/messages, window/focus helpers, and 10-foot surfaces.
 
+/// The packet decoder owns gain and rate only on the native LG player.
+pub(crate) const WEBOS: bool = cfg!(all(
+    feature = "webos",
+    target_os = "linux",
+    not(feature = "mpv-vulkan-composited")
+));
+
 /// Host time for content-access grants and presentation steps (D6).
 pub(crate) use ferrex_player_api::content_access::now as host_now;
 

@@ -2563,6 +2563,11 @@ impl AuthManager {
 
 /// Get device name from system
 fn get_device_name() -> String {
+    #[cfg(target_os = "linux")]
+    if crate::webos::profile().is_some() {
+        return "LG TV".to_owned();
+    }
+
     #[cfg(target_os = "macos")]
     {
         // Try to get computer name on macOS

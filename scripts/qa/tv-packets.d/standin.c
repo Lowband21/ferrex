@@ -29,7 +29,10 @@ static int mode(const char *name) {
 static int64_t ticks(void) {
     struct timespec t;
     assert(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
-    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+    // Only the simulated decoder runs faster for the long input. Condition
+    // variables, mpv wakeups and failure deadlines stay on the system clock.
+    int64_t now = (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+    return mode("soak") ? 8 * now : now;
 }
 int fx_limits(const char *name, int32_t *out) {
     out[0] = 4096;
@@ -93,6 +96,13 @@ int fx_load(struct player *p, const char *payload, callback report, void *key) {
 }
 int64_t fx_position(struct player *p) {
     int64_t elapsed = p->offset + (p->playing ? ticks() - p->run_at : 0);
+    if (mode("frozen"))
+        return 0;
+    if (mode("taken") && elapsed > 110000000) {
+        previous = p->key;
+        p->report(0x17, 0, NULL, p->key);
+        return 0;
+    }
     if (elapsed > p->end)
         elapsed = p->end;
     if (p->eos && elapsed == p->end) {
@@ -122,7 +132,7 @@ int fx_hdr(struct player *p, const char *metadata) {
     return !mode("hdr-error");
 }
 int fx_control(struct player *p, int op) {
-    assert(p->key);
+    assert(p->key && p->key != previous);
     switch (op) {
     case 1: break;
     case 2:
@@ -160,7 +170,7 @@ static int respond(char *reply, size_t cap, const char *text) {
     return (int)len;
 }
 int fx_feed(struct player *p, const char *message, char *reply, size_t cap) {
-    assert(p->key);
+    assert(p->key && p->key != previous);
     size_t len = 0;
     long long pts;
     void *raw = NULL;
@@ -179,6 +189,10 @@ int fx_feed(struct player *p, const char *message, char *reply, size_t cap) {
     int64_t end = pts + (kind == 1 ? 41666667 : p->ddp ? 32000000 : 21333333);
     if (end > p->end)
         p->end = end;
+    // Keep reporting media time from the hot path as a hardware decoder
+    // would. Polling only every 100 ms at 8x starves the small mpv read-ahead.
+    if (mode("soak") && p->playing)
+        fx_position(p);
     if (kind == 1) {
         assert(bytes[0] == 0 && bytes[1] == 0 &&
                (bytes[2] == 1 || (bytes[2] == 0 && bytes[3] == 1)));

@@ -1724,7 +1724,7 @@ impl HubCore {
             screen.link = Some(link);
         } else {
             let platform = match self.devices[&key].platform.as_str() {
-                "android-tv" => "TV",
+                "android-tv" | "tv" => "TV",
                 "android-phone" => "Android",
                 "ios" => "iOS",
                 _ => "Desktop",

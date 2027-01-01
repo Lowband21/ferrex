@@ -15,9 +15,11 @@ mod check {
 
     fn expected(mode: &str) -> Option<Error> {
         match mode {
-            "full" | "missing" | "no-release" => Some(Error::Timeout),
+            "full" | "missing" | "no-release" | "frozen" => {
+                Some(Error::Timeout)
+            }
             "refused" | "hdr-error" => Some(Error::Load),
-            "lost" => Some(Error::Interrupted),
+            "lost" | "taken" => Some(Error::Interrupted),
             "error" => Some(Error::Feed),
             _ => None,
         }
@@ -55,6 +57,11 @@ mod check {
         }
         let mode = std::env::var("TV_TEST").unwrap_or_default();
         let exercise = mode == "seek";
+        let soak = mode == "soak";
+        let seek_tail = mode == "three-hours";
+        let mut interval = 0;
+        let mut advanced = (0., Instant::now());
+        let mut first_rss = None;
         let display = Display::open()?;
         let sink = Output::open(&display, "org.ferrexmedia.c6.decoder")?;
         let profile =
@@ -71,7 +78,8 @@ mod check {
         let mut audio = false;
         let mut last_load = 0;
         let mut after_seek = false;
-        while begin.elapsed() < Duration::from_secs(15) {
+        let deadline = if soak { 10980 } else { 25 };
+        while begin.elapsed() < Duration::from_secs(deadline) {
             display.place(&sink, [0, 0, 1920, 1080])?;
             let state = sink.status();
             if state.error.is_some() {
@@ -89,17 +97,65 @@ mod check {
             if state.loads >= 2 && pos >= 1.85 {
                 after_seek = true;
             }
+            if soak {
+                if pos > advanced.0 + 1. {
+                    advanced = (pos, Instant::now());
+                } else if advanced.1.elapsed() > Duration::from_secs(12) {
+                    return Err(format!(
+                        "long input stopped at {pos} with {state:?}"
+                    )
+                    .into());
+                }
+            }
+            if soak && pos >= f64::from(interval) {
+                let rss = resident()?;
+                println!(
+                    "elapsed={:.2} video={} audio={} queue_peak={} rss_kib={rss}",
+                    pos, state.video, state.audio, state.peak_bytes
+                );
+                if interval >= 60
+                    && rss > *first_rss.get_or_insert(rss) + 64 * 1024
+                {
+                    return Err(
+                        "resident memory grew by more than 64 MiB".into()
+                    );
+                }
+                interval = match interval {
+                    0 => 10,
+                    10 => 60,
+                    60 => 600,
+                    n => n + 600,
+                };
+            }
+            if seek_tail && state.playing && pos > 0.3 {
+                const JUMPS: [&str; 4] = ["3600.25", "7200.25", "10798.25", ""];
+                if let Some(&target) = JUMPS.get(stage as usize)
+                    && state.loads == stage + 1
+                    && (stage == 0
+                        || pos >= JUMPS[stage as usize - 1].parse::<f64>()?)
+                    && !target.is_empty()
+                {
+                    player.command_async([
+                        "seek",
+                        target,
+                        "absolute+keyframes",
+                    ])?;
+                    stage += 1;
+                }
+            }
             match stage {
                 0 if exercise && state.playing && pos > 0.30 => {
                     player.set_property_async("pause", &MpvNode::Bool(true))?;
                     stage = 1;
                 }
-                1 if !state.playing && pos >= 0. => {
+                1 if exercise && !state.playing && pos >= 0. => {
                     hold = Instant::now();
                     frozen = pos;
                     stage = 2;
                 }
-                2 if hold.elapsed() >= Duration::from_millis(220) => {
+                2 if exercise
+                    && hold.elapsed() >= Duration::from_millis(220) =>
+                {
                     if (pos - frozen).abs() > 0.02 || state.playing {
                         return Err("clock ran while paused".into());
                     }
@@ -107,7 +163,7 @@ mod check {
                         .set_property_async("pause", &MpvNode::Bool(false))?;
                     stage = 3;
                 }
-                3 if state.playing && pos > frozen + 0.20 => {
+                3 if exercise && state.playing && pos > frozen + 0.20 => {
                     player.command_async([
                         "seek",
                         "2.125",
@@ -165,10 +221,36 @@ mod check {
         if !ended || !video || !audio || !complete(&s) {
             return Err("incomplete playback".into());
         }
+        if soak
+            && (s.video != 259200
+                || s.audio < 506240
+                || s.loads != 1
+                || interval < 10800)
+        {
+            return Err(
+                "three-hour playback lost packets or ended early".into()
+            );
+        }
+        if seek_tail && (stage != 3 || s.loads != 4 || s.audio < 88) {
+            return Err("three-hour jump did not reach the tail".into());
+        }
         if exercise && (!after_seek || stage != 4 || s.loads != 2) {
             return Err("incomplete jump".into());
         }
         Ok(())
+    }
+
+    fn resident() -> Result<u64, Box<dyn StdError>> {
+        let data = std::fs::read_to_string("/proc/self/status")?;
+        let line = data
+            .lines()
+            .find(|s| s.starts_with("VmRSS:"))
+            .ok_or("no memory sample")?;
+        Ok(line
+            .split_ascii_whitespace()
+            .nth(1)
+            .ok_or("bad memory sample")?
+            .parse()?)
     }
 
     fn complete(s: &Status) -> bool {

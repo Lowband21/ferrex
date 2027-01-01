@@ -10,6 +10,7 @@ use ferrex_core::{
     player_prelude::ImageRequest,
 };
 
+use crate::infra::runtime_config::image_disk;
 use access_index::{AccessIndex, KeyDigest, write_snapshot_sync};
 use eviction::{EvictionReason, plan_evictions};
 use ferrex_player_foundation::units::ByteSize;
@@ -112,9 +113,9 @@ pub struct PlayerDiskImageCacheLimits {
 impl PlayerDiskImageCacheLimits {
     pub const fn defaults() -> Self {
         Self {
-            max_bytes: ByteSize::from_bytes(
+            max_bytes: ByteSize::from_bytes(image_disk(
                 memory_usage::MAX_IMAGE_CACHE_BYTES,
-            ),
+            )),
             ttl: Duration::from_secs(30 * 24 * 60 * 60),
             touch_interval: Duration::from_secs(3),
             access_index_flush_interval: Duration::from_secs(30),
@@ -183,7 +184,7 @@ impl PlayerDiskImageCache {
 
         Ok(Self {
             blob_store: ImageBlobStore::new(root),
-            max_bytes: AtomicU64::new(limits.max_bytes.as_bytes()),
+            max_bytes: AtomicU64::new(image_disk(limits.max_bytes.as_bytes())),
             ttl_ms: AtomicU64::new(
                 limits.ttl.as_millis().min(u128::from(u64::MAX)) as u64,
             ),
@@ -221,7 +222,7 @@ impl PlayerDiskImageCache {
 
     pub fn set_limits(&self, limits: PlayerDiskImageCacheLimits) {
         self.max_bytes
-            .store(limits.max_bytes.as_bytes(), Ordering::SeqCst);
+            .store(image_disk(limits.max_bytes.as_bytes()), Ordering::SeqCst);
         self.ttl_ms.store(
             limits.ttl.as_millis().min(u128::from(u64::MAX)) as u64,
             Ordering::SeqCst,

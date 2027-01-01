@@ -735,6 +735,24 @@ pub fn image_for(media_id: Uuid) -> ImageFor {
 mod tests {
     use super::*;
 
+    #[cfg(all(
+        feature = "webos",
+        target_os = "linux",
+        not(feature = "mpv-vulkan-composited")
+    ))]
+    #[test]
+    fn tv_uses_the_current_sessions_image_loader() {
+        let (first, first_rx) = UnifiedImageService::new(1);
+        service_registry::init_registry(Arc::new(first));
+        let old = Arc::downgrade(&service_for_image().unwrap());
+        drop(first_rx);
+        let (next, _next_rx) = UnifiedImageService::new(1);
+        let next = Arc::new(next);
+        service_registry::init_registry(next.clone());
+        assert!(Arc::ptr_eq(&service_for_image().unwrap(), &next));
+        assert!(old.upgrade().is_none());
+    }
+
     #[tokio::test]
     async fn artwork_identity_alone_never_installs_a_poster_menu() {
         use crate::domains::ui::{
@@ -920,6 +938,21 @@ thread_local! {
     static CACHED_IMAGE_SERVICE: std::cell::RefCell<Option<Arc<UnifiedImageService>>> = const { std::cell::RefCell::new(None) };
 }
 
+fn service_for_image() -> Option<Arc<UnifiedImageService>> {
+    // The TV keeps the render thread across server changes. Each new
+    // session owns a separate loader and must release the previous cache.
+    if crate::WEBOS {
+        return service_registry::get_image_service();
+    }
+    CACHED_IMAGE_SERVICE.with(|cache| {
+        let mut cached = cache.borrow_mut();
+        if cached.is_none() {
+            *cached = service_registry::get_image_service();
+        }
+        cached.clone()
+    })
+}
+
 // Track which requests have already emitted a planner coverage warning to avoid spamming logs
 static PLANNER_WARNED: LazyLock<Mutex<HashSet<u64>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -1064,14 +1097,7 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
             );
         }
 
-        // Slow path: Get or cache the image service (thread-local optimization)
-        let image_service = CACHED_IMAGE_SERVICE.with(|cache| {
-            let mut cached = cache.borrow_mut();
-            if cached.is_none() {
-                *cached = service_registry::get_image_service();
-            }
-            cached.clone()
-        });
+        let image_service = service_for_image();
 
         // Check if we have access to the image service
         if let Some(image_service) = image_service {

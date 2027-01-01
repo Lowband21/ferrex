@@ -317,6 +317,7 @@ pub struct Acquisition {
     started_us: u64,
     phase: Phase,
     muted: bool,
+    jumps_only: bool,
     last_action_us: u64,
     window: Window,
     /// False once the leader moved under the current measurement: it may still
@@ -334,11 +335,22 @@ impl Acquisition {
             started_us: now_us,
             phase: Phase::Start,
             muted: false,
+            jumps_only: false,
             last_action_us: 0,
             window: Window::default(),
             trusted: true,
             expected: None,
             corrections: 0,
+        }
+    }
+
+    /// A passthrough decoder has neither independent gain nor fine rate.
+    /// Keep the fresh, settled measurements and the hub's alignment limit.
+    /// An audible jump never counts as proof of frame-accurate sync.
+    pub fn jumps_only(leader: PlaybackTimeline, now_us: u64) -> Self {
+        Self {
+            jumps_only: true,
+            ..Self::new(leader, now_us)
         }
     }
 
@@ -354,7 +366,9 @@ impl Acquisition {
     /// attempts. Near the fallback budget even a slow initial seek may use the
     /// maximum, but only a fresh settled measurement can complete acquisition.
     pub fn alignment_bound_us(&self, now_us: u64) -> u64 {
-        if now_us.saturating_sub(self.started_us) >= FINAL_ATTEMPT_AFTER_US {
+        if self.jumps_only
+            || now_us.saturating_sub(self.started_us) >= FINAL_ATTEMPT_AFTER_US
+        {
             return MAX_ALIGNMENT_US;
         }
         match self.corrections {
@@ -491,7 +505,7 @@ impl Acquisition {
                 ahead_us: 0,
             };
         } else {
-            if !self.muted {
+            if !self.muted && !self.jumps_only {
                 self.muted = true;
                 acts.push(Act::Mute);
             }
@@ -542,7 +556,7 @@ impl Acquisition {
         if error < SYNC_US || (bound > SYNC_US && error <= bound) {
             self.phase = Phase::Done;
             acts.push(Act::Done {
-                proven: error < SYNC_US,
+                proven: !self.jumps_only && error < SYNC_US,
             });
         } else {
             // Keyframe-snapped or stale seek: request the exact position again.
@@ -681,6 +695,16 @@ impl Acquisition {
     ) {
         let magnitude = error.unsigned_abs();
         self.expected = Some(error);
+        if self.jumps_only {
+            if magnitude <= MAX_ALIGNMENT_US {
+                self.phase = Phase::Done;
+                acts.push(Act::Done { proven: false });
+            } else {
+                self.correction();
+                self.seek(now_us, lead, false, acts);
+            }
+            return;
+        }
         // Proof needs samples certain to SYNC_US (clock mapping plus the output's
         // own latency reporting, e.g. a Bluetooth route). Where proof is out of
         // reach, waiting cannot earn it: best alignment completes at once.

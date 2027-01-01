@@ -12,6 +12,14 @@ use std::{
 
 type Ptr = *mut c_void;
 
+// The C6H uses the system SDL fork. The Linux webOS harness still
+// loads stock SDL2, including when using its real X11 keyboard.
+const LG_KEYBOARD: bool = cfg!(all(
+    feature = "webos",
+    target_os = "linux",
+    target_arch = "arm"
+));
+
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 struct TextArea {
@@ -239,7 +247,8 @@ impl Window {
     /// press is decoded by the same path that reads a physical remote.
     pub fn press(&self, key: crate::Remote) -> Result<()> {
         for pressed in [true, false] {
-            let mut raw = RawEvent::button(self.id(), key, pressed);
+            let mut raw =
+                RawEvent::button(self.id(), key, pressed, LG_KEYBOARD);
             // SAFETY: SDL synchronously copies the whole SDL2 union.
             ensure!(
                 unsafe { (self.api.SDL_PushEvent)(&mut raw) } == 1,
@@ -247,6 +256,16 @@ impl Window {
                 self.error()
             );
         }
+        Ok(())
+    }
+    pub fn visibility(&self, visible: bool) -> Result<()> {
+        let mut raw = RawEvent::visibility(visible);
+        // SAFETY: as for keys, SDL copies the fully initialized event.
+        ensure!(
+            unsafe { (self.api.SDL_PushEvent)(&mut raw) } == 1,
+            "TV exercise failed to enqueue app visibility: {}",
+            self.error()
+        );
         Ok(())
     }
     pub fn events(&self, wait_ms: i32, out: &mut Vec<Event>) {
@@ -263,6 +282,9 @@ impl Window {
             };
             if present != 1 {
                 break;
+            }
+            if LG_KEYBOARD {
+                raw.unpack_webos_input();
             }
             if let Some(e) =
                 raw.decode(self.dimensions(), self.typing.is_some())

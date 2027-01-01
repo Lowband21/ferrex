@@ -105,7 +105,7 @@ struct SourceExitContinuation {
 struct Pending {
     command: Command,
     applied: Instant,
-    /// Follow only: muted acquisition against the leader's timeline.
+    /// Follow only. Passthrough output stays audible during acquisition.
     acquisition: Option<Acquisition>,
     prepared: bool,
     channel_cleanup: Option<Uuid>,
@@ -845,6 +845,9 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             // clears it together with the controller outbox in revoke().
             state.remote.roster = None;
             state.remote.last_ping = None;
+            // Installed phones recognize "tv" as an output class. Device
+            // approval identifies the operating system separately.
+            let platform = if crate::WEBOS { "tv" } else { "desktop" };
             let hello = Hello {
                 protocol: PROTOCOL,
                 party_version: Some(ferrex_remote_core::party::LISTED_VERSION),
@@ -854,7 +857,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                     LinkRole::Controller,
                 ])
                 .unwrap(),
-                platform: Text::new("desktop").unwrap(),
+                platform: Text::new(platform).unwrap(),
                 caps: Caps {
                     video: true,
                     audio: false,
@@ -2513,10 +2516,12 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                 let acts = p
                                     .acquisition
                                     .get_or_insert_with(|| {
-                                        Acquisition::new(
-                                            leader_timeline,
-                                            now_us,
-                                        )
+                                        let start = if crate::WEBOS {
+                                            Acquisition::jumps_only
+                                        } else {
+                                            Acquisition::new
+                                        };
+                                        start(leader_timeline, now_us)
                                     })
                                     .step(
                                         now_us,
@@ -2732,6 +2737,24 @@ pub(crate) fn retain_test_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn the_remote_roster_identifies_the_output_on_connection() {
+        let mut state = Box::new(State::new("http://127.0.0.1:9".into()));
+        state.is_authenticated = true;
+        drop(update(&mut state, Message::Connected));
+        let mut frames = state.remote.rx.lock().await;
+        let ClientFrame::Hello(hello) = frames.try_recv().unwrap() else {
+            panic!("Missing device announcement")
+        };
+        assert!(hello.caps.video);
+        if crate::WEBOS {
+            assert_eq!(hello.platform.as_str(), "tv");
+            assert_eq!(hello.state.name.as_str(), "LG TV");
+        } else {
+            assert_eq!(hello.platform.as_str(), "desktop");
+        }
+    }
+
     pub(super) fn session() -> Session {
         let frames: Vec<ServerFrame> = serde_json::from_str(include_str!(
             "../../../../fixtures/remote/server-v1.json"
@@ -3419,6 +3442,9 @@ fn rtt(owner: &Owner) -> Option<u64> {
     owner.clock.uncertainty_us().map(|us| us.saturating_mul(2))
 }
 fn friendly_name() -> String {
+    if crate::WEBOS {
+        return "LG TV".to_owned();
+    }
     let os = if cfg!(target_os = "linux") {
         "Linux"
     } else if cfg!(target_os = "macos") {

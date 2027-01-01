@@ -1,4 +1,4 @@
-//! Decode the stable SDL2 event prefix. Don't borrow the SDL event union or
+//! Decode SDL2 and LG's extended keyboard events. Don't borrow the union or
 //! expose raw pointers to the Iced side of the bridge.
 use iced_program::core::{
     Event as UiEvent, Point, SmolStr, input_method,
@@ -13,6 +13,7 @@ use iced_program::core::{
 pub(crate) enum Event {
     Iced(UiEvent),
     Visibility(bool),
+    MemoryPressure,
     Button {
         position: Point,
         button: mouse::Button,
@@ -55,6 +56,8 @@ pub(crate) fn key_event(
             259 => Named::MediaTrackPrevious,
             260 => Named::MediaStop,
             261 => Named::MediaPlayPause,
+            72 => Named::MediaPause,
+            450 => Named::MediaPlay,
             285 => Named::MediaRewind,
             286 => Named::MediaFastForward,
             _ => return None,
@@ -105,8 +108,8 @@ pub(crate) fn key_event(
     }))
 }
 
-/// Only unmodified navigation keys belong to the remote. Leave editing,
-/// media and desktop shortcuts untouched, including forward slash.
+/// Handle unmodified navigation and transport keys on the TV remote.
+/// Editing keys and desktop shortcuts stay with Iced.
 pub fn remote(event: &UiEvent) -> Option<(crate::Remote, bool, bool)> {
     use crate::Remote;
     let (key, modifiers, pressed, repeat) = match event {
@@ -136,13 +139,17 @@ pub fn remote(event: &UiEvent) -> Option<(crate::Remote, bool, bool)> {
         Named::Escape => Remote::Back,
         Named::ContextMenu => Remote::Menu,
         Named::BrowserSearch => Remote::Search,
+        Named::MediaPlay => Remote::Play,
+        Named::MediaPause => Remote::Pause,
+        Named::MediaPlayPause => Remote::PlayPause,
+        Named::MediaStop => Remote::Stop,
         _ => return None,
     };
     Some((button, pressed, repeat))
 }
 
-// SDL_Event is padded to 56 bytes for ILP32 and LP64. The fields below end
-// before byte 44. SDL 2.26 added mouse coordinates at the end of wheel events.
+// SDL_Event is padded to 56 bytes for ILP32 and LP64. The last four
+// bytes contain the selection length on LG's text editing events.
 #[repr(C, align(8))]
 pub(crate) struct RawEvent([u8; 56]);
 impl Default for RawEvent {
@@ -151,21 +158,64 @@ impl Default for RawEvent {
     }
 }
 impl RawEvent {
-    pub fn button(id: u32, key: crate::Remote, pressed: bool) -> Self {
+    pub fn visibility(visible: bool) -> Self {
+        let mut raw = Self::default();
+        let kind = if visible { 0x106u32 } else { 0x103u32 };
+        raw.0[..4].copy_from_slice(&kind.to_ne_bytes());
+        raw
+    }
+    pub fn button(
+        id: u32,
+        key: crate::Remote,
+        pressed: bool,
+        lg: bool,
+    ) -> Self {
         let mut raw = Self::default();
         let kind = if pressed { 0x300u32 } else { 0x301u32 };
-        let sym = key.code();
-        let scan = match key {
-            crate::Remote::Enter => 40,
-            crate::Remote::Back => 41,
-            _ => sym & !MASK,
+        let (scan, sym): (i32, i32) = match key {
+            crate::Remote::Back if lg => (461, 0),
+            crate::Remote::Enter => (40, 13),
+            crate::Remote::Back => (41, 27),
+            _ => (key.code() & !MASK, key.code()),
         };
         raw.0[..4].copy_from_slice(&kind.to_ne_bytes());
         raw.0[8..12].copy_from_slice(&id.to_ne_bytes());
-        raw.0[12] = u8::from(pressed);
-        raw.0[16..20].copy_from_slice(&scan.to_ne_bytes());
-        raw.0[20..24].copy_from_slice(&sym.to_ne_bytes());
+        let state = if lg { 16 } else { 12 };
+        raw.0[state] = u8::from(pressed);
+        raw.0[state + 4..state + 8].copy_from_slice(&scan.to_ne_bytes());
+        raw.0[state + 8..state + 12].copy_from_slice(&sym.to_ne_bytes());
         raw
+    }
+
+    /// The system library adds a 32-bit input source after the window ID
+    /// on keyboard, composition and text input events only. See the open
+    /// webOS Homebrew NDK's "SDL struct fixes" release. Keep the layout
+    /// difference local so modifiers and UTF-8 use the ordinary SDL path.
+    pub fn unpack_webos_input(&mut self) {
+        let kind = self.int(0);
+        if !(0x300..=0x303).contains(&kind) {
+            return;
+        }
+        self.0.copy_within(16..56, 12);
+        if kind >= 0x302 {
+            return;
+        }
+        // Some handset buttons carry only the TV scancode. In particular
+        // Back is navigation even with a text editor open.
+        let scan = self.int(16);
+        let sym = self.int(20);
+        let symbol = match scan {
+            461 | 482 => 27,
+            412 => MASK | 80,
+            417 => MASK | 79,
+            413 => MASK | 260,
+            72 | 450 => MASK | scan,
+            40 | 88 if sym == 0 => 13,
+            41 | 270 if sym == 0 => 27,
+            79..=82 if sym == 0 => MASK | scan,
+            _ => return,
+        };
+        self.0[20..24].copy_from_slice(&symbol.to_ne_bytes());
     }
     fn int(&self, at: usize) -> i32 {
         i32::from_ne_bytes(self.0[at..at + 4].try_into().unwrap())
@@ -190,6 +240,7 @@ impl RawEvent {
     ) -> Option<Event> {
         let ui = match self.int(0) {
             0x100 | 0x101 => UiEvent::Window(window::Event::CloseRequested),
+            0x102 => return Some(Event::MemoryPressure),
             0x103 | 0x104 => return Some(Event::Visibility(false)),
             0x106 => return Some(Event::Visibility(true)),
             0x200 => match self.0[12] {
@@ -282,6 +333,126 @@ impl RawEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lg_handset_has_a_source_word_and_separate_scan_and_symbol() {
+        use crate::Remote::*;
+        for (scan, sym, key) in [
+            (461i32, 0i32, Back),
+            (482, 8, Back),
+            (79, MASK | 79, Right),
+            (80, 0, Left),
+            (81, MASK | 81, Down),
+            (82, MASK | 82, Up),
+            (40, 13, Enter),
+            (412, 0, Left),
+            (417, 0, Right),
+            (450, 0, Play),
+            (72, 0, Pause),
+            (413, 0, Stop),
+            (261, MASK | 261, PlayPause),
+        ] {
+            for (kind, down, repeat) in [
+                (0x300i32, true, false),
+                (0x300, true, true),
+                (0x301, false, false),
+            ] {
+                // A literal TV event, independent of the test driver.
+                let mut raw = RawEvent::default();
+                raw.0[..4].copy_from_slice(&kind.to_ne_bytes());
+                raw.0[12..16].copy_from_slice(&513u32.to_ne_bytes());
+                raw.0[16] = u8::from(down);
+                raw.0[17] = u8::from(repeat);
+                raw.0[20..24].copy_from_slice(&scan.to_ne_bytes());
+                raw.0[24..28].copy_from_slice(&sym.to_ne_bytes());
+                raw.unpack_webos_input();
+                let Some(Event::Iced(ui)) = raw.decode((1920, 1080), true)
+                else {
+                    panic!("Lost key {scan}")
+                };
+                assert_eq!(remote(&ui), Some((key, down, repeat)));
+            }
+        }
+    }
+
+    #[test]
+    fn driver_exercises_both_keyboard_layouts() {
+        use crate::Remote::*;
+        for key in [
+            Up, Down, Left, Right, Enter, Back, Menu, Search, Play, Pause,
+            PlayPause, Stop,
+        ] {
+            for lg in [true, false] {
+                let mut raw = RawEvent::button(7, key, true, lg);
+                if lg {
+                    assert_eq!(raw.0[16], 1);
+                    raw.unpack_webos_input();
+                }
+                let Some(Event::Iced(ui)) = raw.decode((1920, 1080), false)
+                else {
+                    panic!("No event")
+                };
+                assert_eq!(remote(&ui), Some((key, true, false)));
+            }
+        }
+    }
+
+    #[test]
+    fn lg_composition_selection_reaches_the_last_word_of_the_event() {
+        let mut raw = RawEvent::default();
+        raw.0[..4].copy_from_slice(&0x302i32.to_ne_bytes());
+        raw.0[12..16].copy_from_slice(&1i32.to_ne_bytes());
+        raw.0[16..22].copy_from_slice("한글".as_bytes());
+        raw.0[48..52].copy_from_slice(&1i32.to_ne_bytes());
+        raw.0[52..56].copy_from_slice(&1i32.to_ne_bytes());
+        let mut commit = RawEvent(raw.0);
+        commit.0[..4].copy_from_slice(&0x303i32.to_ne_bytes());
+        raw.unpack_webos_input();
+        assert!(matches!(
+            raw.decode((1920,1080),true),
+            Some(Event::Iced(UiEvent::InputMethod(input_method::Event::Preedit(text,Some(range)))))
+            if text=="한글" && range==(3..6)
+        ));
+        commit.unpack_webos_input();
+        assert!(matches!(
+            commit.decode((1920,1080),true),
+            Some(Event::Iced(UiEvent::InputMethod(input_method::Event::Commit(text))))
+            if text=="한글"
+        ));
+        assert!(commit.decode((1920, 1080), false).is_none());
+    }
+
+    #[test]
+    fn lg_modifiers_and_pointer_stay_in_their_own_fields() {
+        let mut shifted = RawEvent::button(1, crate::Remote::Right, true, true);
+        shifted.0[28] = 1;
+        shifted.unpack_webos_input();
+        let Some(Event::Iced(event)) = shifted.decode((1, 1), false) else {
+            panic!("Lost keyboard event")
+        };
+        assert_eq!(remote(&event), None);
+        let mut mouse = RawEvent::default();
+        mouse.0[..4].copy_from_slice(&0x401i32.to_ne_bytes());
+        mouse.0[16] = 1;
+        mouse.0[20..24].copy_from_slice(&1920i32.to_ne_bytes());
+        mouse.0[24..28].copy_from_slice(&1080i32.to_ne_bytes());
+        let original = mouse.0;
+        mouse.unpack_webos_input();
+        assert_eq!(mouse.0, original);
+    }
+
+    #[test]
+    fn app_notifications_are_distinct_from_keyboard_focus() {
+        let decode = |kind: i32| {
+            let mut raw = RawEvent::default();
+            raw.0[..4].copy_from_slice(&kind.to_ne_bytes());
+            raw.decode((1920, 1080), false)
+        };
+        assert!(matches!(decode(0x102), Some(Event::MemoryPressure)));
+        for event in [0x103, 0x104] {
+            assert!(matches!(decode(event), Some(Event::Visibility(false))));
+        }
+        assert!(matches!(decode(0x106), Some(Event::Visibility(true))));
+    }
     #[test]
     fn magic_remote_click_without_preceding_motion_uses_logical_coordinates() {
         let mut raw = RawEvent::default();

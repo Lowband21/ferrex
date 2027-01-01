@@ -11,6 +11,25 @@ use ferrex_player_foundation::units::ByteSize;
 use ferrex_player_metadata::constants::memory_usage;
 use ferrex_player_playback::SeekAmounts;
 
+// A native TV app shares memory and flash with other channels. Old desktop
+// profiles and explicit settings still go through the same two ceilings.
+pub(crate) const fn image_ram(bytes: u64) -> u64 {
+    const LIMIT: u64 = 48 * 1024 * 1024;
+    if crate::WEBOS && bytes > LIMIT {
+        LIMIT
+    } else {
+        bytes
+    }
+}
+pub(crate) const fn image_disk(bytes: u64) -> u64 {
+    const LIMIT: u64 = 128 * 1024 * 1024;
+    if crate::WEBOS && bytes > LIMIT {
+        LIMIT
+    } else {
+        bytes
+    }
+}
+
 /// Easing function type for animations
 #[derive(
     Clone,
@@ -305,15 +324,19 @@ impl RuntimeConfig {
     // ========== IMAGE CACHE ACCESSORS ==========
 
     pub fn image_cache_ram_max_bytes(&self) -> ByteSize {
-        self.image_cache_ram_max_bytes
-            .unwrap_or(ByteSize::from_bytes(memory_usage::MAX_RAM_BYTES))
+        ByteSize::from_bytes(image_ram(
+            self.image_cache_ram_max_bytes
+                .map_or(memory_usage::MAX_RAM_BYTES, |size| size.as_bytes()),
+        ))
     }
 
     pub fn image_cache_disk_max_bytes(&self) -> ByteSize {
-        self.image_cache_disk_max_bytes
-            .unwrap_or(ByteSize::from_bytes(
-                memory_usage::MAX_IMAGE_CACHE_BYTES,
-            ))
+        ByteSize::from_bytes(image_disk(
+            self.image_cache_disk_max_bytes
+                .map_or(memory_usage::MAX_IMAGE_CACHE_BYTES, |size| {
+                    size.as_bytes()
+                }),
+        ))
     }
 
     pub fn image_cache_disk_ttl_days(&self) -> u64 {

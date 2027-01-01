@@ -169,6 +169,10 @@ struct Queue {
     first: Option<Instant>,
     paused: bool,
     suspended: bool,
+    background: bool,
+    // Real application standby releases the decoder, unlike a hidden slot.
+    // Returning to a paused screen must not claim it again until Play.
+    parked: bool,
     closed: bool,
     // mpv can detach a drained track before the hardware consumes its
     // tail. Leave that generation live for a bounded final acknowledgement.
@@ -216,6 +220,33 @@ impl Queue {
             Stream::Audio => &mut self.audio,
         }
     }
+    fn background(&mut self, hidden: bool) -> Option<Duration> {
+        if self.background == hidden {
+            return None;
+        }
+        self.background = hidden;
+        // A system sleep is not a missed callback. Restart the observation
+        // window in case the OS froze us while the worker was unloading.
+        if let Some(at) = &mut self.heartbeat {
+            *at = Instant::now();
+        }
+        if hidden {
+            self.epoch = self.epoch.wrapping_add(1);
+            self.plane = None;
+            self.status.playing = false;
+            self.switch = None;
+            self.parked = self.status.loads > 0 && !self.status.ended;
+            if self.status.subtitle_visible {
+                self.replace_subtitle(Subtitle::Clear);
+            }
+            return None;
+        }
+        if self.parked && !self.status.ended && !self.closed {
+            return Duration::try_from_secs_f64(self.status.position?).ok();
+        }
+        None
+    }
+
     fn used(&self) -> usize {
         self.in_flight + self.video.bytes + self.audio.bytes
     }
@@ -388,8 +419,9 @@ impl Output {
     /// Read the last observed position and any asynchronous failure.
     pub fn status(&self) -> Status {
         let mut q = self.shared.get();
-        if q.heartbeat
-            .is_some_and(|at| at.elapsed() > Duration::from_secs(6))
+        if !q.background
+            && q.heartbeat
+                .is_some_and(|at| at.elapsed() > Duration::from_secs(6))
         {
             q.status.error.get_or_insert(Error::Timeout);
         }
@@ -397,6 +429,14 @@ impl Output {
     }
     fn plane(&self) -> Option<(usize, (u32, u32))> {
         self.shared.get().plane
+    }
+
+    /// Give the hardware back when webOS backgrounds the application. The
+    /// returned position on foreground is the last decoder observation.
+    pub fn set_backgrounded(&self, hidden: bool) -> Option<Duration> {
+        let resume = self.shared.get().background(hidden);
+        self.owner.unpark();
+        resume
     }
 
     /// Hide playback with its host, independently of the user's pause state.
@@ -460,7 +500,15 @@ impl PacketSink for Output {
     fn event(&self, stream: Stream, event: Event) {
         let mut q = self.shared.get();
         match event {
-            Event::Play => q.paused = false,
+            Event::Play => {
+                q.paused = false;
+                if !q.background && q.parked {
+                    q.parked = false;
+                    if q.first.is_some() {
+                        q.first = Some(Instant::now());
+                    }
+                }
+            }
             Event::Pause => q.paused = true,
             Event::Reset => q.reset(stream),
             Event::Eof => q.track(stream).eof = true,
@@ -538,6 +586,25 @@ mod tests {
             ),
             ..Default::default()
         }
+    }
+    #[test]
+    fn background_retires_the_active_decoder_once_and_preserves_the_clock() {
+        let mut q = queue();
+        q.status.loads = 1;
+        q.status.position = Some(32.5);
+        q.status.playing = true;
+        q.status.subtitle_visible = true;
+        q.heartbeat = Some(Instant::now() - Duration::from_secs(90));
+        q.plane = Some((1, (1920, 1080)));
+        assert_eq!(q.background(true), None);
+        assert_eq!(q.background(true), None);
+        assert_eq!(q.epoch, 1);
+        assert!(q.parked && !q.status.playing && !q.status.subtitle_visible);
+        assert!(q.plane.is_none());
+        assert_eq!(q.background(false), Some(Duration::from_millis(32500)));
+        assert!(q.heartbeat.unwrap().elapsed() < Duration::from_secs(5));
+        assert!(q.parked);
+        assert_eq!(q.background(false), None);
     }
     #[test]
     fn a_sound_change_waits_for_new_audio_and_requests_one_seek() {

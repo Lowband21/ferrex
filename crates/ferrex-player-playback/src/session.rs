@@ -377,6 +377,17 @@ impl PlaybackSession {
         self.backend.probe_driver()
     }
 
+    /// Keep the user paused when webOS restores the application. Re-read
+    /// the preceding keyframe after the former decoder has been retired.
+    #[cfg(ferrex_webos)]
+    pub fn set_tv_visible(&mut self, visible: bool) {
+        if !visible {
+            self.set_paused(true);
+        }
+        self.set_native_presenter_host_visible(visible);
+        self.backend.adapter.set_tv_backgrounded(!visible);
+    }
+
     #[cfg(ferrex_webos)]
     pub fn tv_status(&self) -> ferrex_player_mpv::webos::Status {
         self.backend

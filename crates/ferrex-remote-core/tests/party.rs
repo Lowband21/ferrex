@@ -156,6 +156,27 @@ fn party() -> HubCore {
     );
     hub
 }
+#[test]
+fn the_party_labels_a_native_tv_without_sharing_its_device_name() {
+    let mut hub = party();
+    let mut tv = hello(idle());
+    tv.platform = Text::new("tv").unwrap();
+    tv.state.name = Text::new("LG TV").unwrap();
+    hub.step(
+        Event::Connect {
+            link: link(5),
+            key: device(5),
+            hello: tv,
+        },
+        now(2),
+    );
+    let joined = admit(&mut hub, 5, 3, join());
+    let host = snapshot(&joined, 1);
+    let tv = host.members.iter().find(|m| m.id == uuid(305)).unwrap();
+    assert_eq!(tv.platform.as_str(), "TV");
+    assert_eq!(tv.name.as_str(), "Viewer");
+}
+
 fn refused(effects: &[Effect], reason: PartyProblem) {
     assert!(
         matches!(effects, [Effect::Send { frame: ServerFrame::Party(PartyEvent::Refused { problem, .. }), .. }] if *problem == reason),

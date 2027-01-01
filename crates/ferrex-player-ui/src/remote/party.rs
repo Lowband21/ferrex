@@ -1543,7 +1543,7 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
             state.remote.party.follower = Some(PartyFollower::new(
                 room.timeline,
                 state.remote.lead,
-                true,
+                !crate::WEBOS,
             ));
         }
         // Respect an explicit Pause even when a slow output is still
@@ -1571,8 +1571,9 @@ fn bind(state: &mut State) {
         speed: p.playback_speed,
     });
     state.remote.party.loading = None;
-    state.remote.party.follower = current(state)
-        .map(|s| PartyFollower::new(s.timeline, state.remote.lead, true));
+    state.remote.party.follower = current(state).map(|s| {
+        PartyFollower::new(s.timeline, state.remote.lead, !crate::WEBOS)
+    });
 }
 
 /// Reset follower drift measurements without replacing the party's
@@ -1588,8 +1589,9 @@ pub(crate) fn restored_story(state: &mut State) {
             .as_ref()
             .is_some_and(|video| video.story_snapshot().is_none())
     {
-        state.remote.party.follower = current(state)
-            .map(|s| PartyFollower::new(s.timeline, state.remote.lead, true));
+        state.remote.party.follower = current(state).map(|s| {
+            PartyFollower::new(s.timeline, state.remote.lead, !crate::WEBOS)
+        });
     }
 }
 

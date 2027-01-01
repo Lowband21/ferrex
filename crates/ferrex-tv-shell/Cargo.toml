@@ -9,6 +9,7 @@ publish = false
 
 [features]
 scroll-cache = []
+webos = ["scroll-cache"]
 
 [dependencies]
 anyhow.workspace = true

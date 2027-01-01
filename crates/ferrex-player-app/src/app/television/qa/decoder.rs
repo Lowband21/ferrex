@@ -40,8 +40,15 @@ pub(super) fn run(screen: &mut Screen, root: &Path) -> Result<()> {
     {
         let path = root.join(name);
         ensure!(path.is_file(), "Missing generated test file");
-        let url = url::Url::from_file_path(&path)
-            .map_err(|_| anyhow::anyhow!("Bad fixture path"))?;
+        let url = if name == "hdr.mkv"
+            && let Ok(port) = std::env::var("FERREX_TV_QA_RECONNECT")
+        {
+            let port = port.parse::<u16>()?;
+            url::Url::parse(&format!("http://127.0.0.1:{port}/{name}"))?
+        } else {
+            url::Url::from_file_path(&path)
+                .map_err(|_| anyhow::anyhow!("Bad fixture path"))?
+        };
         let film = Film {
             url,
             generation: index as u64 + 1,
@@ -50,6 +57,8 @@ pub(super) fn run(screen: &mut Screen, root: &Path) -> Result<()> {
             started: Instant::now(),
             name,
             jump,
+            standby: name == "hevc.mkv"
+                && std::env::var_os("FERREX_TV_QA_STANDBY").is_some(),
             step: 0,
             frozen: None,
             attached: false,
@@ -84,6 +93,11 @@ struct State {
     >,
 }
 impl TvProgram for Film {
+    fn visibility(&self, state: &mut State, visible: bool) {
+        if let Ok(session) = &mut state.session {
+            session.set_tv_visible(visible);
+        }
+    }
     fn remote(
         &self,
         _: &State,
@@ -133,7 +147,9 @@ impl Program for Film {
             session.synchronize_snapshot();
             session.refresh_native_presenter();
             match msg {
-                Message::Key(Remote::Enter) => {
+                Message::Key(Remote::Pause) => session.set_paused(true),
+                Message::Key(Remote::Play) => session.set_paused(false),
+                Message::Key(Remote::Enter | Remote::PlayPause) => {
                     session.set_paused(!session.paused())
                 }
                 Message::Key(Remote::Right) => {
@@ -192,6 +208,7 @@ impl Program for Film {
 struct Trial {
     name: &'static str,
     jump: bool,
+    standby: bool,
     started: Instant,
     step: u8,
     frozen: Option<(f64, Instant)>,
@@ -298,11 +315,50 @@ impl Driver<State> for Trial {
             );
             return check.advance(session);
         }
+        if self.standby {
+            match self.step {
+                0 if self.captured && status.playing && pos > 1.25 => {
+                    self.frozen = Some((pos, Instant::now()));
+                    self.step = 1;
+                    return Ok(Command::Standby(Duration::from_millis(600)));
+                }
+                1 if session.paused()
+                    && status.releases == 1
+                    && !status.playing =>
+                {
+                    let (_, start) =
+                        self.frozen.context("Missing standby time")?;
+                    ensure!(
+                        start.elapsed() >= Duration::from_millis(580)
+                            && status.loads == 1,
+                        "Decoder reclaimed while hidden"
+                    );
+                    self.step = 2;
+                    return Ok(Command::Press(Remote::Enter));
+                }
+                2 if status.loads == 2 && status.playing && pos > 0. => {
+                    let (before, _) =
+                        self.frozen.context("Missing standby time")?;
+                    ensure!(
+                        (before - pos).abs() < 1.1,
+                        "Lost position on standby"
+                    );
+                    println!(
+                        "STANDBY before_ms={:.0} after_ms={:.0} releases={}",
+                        before * 1000.,
+                        pos * 1000.,
+                        status.releases
+                    );
+                    self.step = 3;
+                }
+                _ => (),
+            }
+        }
         if self.jump {
             match self.step {
                 0 if self.captured && status.playing && pos > 0.35 => {
                     self.step = 1;
-                    return Ok(Command::Press(Remote::Enter));
+                    return Ok(Command::Press(Remote::Pause));
                 }
                 1 if session.paused() && !status.playing && pos > 0. => {
                     self.step = 2;
@@ -316,7 +372,7 @@ impl Driver<State> for Trial {
                     ensure!(drift < 0.05, "Clock advanced while paused");
                     println!("PAUSE drift_ms={:.0}", drift * 1000.);
                     self.step = 3;
-                    return Ok(Command::Press(Remote::Enter));
+                    return Ok(Command::Press(Remote::Play));
                 }
                 3 if status.playing
                     && pos > self.frozen.context("Missing pause")?.0 + 0.22 =>
@@ -359,6 +415,10 @@ impl Driver<State> for Trial {
                 "No complete presentation"
             );
             ensure!(!self.jump || self.step == 5, "Missing seek or pause");
+            ensure!(
+                !self.standby || (self.step == 3 && status.loads == 2),
+                "Missing standby or resume"
+            );
             self.finished = true;
             return Ok(Command::Done);
         }

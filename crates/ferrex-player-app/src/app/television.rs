@@ -46,6 +46,19 @@ struct Television {
 }
 
 impl ferrex_tv_shell::TvProgram for Television {
+    #[cfg(all(
+        feature = "webos",
+        target_os = "linux",
+        not(feature = "mpv-vulkan-composited")
+    ))]
+    fn visibility(&self, state: &mut State, visible: bool) {
+        if let Some(session) = &mut state.domains.player.state.video_opt {
+            session.set_tv_visible(visible);
+        }
+    }
+    fn memory_pressure(&self, state: &mut State) {
+        state.image_service.memory_pressure();
+    }
     fn retained_scroll(&self) -> bool {
         cfg!(all(
             feature = "webos",
@@ -81,7 +94,26 @@ impl ferrex_tv_shell::TvProgram for Television {
         if state.endpoint.draining() || state.app_quit.is_some() {
             return DomainMessage::NoOp;
         }
+        let scoped = |message| DomainMessage::EndpointScoped {
+            epoch: state.connection.epoch(),
+            message: Box::new(message),
+        };
+        let transport = |message| {
+            if repeat
+                || !state.is_authenticated
+                || state.domains.player.state.video_opt.is_none()
+            {
+                DomainMessage::NoOp
+            } else {
+                scoped(DomainMessage::Player(message))
+            }
+        };
+        use ferrex_player_ui::domains::player::messages::PlayerMessage;
         let button = match key {
+            Remote::Play => return transport(PlayerMessage::Play),
+            Remote::Pause => return transport(PlayerMessage::Pause),
+            Remote::PlayPause => return transport(PlayerMessage::PlayPause),
+            Remote::Stop => return transport(PlayerMessage::Stop),
             Remote::Up => Button::DPadUp,
             Remote::Down => Button::DPadDown,
             Remote::Left => Button::DPadLeft,
@@ -93,17 +125,14 @@ impl ferrex_tv_shell::TvProgram for Television {
         };
         let action = ControllerInputMapper::new()
             .handle_event(ControllerEvent::ButtonPressed(button));
-        DomainMessage::EndpointScoped {
-            epoch: state.connection.epoch(),
-            message: Box::new(DomainMessage::Ui(
-                UiShellMessage::TenFoot(Message::WindowInput {
-                    window,
-                    action,
-                    repeat,
-                })
-                .into(),
-            )),
-        }
+        scoped(DomainMessage::Ui(
+            UiShellMessage::TenFoot(Message::WindowInput {
+                window,
+                action,
+                repeat,
+            })
+            .into(),
+        ))
     }
 }
 

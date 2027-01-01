@@ -25,6 +25,59 @@ fn sample(now: u64, error: i64) -> Sample {
 }
 
 #[test]
+fn passthrough_moves_wait_for_evidence_without_gain_or_rate() {
+    for (rate, rendering) in
+        [(1_000_000, Rendering::Playing), (0, Rendering::Paused)]
+    {
+        for delta in [-500_001i64, -500_000, 0, 350_000, 500_001] {
+            let target = PlaybackTimeline {
+                rate_ppm: rate,
+                ..leader()
+            };
+            let mut a = Acquisition::jumps_only(target, 0);
+            let mut lead = Lead::default();
+            let initial = a.step(0, None, &mut lead);
+            assert!(initial.iter().all(|act| matches!(
+                act,
+                Act::Play | Act::Pause | Act::Seek { .. }
+            )));
+            assert!(initial.iter().any(|act| matches!(act, Act::Seek { .. })));
+            assert!(a.step(100_000, None, &mut lead).is_empty());
+            let mut jumps = 0;
+            for now in (125_000..=5_000_000).step_by(25_000) {
+                let s = Sample {
+                    position_us: target
+                        .position_at(now)
+                        .checked_add_signed(-delta)
+                        .unwrap(),
+                    rendering,
+                    rate_ppm: rate,
+                    ..sample(now, 0)
+                };
+                let acts = a.step(now, Some(s), &mut lead);
+                for act in acts {
+                    match act {
+                        Act::Seek { .. } => jumps += 1,
+                        Act::Done { proven: false } => {
+                            assert!(now > 125_000);
+                            let measured = a.measured_timeline(now).unwrap();
+                            assert_eq!(
+                                measured.position_at(now),
+                                s.position_us
+                            );
+                        }
+                        _ => panic!("unexpected passthrough action: {act:?}"),
+                    }
+                }
+            }
+            assert_eq!(a.is_done(), delta.unsigned_abs() <= MAX_ALIGNMENT_US);
+            assert_eq!(jumps > 0, !a.is_done());
+            assert!(!lead.rate_measured);
+        }
+    }
+}
+
+#[test]
 fn measured_residuals_relax_after_real_corrections_and_preserve_refresh_history()
  {
     // A native output that keeps progressing but whose correction never quite

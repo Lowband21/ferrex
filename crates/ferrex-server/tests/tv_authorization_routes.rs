@@ -571,6 +571,10 @@ async fn tv_shell_sign_in_to_a_film(pool: PgPool) -> Result<()> {
             review.device.platform == Platform::WebOS,
             "TV reported an unexpected device type"
         );
+        ensure!(
+            review.device.device_name == "LG TV",
+            "Unexpected TV name in the phone approval"
+        );
     }
     let id = review.status.challenge_id;
     s.post(&format!("/api/v1/auth/tv/requests/{id}/decision"))
