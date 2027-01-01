@@ -41,10 +41,10 @@ pub(crate) fn picker_view(state: &State) -> Option<Element<'_, UiMessage>> {
     if !picker.tracks.is_empty() {
         controls = controls.push(
             row![
-                action(kit, "Album")
+                action(kit, if picker.season { "Season" } else { "Album" })
                     .on(!picker.use_tracks)
                     .on_press(message(Action::Tracks(false))),
-                action(kit, format!("{} tracks", picker.tracks.len()))
+                action(kit, picker.expansion_label())
                     .on(picker.use_tracks)
                     .on_press(message(Action::Tracks(true)))
             ]

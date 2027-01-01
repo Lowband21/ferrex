@@ -31,6 +31,11 @@ pub enum Action {
         append: bool,
         tracks: Vec<CollectionTarget>,
     },
+    ChooseSeason {
+        targets: Vec<CollectionTarget>,
+        append: bool,
+        tracks: Vec<CollectionTarget>,
+    },
     SaveTo {
         collection_id: CollectionId,
         targets: Vec<CollectionTarget>,
@@ -94,6 +99,7 @@ pub(super) struct Picker {
     pub targets: Vec<CollectionTarget>,
     pub tracks: Vec<CollectionTarget>,
     pub use_tracks: bool,
+    pub season: bool,
     pub append: bool,
     pub lists: Vec<OrderedCollectionSummary>,
     pub query: String,
@@ -104,6 +110,29 @@ pub(super) struct Picker {
     pub copy: Option<OrderedCollectionEdit>,
 }
 impl Picker {
+    fn selection(
+        targets: Vec<CollectionTarget>,
+        append: bool,
+        tracks: Vec<CollectionTarget>,
+        season: bool,
+    ) -> Self {
+        Self {
+            targets,
+            append,
+            use_tracks: append && !tracks.is_empty(),
+            tracks,
+            season,
+            ..Default::default()
+        }
+    }
+
+    fn expansion_label(&self) -> String {
+        let noun = if self.season { "episode" } else { "track" };
+        let n = self.tracks.len();
+        let suffix = if n == 1 { "" } else { "s" };
+        format!("{n} {noun}{suffix}")
+    }
+
     pub fn selected(&self) -> &[CollectionTarget] {
         if self.use_tracks {
             &self.tracks
@@ -433,6 +462,7 @@ fn choose(
     targets: Vec<CollectionTarget>,
     append: bool,
     tracks: Vec<CollectionTarget>,
+    season: bool,
 ) -> DomainUpdateResult {
     let Some(access) = state
         .content_access
@@ -450,12 +480,9 @@ fn choose(
     );
     let authority = ContentTaskAuthority::capture(state);
     collections_tab_mut(state).async_state.picker = Some(Picker {
-        targets,
-        tracks,
-        append,
         authority,
         loading: true,
-        ..Default::default()
+        ..Picker::selection(targets, append, tracks, season)
     });
     let task = Task::perform(
         async move {
@@ -658,8 +685,15 @@ pub(super) fn update(state: &mut State, action: Action) -> DomainUpdateResult {
             targets,
             append,
             tracks,
-        } => return choose(state, targets, append, tracks),
-        Action::Playlists => return choose(state, vec![], false, vec![]),
+        } => return choose(state, targets, append, tracks, false),
+        Action::ChooseSeason {
+            targets,
+            append,
+            tracks,
+        } => return choose(state, targets, append, tracks, true),
+        Action::Playlists => {
+            return choose(state, vec![], false, vec![], false);
+        }
         Action::All => {
             collections_tab_mut(state).async_state.picker = None;
         }
@@ -765,7 +799,7 @@ pub(super) fn update(state: &mut State, action: Action) -> DomainUpdateResult {
                         observation: page.observation.clone(),
                         count: targets.len(),
                     };
-                    let result = choose(state, targets, true, vec![]);
+                    let result = choose(state, targets, true, vec![], false);
                     if let Some(picker) =
                         &mut collections_tab_mut(state).async_state.picker
                     {
@@ -899,6 +933,42 @@ mod tests {
         LibraryId,
         catalog::{ItemId, ItemRef},
     };
+
+    #[test]
+    fn ordered_editor_expands_only_explicit_additions_by_default() {
+        let library = LibraryId::new();
+        let item = || CollectionTarget::Catalog {
+            target: ItemRef {
+                library,
+                item: ItemId::generate(),
+            },
+        };
+        let container = item();
+        let a = item();
+        let b = item();
+        for season in [true, false] {
+            let choices = |append| {
+                Picker::selection(
+                    vec![container],
+                    append,
+                    vec![a, b, a],
+                    season,
+                )
+            };
+            assert_eq!(choices(false).selected(), &[container]);
+            let mut add = choices(true);
+            assert_eq!(add.selected(), &[a, b, a]);
+            assert_eq!(
+                add.expansion_label(),
+                if season { "3 episodes" } else { "3 tracks" }
+            );
+            add.use_tracks = false;
+            assert_eq!(add.selected(), &[container]);
+            let empty =
+                Picker::selection(vec![container], true, vec![], season);
+            assert_eq!(empty.selected(), &[container]);
+        }
+    }
 
     #[test]
     fn ordered_editor_roundtrip_keeps_repeat_identity() {
