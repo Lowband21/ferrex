@@ -616,6 +616,7 @@ async fn a_break_on_the_way_goes_unnoticed(pool: PgPool) -> Result<()> {
     let answer = house.part(&house.ben, file, "bytes=0-").await?;
     let got = timeout(Duration::from_secs(20), answer.bytes()).await?;
     assert!(got.is_err());
+    assert_eq!(house.origin().await?.trouble, None, "it still answers");
     Ok(())
 }
 
@@ -1053,5 +1054,41 @@ async fn the_page_of_a_series_says_who_has_its_episodes(
     .execute(&house.pool)
     .await?;
     assert_eq!(house.line(ben, series).await, says("From Aunt Olive"));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_broken_file_says_nothing_about_the_others(
+    pool: PgPool,
+) -> Result<()> {
+    let house = House::new(pool, None).await?;
+    let (ben, olive) = (&*house.ben, &house.provider);
+    let heat = Uuid::now_v7();
+    let mut files = Vec::new();
+    for key in [1, 2] {
+        let bytes = film(10_000);
+        files.push(house.file_at("Aunt Olive", olive, heat, key, bytes).await?);
+        olive.breaks_at(key);
+    }
+    house.title(heat, files[0]).await?;
+    // She lists one at a time here, and has both.
+    sqlx::query("UPDATE ferrex.origin_offers SET withdrawn_at = NULL")
+        .execute(&house.pool)
+        .await?;
+    let breaks = async |file: Uuid| -> Result<()> {
+        let part = house.part(ben, file, "bytes=0-9").await?;
+        assert_eq!(part.status(), StatusCode::SERVICE_UNAVAILABLE);
+        Ok(())
+    };
+    // Ben tries it again and again, and she still answers for her account.
+    for _ in 0..3 {
+        breaks(files[0]).await?;
+        assert_eq!(house.origin().await?.trouble, None);
+        assert_eq!(house.line(ben, heat).await, says("From Aunt Olive"));
+    }
+    // With the next one it is no longer a matter of the file.
+    breaks(files[1]).await?;
+    let silent = warns("Aunt Olive does not answer");
+    assert_eq!(house.line(ben, heat).await, silent);
     Ok(())
 }

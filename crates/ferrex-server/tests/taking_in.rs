@@ -1308,3 +1308,78 @@ async fn what_somebody_decides_comes_before_all_the_rest(
     assert_eq!(asked(BLADE_RUNNER_2049), None);
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_title_that_breaks_off_keeps_no_other_one_away(
+    pool: PgPool,
+) -> Result<()> {
+    let house = Scanned::open(
+        &pool,
+        &[
+            (Kind::Films, &["1917 (2019)/1917 (2019).mkv"]),
+            (
+                Kind::Series,
+                &["The Office (2005)/Season 01/The Office S01E01.mkv"],
+            ),
+        ],
+    )
+    .await?;
+    house.rest().await?;
+    let provider = Provider::start().await;
+    provider.films(&[
+        (1, "Nothing Like This (1999)", 1, None),
+        (2, "Nobody Knows This (2001)", 1, None),
+    ]);
+    provider
+        .series(&[(8, "Lantern Street (1998)"), (9, "Harbour Lights (1974)")]);
+    provider.episodes(8, &[(81, 1, 1)]);
+    provider.episodes(9, &[(91, 1, 1), (92, 1, 2)]);
+    provider.breaks_at(1);
+    provider.breaks_at(8);
+    let origin = house.connect(&provider).await?;
+    let rules = json!([
+        { "series": false, "library": house.libraries[0] },
+        { "series": true, "library": house.libraries[1] },
+    ]);
+    let path = origins::RULES.replace("{id}", &origin.to_string());
+    let _: Value = house.send(Method::PUT, &path, rules).await?;
+    let taken = Taken {
+        added: 2,
+        doubtful: 2,
+        failed: 1,
+        ..Taken::default()
+    };
+    assert_eq!(house.take(origin).await?, taken);
+    let closer: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ferrex.origin_offers WHERE evidence IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(closer, 2, "somebody has looked at both films");
+    let trouble = async || -> Result<Option<String>> {
+        let all: Vec<Origin> = house
+            .send(Method::GET, origins::ORIGINS, json!(null))
+            .await?;
+        let one = all.into_iter().next().context("it is gone")?;
+        Ok(one.trouble.map(|trouble| trouble.code))
+    };
+    assert_eq!(trouble().await?, None, "the provider itself is fine");
+
+    // It gets some time before somebody asks for these again.
+    let before = provider.asked().len();
+    let round = async || {
+        let stop = CancellationToken::new();
+        round(&house.console.state, origin, &stop).await
+    };
+    assert_eq!(round().await?, Taken::default());
+    assert_eq!(provider.asked().len(), before);
+
+    // If it does not answer at all, the title is not the matter.
+    sqlx::query("UPDATE ferrex.origin_offers SET episodes_at = NULL")
+        .execute(&pool)
+        .await?;
+    provider.go_down(true);
+    assert_eq!(round().await?, Taken::default());
+    assert_eq!(trouble().await?.as_deref(), Some("source-offline"));
+    Ok(())
+}

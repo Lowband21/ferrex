@@ -15,7 +15,9 @@ pub mod window;
 use crate::infra::{direct_identity, log};
 use ferrex_connect::{Bridge, ConnectionDescriptor, SecretKey};
 use ferrex_core::{
-    database::repositories::origins::{self, Kind, REMOTE, viewers},
+    database::repositories::origins::{
+        self, Kind, REMOTE, taken::RemoteFile, viewers,
+    },
     error::MediaError,
 };
 use ferrex_sources::{
@@ -32,13 +34,19 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use tokio::sync::{Notify, OnceCell};
+use tokio::{
+    sync::{Notify, OnceCell},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
+use tracing::warn;
 use uuid::Uuid;
 use vault::{Vault, Words};
 
 /// An origin that failed gets so long before somebody else waits for it.
 const RESTS_FOR: Duration = Duration::from_secs(60);
+/// Two files that break off within so long are more than one broken file.
+const TOGETHER: Duration = Duration::from_secs(10 * 60);
 /// What is wrong with an origin as a whole, and not with one of its titles.
 const TROUBLE: [SourceError; 6] = [
     SourceError::Unreachable,
@@ -89,12 +97,19 @@ struct Inner {
     picked: Mutex<HashMap<Uuid, VecDeque<Uuid>>>,
     /// Whoever finds out where a title belongs has a turn until it is there.
     storing: tokio::sync::Mutex<()>,
-    /// When something last went wrong with an origin as a whole.
-    failed: Mutex<HashMap<Uuid, Instant>>,
+    /// What last went wrong with an origin.
+    failed: Mutex<HashMap<Uuid, Failed>>,
     /// Somebody changed something that the background sees to.
     changed: Notify,
     /// Where the converter reads films, once it has to.
     window: OnceCell<Arc<window::Window>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Failed {
+    at: Instant,
+    /// The file that broke off, if it was no more than that.
+    file: Option<Uuid>,
 }
 
 /// An origin that is ready to be asked.
@@ -394,11 +409,64 @@ impl Origins {
                 origins::answered(self.pool(), id, account).await
             }
             Err(error) if TROUBLE.contains(error) => {
-                lock(&self.0.failed).insert(id, Instant::now());
+                self.fails(id, None);
                 origins::failed(self.pool(), id, error).await
             }
             Err(_) => Ok(()),
         }
+    }
+
+    /// Lets others that play the same come first for a while. Returns what
+    /// went wrong before.
+    fn fails(&self, id: Uuid, file: Option<Uuid>) -> Option<Failed> {
+        let at = Instant::now();
+        lock(&self.0.failed).insert(id, Failed { at, file })
+    }
+
+    /// Asks an origin for the account. That says how it is as a whole.
+    async fn ask(&self, id: Uuid) -> Result<Account, GetError> {
+        let connection = self.get(id).await?;
+        Ok(connection.provider().account().await?)
+    }
+
+    /// Writes down that a file of an origin broke off. Others that play the
+    /// same come first from now on. Whether the origin is the matter as well,
+    /// and everybody should read that, it says itself in the background. If
+    /// another file has just broken off too, it is.
+    fn breaks_off(
+        &self,
+        file: &RemoteFile,
+        error: &SourceError,
+    ) -> Option<JoinHandle<()>> {
+        if !TROUBLE.contains(error) {
+            return None;
+        }
+        let (this, id, error) = (self.clone(), file.origin, error.clone());
+        let before = self.fails(id, Some(file.id));
+        let others = before.is_some_and(|last| {
+            last.file != Some(file.id) && last.at.elapsed() < TOGETHER
+        });
+        // A friend's server only says this about all that it shares.
+        let ends = matches!(error, SourceError::Ended | SourceError::Waiting);
+        Some(tokio::spawn(async move {
+            let pool = this.pool();
+            let noted = if others || ends {
+                origins::failed(pool, id, &error).await
+            } else {
+                match this.ask(id).await {
+                    Ok(account) => origins::answered(pool, id, &account).await,
+                    Err(GetError::Source(error)) => {
+                        this.note(id, Err(&error)).await
+                    }
+                    Err(GetError::Store(error)) => Err(error),
+                    // Somebody has just switched it off, or taken it out.
+                    Err(_) => Ok(()),
+                }
+            };
+            if let Err(error) = noted {
+                warn!(origin = %id, %error, "nobody noted a break");
+            }
+        }))
     }
 
     /// An origin has sent something, whatever came of the request before.
@@ -414,7 +482,9 @@ impl Origins {
     /// away where something else plays the same.
     pub fn rests(&self, id: Uuid) -> bool {
         let failed = lock(&self.0.failed);
-        failed.get(&id).is_some_and(|at| at.elapsed() < RESTS_FOR)
+        failed
+            .get(&id)
+            .is_some_and(|last| last.at.elapsed() < RESTS_FOR)
     }
 }
 

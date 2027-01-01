@@ -18,7 +18,7 @@ use tokio::{
     sync::mpsc,
     time::{sleep, timeout},
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 /// Parts of a body that wait for a slow player, and how large one is at most.
 /// What is in memory still plays after the origin has ended the stream.
@@ -30,6 +30,8 @@ const TRIES: u32 = 3;
 const BUSY_TRIES: u32 = 4;
 /// Somebody who does not read for so long need not know why it ended.
 const HEARS: Duration = Duration::from_secs(60);
+/// A viewer waits for so long until others can read that an origin is away.
+const MOMENT: Duration = Duration::from_secs(2);
 
 /// A part of a remote file on its way to a player.
 pub struct Passing {
@@ -90,7 +92,9 @@ impl Origins {
                 opened
             }
             Err(error) => {
-                self.note(file.origin, Err(&error)).await?;
+                if let Some(told) = self.breaks_off(file, &error) {
+                    let _ = timeout(MOMENT, told).await;
+                }
                 return Err(error.into());
             }
         };
@@ -186,7 +190,8 @@ impl Pump {
             () = self.connection.ends() => Some(Err(SourceError::Ended)),
             sent = self.pump(opened) => {
                 if let Err(error) = &sent {
-                    self.remember(error).await;
+                    // Before the player hears it, and asks again right away.
+                    drop(self.origins.breaks_off(&self.file, error));
                 }
                 Some(sent)
             }
@@ -201,14 +206,6 @@ impl Pump {
                 reason = error.code(), "a stream of a source broke off");
             let error = parts.send(Err(io::Error::other(error)));
             let _ = timeout(HEARS, error).await;
-        }
-    }
-
-    /// Whoever asks for the title again right away hears why it stopped.
-    async fn remember(&self, error: &SourceError) {
-        let noted = self.origins.note(self.file.origin, Err(error)).await;
-        if let Err(error) = noted {
-            warn!(origin = %self.file.origin, %error, "nobody noted a break");
         }
     }
 

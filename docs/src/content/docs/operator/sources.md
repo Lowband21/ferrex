@@ -103,4 +103,6 @@ Two things need the whole file on your server and are left out for titles from e
 | Every stream is in use | Wait until somebody stops, or ask the provider for more streams. |
 | The access has ended | Renew the login with the provider, or ask your friend for a new invitation. |
 
+If a single film does not play and the others do, its file at the source is broken. Tell your provider or your friend, or choose **Leave it out** in the catalogue.
+
 Switch a source off to stop it for a while. To take it out, choose **Disconnect**. Its titles leave your libraries. What people have watched stays known.

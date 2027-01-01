@@ -147,11 +147,7 @@ impl Origins {
     /// Asks an origin that did not answer whether it is there again. That is a
     /// single request. Its catalogue gets a look only if the last one failed.
     async fn ask_again(&self, id: Uuid) -> Result<(), MediaError> {
-        let asked = async {
-            let connection = self.get(id).await?;
-            Ok::<_, GetError>(connection.provider().account().await?)
-        };
-        match asked.await {
+        match self.ask(id).await {
             Ok(account) => {
                 self.note(id, Ok(&account)).await?;
                 self.changed();

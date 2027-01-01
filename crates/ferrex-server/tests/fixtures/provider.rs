@@ -13,7 +13,7 @@ use axum::{
 use futures_util::stream;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -37,6 +37,8 @@ struct Inside {
     lists_nothing: bool,
     /// What it says about a film when somebody asks for it alone.
     details: HashMap<String, Value>,
+    /// Titles that it breaks off at when somebody asks for one alone.
+    broken: HashSet<String>,
     /// Posters by the key of their film.
     posters: HashMap<String, Vec<u8>>,
     /// Files by the key of their title.
@@ -112,6 +114,11 @@ impl Provider {
         inside.details.insert(key.to_string(), info);
     }
 
+    /// Breaks off when somebody asks for this title alone, or plays it.
+    pub fn breaks_at(&self, key: u32) {
+        self.inside.lock().unwrap().broken.insert(key.to_string());
+    }
+
     /// Has a poster for a film that it lists.
     pub fn poster(&self, key: u32, bytes: Vec<u8>) {
         let mut inside = self.inside.lock().unwrap();
@@ -185,6 +192,10 @@ async fn answer(
     }
     if inside.lists_nothing && action == "get_vod_streams" {
         return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let alone = word("vod_id").or(word("series_id"));
+    if alone.is_some_and(|key| inside.broken.contains(key)) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     let sections = |all: &[(u32, &str)]| {
         let one = |(key, name): &(u32, &str)| {
@@ -276,6 +287,9 @@ async fn play(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let key = file.split('.').next().unwrap_or_default().to_owned();
+    if inside.broken.contains(&key) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let Some(media) = inside.media.get(&key).cloned() else {
         return StatusCode::NOT_FOUND.into_response();
     };

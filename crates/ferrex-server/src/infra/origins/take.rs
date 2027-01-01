@@ -25,9 +25,8 @@ use ferrex_core::{
     types::LibraryId,
 };
 use ferrex_sources::{
-    SourceError,
+    Provider, SourceError,
     offer::{Claims, SectionOf},
-    provider::Details,
 };
 use std::{
     collections::{HashSet, VecDeque},
@@ -159,11 +158,10 @@ async fn closer(
         false => (SectionOf::Films, Subject::Film),
     };
     let connection = origins.get(offer.origin).await?;
-    let details = match connection.provider().details(of, &offer.key).await {
-        // It has nothing more to say about this one.
-        Err(SourceError::Gone | SourceError::Unexpected) => Details::default(),
-        details => details?,
-    };
+    let provider = connection.provider();
+    let details = provider.details(of, &offer.key).await;
+    let details = about_one(provider.as_ref(), details).await?;
+    let details = details.unwrap_or_default();
     let said = Said::of_names(&offer.names());
     let mut claims = numbers(&offer.claims);
     for one in numbers(&details.claims) {
@@ -182,6 +180,23 @@ async fn closer(
             doubts::keep(pool, offer, &evidence).await?;
             Ok(Some(evidence))
         }
+    }
+}
+
+/// What an origin `said` about a single title, or `None` if it has nothing to
+/// say about it. An origin that breaks off there may still be fine, and then
+/// the other titles have nothing to do with it.
+async fn about_one<T>(
+    origin: &dyn Provider,
+    said: Result<T, SourceError>,
+) -> Result<Option<T>, SourceError> {
+    match said {
+        Err(SourceError::Gone) => Ok(None),
+        Err(SourceError::Unreachable | SourceError::Unexpected) => {
+            origin.account().await?;
+            Ok(None)
+        }
+        said => said.map(Some),
     }
 }
 
@@ -413,7 +428,8 @@ impl Round<'_> {
         Ok((root, new))
     }
 
-    /// Takes a film or a series in.
+    /// Takes a film or a series in. An error says that the origin is the
+    /// matter, and not this title.
     async fn take_one(
         &self,
         offer: &Offered,
@@ -424,19 +440,12 @@ impl Round<'_> {
             true => self.series(offer, take, all).await,
             false => self.film(offer, take, all).await,
         };
-        match done {
-            Ok(()) => Ok(()),
-            // The origin is the matter, and not this title.
-            Err(Failure::Source(error)) if error != SourceError::Gone => {
-                Err(error.into())
-            }
-            Err(Failure::Get(error)) => Err(error.into()),
-            Err(error) => {
-                all.failed += 1;
-                warn!(offer = %offer.id, %error, "a title was not taken in");
-                Ok(())
-            }
+        if let Err(Failure::Store(error)) = done {
+            all.failed += 1;
+            warn!(offer = %offer.id, %error, "a title was not taken in");
+            return Ok(());
         }
+        done
     }
 
     /// Who an offer is. Nobody is asked about it twice.
@@ -491,16 +500,23 @@ impl Round<'_> {
         let pool = self.origins.pool();
         let connection = self.origins.get(self.origin).await?;
         let provider = connection.provider();
-        let episodes = provider.episodes(&offer.key).await?;
-        if episodes.is_empty() && taken::has_episodes(pool, offer.id).await? {
+        let said = provider.episodes(&offer.key).await;
+        let mut episodes = about_one(provider.as_ref(), said).await?;
+        if episodes.as_ref().is_some_and(Vec::is_empty)
+            && taken::has_episodes(pool, offer.id).await?
+        {
             // That is more often a fault than a decision, and what a login
-            // hears that has ended. What is known stays until the next look.
+            // hears that has ended.
             provider.account().await?;
+            episodes = None;
+        }
+        let Some(episodes) = episodes else {
+            // What is known stays until the next look.
             taken::read_episodes(pool, offer.id, tmdb_id).await?;
             all.failed += 1;
-            warn!(offer = %offer.id, "a series has no episodes any more");
+            warn!(offer = %offer.id, "nobody says what episodes there are");
             return Ok(());
-        }
+        };
         let which = Which::EpisodesOf(offer.id);
         offers::keep(pool, self.origin, which, &episodes).await?;
         let present: HashSet<String> =
