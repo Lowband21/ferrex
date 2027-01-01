@@ -52,6 +52,15 @@ pub trait Catalog: Send + Sync {
         tmdb_id: u64,
     ) -> std::result::Result<About, ProviderError>;
 
+    /// The same with what happens in it, for people who compare titles.
+    async fn told(
+        &self,
+        subject: Subject,
+        tmdb_id: u64,
+    ) -> std::result::Result<(About, Option<String>), ProviderError> {
+        Ok((self.about(subject, tmdb_id).await?, None))
+    }
+
     /// The number of a title that another provider has a number for.
     async fn number_of(
         &self,

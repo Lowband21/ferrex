@@ -48,6 +48,7 @@ impl Story {
         let plays = why.map_or("Original", |_| "1080p");
         let seen = Seen {
             viewer,
+            file,
             position: Some(position),
             duration: Some(5_400.0),
             plays: plays.into(),

@@ -6,7 +6,10 @@ use axum::{
     http::{Method, StatusCode},
 };
 use axum_test::{TestResponse, TestServer};
-use ferrex_console::origins::{self, Offer, Origin, Preview, Section};
+use ferrex_console::origins::{
+    self, Account, Decided, Language, Numbers, Offer, Origin, Preview, Section,
+    Standing, Why,
+};
 use ferrex_server::infra::{app_state::AppState, startup::NoopStartupHooks};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -108,6 +111,19 @@ impl Fixture {
             }
         }
         anyhow::bail!("it goes on and on")
+    }
+
+    /// Adds a library for films.
+    async fn library(&self) -> Result<Uuid> {
+        let library = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO ferrex.libraries (id, name, library_type, paths)
+             VALUES ($1, 'Films', 'movies', '{/films}')",
+        )
+        .bind(library)
+        .execute(&self.pool)
+        .await?;
+        Ok(library)
     }
 
     async fn rows(&self, table: &str) -> Result<i64> {
@@ -282,14 +298,7 @@ async fn a_catalogue_stays_apart_from_the_library(pool: PgPool) -> Result<()> {
     assert_eq!(page("?series=true").await?, ["The Wire"]);
 
     // A look at what a rule would do saves nothing.
-    let library = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO ferrex.libraries (id, name, library_type, paths)
-         VALUES ($1, 'Films', 'movies', '{/films}')",
-    )
-    .bind(library)
-    .execute(&house.pool)
-    .await?;
+    let library = house.library().await?;
     let rules =
         json!([{ "series": false, "library": library, "sections": ["1"] }]);
     let path = at(origins::PREVIEW, id);
@@ -312,6 +321,205 @@ async fn a_catalogue_stays_apart_from_the_library(pool: PgPool) -> Result<()> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn rules_and_people_decide_what_comes_in(pool: PgPool) -> Result<()> {
+    let house = Fixture::new(pool).await?;
+    let provider = Provider::start().await;
+    provider.films(&[
+        (1, "EN - Heat (1995) [4K]", 1, Some(949)),
+        (2, "EN - Ronin (1998) [1080p]", 1, None),
+        (3, "DE - Metropolis (1927) [1080p]", 1, None),
+        (4, "EN - Rush (2013) [1080p]", 2, None),
+    ]);
+    provider.series(&[(9, "EN - The Wire (2002)")]);
+    let login = wanted(&provider.address, PASSWORD);
+    let tried: Account = house.ask(Method::POST, origins::TRY, login).await?;
+    assert_eq!((tried.films, tried.series), (Some(4), Some(1)));
+    let id = house.connect(&provider).await?.id;
+    house.refresh(id).await?;
+    let nothing = || json!(null);
+
+    let path = at(origins::LANGUAGES, id);
+    let spoken: Vec<Language> =
+        house.ask(Method::GET, &path, nothing()).await?;
+    let spoken = spoken.iter();
+    let spoken = spoken.map(|one| (&*one.code, one.series, one.titles));
+    let spoken: Vec<_> = spoken.collect();
+    assert_eq!(spoken.len(), 3, "{spoken:?}");
+    for one in [("en", false, 3), ("de", false, 1), ("en", true, 1)] {
+        assert!(spoken.contains(&one), "{one:?} in {spoken:?}");
+    }
+
+    // What a draft would do, in numbers and with the titles themselves.
+    let library = house.library().await?;
+    let rules = json!([{
+        "series": false, "library": library, "sections": ["1"],
+        "languages": ["en"], "min_height": 1080,
+    }]);
+    let path = at(origins::PREVIEW, id);
+    let preview: Preview =
+        house.ask(Method::POST, &path, rules.clone()).await?;
+    let films = preview.films.context("no films")?;
+    assert_eq!((preview.taken, films.comes, films.stays), (2, 2, 0));
+    assert_eq!(preview.rules, [2]);
+    let mut out = films.out;
+    out.sort_by_key(|(why, _)| *why != Why::Language);
+    assert_eq!(out, [(Why::Language, 1), (Why::Section, 1)]);
+    let series = preview.series.context("no series")?;
+    assert_eq!(series.out, [(Why::NoRule, 1)]);
+    let would = async |part: &str| -> Result<Vec<String>> {
+        let path = at(origins::PREVIEW_TITLES, id);
+        let path = format!("{path}?part={part}&series=false");
+        let all: Vec<Offer> =
+            house.ask(Method::POST, &path, rules.clone()).await?;
+        let mut all: Vec<_> = all.into_iter().map(|one| one.title).collect();
+        all.sort_unstable();
+        Ok(all)
+    };
+    assert_eq!(would("comes").await?, ["Heat", "Ronin"]);
+    assert_eq!(would("stays").await?, <[&str; 0]>::default());
+    // Somebody has removed the library in the meantime.
+    let astray = json!([{ "series": false, "library": Uuid::now_v7() }]);
+    for route in [origins::PREVIEW, origins::PREVIEW_TITLES] {
+        let path = format!("{}?part=comes", at(route, id));
+        let answer = house.send(Method::POST, &path, astray.clone()).await;
+        assert!(answer.status_code().is_client_error(), "{}", answer.text());
+    }
+    assert_eq!(house.rows("origin_rules").await?, 0, "nothing is saved");
+
+    // Every title says where it stands, and why.
+    let path = at(origins::RULES, id);
+    let _: Value = house.ask(Method::PUT, &path, rules.clone()).await?;
+    let offers = at(origins::OFFERS, id);
+    let read = async |query: &str| -> Result<Vec<Offer>> {
+        let path = format!("{offers}{query}");
+        house.ask(Method::GET, &path, json!(null)).await
+    };
+    let all = read("").await?;
+    let stand = all.iter();
+    let stand = stand.map(|one| (&*one.title, one.standing, one.rule));
+    let out = |why| Some(Standing::Out { why });
+    assert_eq!(
+        stand.collect::<Vec<_>>(),
+        [
+            ("Heat", Some(Standing::Soon), Some(0)),
+            ("Metropolis", out(Why::Language), None),
+            ("Ronin", Some(Standing::Soon), Some(0)),
+            ("Rush", out(Why::Section), None),
+        ]
+    );
+    let sections: Vec<Section> = house
+        .ask(Method::GET, &at(origins::SECTIONS, id), nothing())
+        .await?;
+    assert_eq!((sections[0].taken, sections[0].unclear), (Some(0), 0));
+
+    // Somebody decides about two of them at once, and then about all.
+    let before = house.rows("server_changes").await?;
+    let some = json!({ "offers": [all[1].id, all[3].id], "take": true });
+    let decided: Decided =
+        house.ask(Method::PUT, &offers, some.clone()).await?;
+    assert_eq!(decided.titles, 2);
+    let told: String = sqlx::query_scalar(
+        "SELECT summary FROM ferrex.server_changes
+         WHERE action = 'connection.source_titles'",
+    )
+    .fetch_one(&house.pool)
+    .await?;
+    assert_eq!(told, "Picked 2 titles of Provider");
+    let numbers = async |query: &str| -> Result<Numbers> {
+        let path = format!("{}{query}", at(origins::NUMBERS, id));
+        house.ask(Method::GET, &path, json!(null)).await
+    };
+    let four = Numbers {
+        all: 4,
+        decided: 2,
+        ..Numbers::default()
+    };
+    assert_eq!(numbers("").await?, four);
+    let picked = read("?only=decided").await?;
+    assert!(
+        picked
+            .iter()
+            .all(|one| one.standing == Some(Standing::Soon))
+    );
+    assert_eq!(picked.len(), 2);
+    let every = json!({ "all": { "words": "r" }, "take": false });
+    let decided: Decided = house.ask(Method::PUT, &offers, every).await?;
+    assert_eq!(decided.titles, 3, "Metropolis, Ronin and Rush");
+    let left = read("?words=ronin").await?;
+    assert_eq!(left[0].standing, Some(Standing::LeftOut));
+    let nobody = json!({ "offers": [Uuid::now_v7()], "take": true });
+    let decided: Decided = house.ask(Method::PUT, &offers, nobody).await?;
+    assert_eq!(decided.titles, 0);
+    assert_eq!(house.rows("server_changes").await?, before + 2);
+
+    // About all of them but one, and then about those that one thing keeps
+    // out.
+    let but_one = json!({ "all": {}, "offers": [all[0].id], "take": null });
+    let decided: Decided = house.ask(Method::PUT, &offers, but_one).await?;
+    assert_eq!(decided.titles, 3);
+    let decided = read("?only=decided").await?;
+    assert!(decided.is_empty(), "{decided:?}");
+    let other = read("?why=language").await?;
+    let names: Vec<_> = other.iter().map(|one| &*one.title).collect();
+    assert_eq!(names, ["Metropolis"]);
+    assert_eq!(read("?why=weather").await?, [], "a newer console");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn posters_of_a_provider_come_from_this_server(
+    pool: PgPool,
+) -> Result<()> {
+    let house = Fixture::new(pool).await?;
+    let provider = Provider::start().await;
+    provider.films(&[
+        (1, "Heat (1995)", 1, None),
+        (2, "Ronin (1998)", 1, None),
+        (3, "Thief (1981)", 1, None),
+    ]);
+    let mut large = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(1000, 1500, image::Rgb([180, 60, 20]))
+        .write_to(&mut large, image::ImageFormat::Png)?;
+    provider.poster(1, large.into_inner());
+    provider.poster(2, b"<html>Not found</html>".to_vec());
+    let id = house.connect(&provider).await?.id;
+    house.refresh(id).await?;
+
+    let answer = house
+        .send(Method::GET, &at(origins::OFFERS, id), json!(null))
+        .await;
+    let host = provider.address.trim_start_matches("http://");
+    assert!(!answer.text().contains(host), "a console never goes there");
+    let mut answer: Value = answer.json();
+    let all: Vec<Offer> = serde_json::from_value(answer["data"].take())?;
+    let covers = all.iter().map(|one| one.cover.as_deref());
+    let covers: Vec<Option<&str>> = covers.collect();
+    let [Some(heat), Some(ronin), None] = covers[..] else {
+        anyhow::bail!("{all:?}");
+    };
+    let poster = async |path: &str| {
+        let answer = house.send(Method::GET, path, json!(null)).await;
+        (answer.status_code(), answer.into_bytes())
+    };
+    let (status, small) = poster(heat).await;
+    assert_eq!(status, StatusCode::OK);
+    let small =
+        image::load_from_memory_with_format(&small, image::ImageFormat::Jpeg)?;
+    assert_eq!((small.width(), small.height()), (342, 513));
+    assert_eq!(poster(ronin).await.0, StatusCode::NOT_FOUND);
+    let none = at(origins::COVER, id).replace("{offer}", &id.to_string());
+    assert_eq!(poster(&none).await.0, StatusCode::NOT_FOUND);
+
+    // Neither of them bothers the provider a second time.
+    provider.go_down(true);
+    let asked = provider.asked().len();
+    assert_eq!(poster(heat).await.0, StatusCode::OK);
+    assert_eq!(poster(ronin).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(provider.asked().len(), asked);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn only_administrators_get_near_it(pool: PgPool) -> Result<()> {
     let house = Fixture::new(pool).await?;
     let id = Uuid::now_v7();
@@ -324,12 +532,22 @@ async fn only_administrators_get_near_it(pool: PgPool) -> Result<()> {
         (Method::PUT, origins::SWITCH),
         (Method::POST, origins::REFRESH),
         (Method::DELETE, origins::REFRESH),
+        (Method::GET, origins::OVERVIEW),
         (Method::GET, origins::SECTIONS),
+        (Method::GET, origins::LANGUAGES),
         (Method::GET, origins::OFFERS),
+        (Method::PUT, origins::OFFERS),
+        (Method::GET, origins::NUMBERS),
+        (Method::GET, origins::OFFER),
         (Method::PUT, origins::OFFER),
+        (Method::GET, origins::COVER),
+        (Method::GET, origins::COMPARE),
+        (Method::GET, origins::TITLES),
+        (Method::GET, origins::UNCLEAR),
         (Method::GET, origins::RULES),
         (Method::PUT, origins::RULES),
         (Method::POST, origins::PREVIEW),
+        (Method::POST, origins::PREVIEW_TITLES),
     ] {
         let path = at(route, id).replace("{offer}", &id.to_string());
         let answer = house

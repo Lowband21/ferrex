@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT floor(extract(epoch FROM play.began_at - $2) / 86400)::integer\n                   AS \"day!\", count(*) AS \"times!\"\n        FROM ferrex.share_plays play\n        WHERE play.share_id = $1 AND play.began_at >= $2 GROUP BY 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "times!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "3c10adb64c40815842fed99571ff0371334b4190c4545327a51d36c0f23f9818"
+}

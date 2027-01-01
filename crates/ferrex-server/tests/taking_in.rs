@@ -5,7 +5,9 @@ use anyhow::{Context, Result, ensure};
 use axum::http::Method;
 use ferrex_console::{
     libraries::{How, Kind, LIBRARIES, LIBRARY, Libraries, Library},
-    origins::{self, Offer, Origin},
+    origins::{
+        self, About, Comparison, Offer, Origin, Overview, Standing, Unsure,
+    },
     review::Candidate,
 };
 use ferrex_core::{
@@ -796,6 +798,133 @@ async fn somebody_can_say_who_a_title_is(pool: PgPool) -> Result<()> {
         }
     );
     assert_eq!(house.films().await?, [(ROCKY, false), (NINETEEN, true)]);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_unclear_title_says_what_it_could_be(pool: PgPool) -> Result<()> {
+    let own = "The Fall (2006)/The Fall (2006).mkv";
+    let house = Scanned::open(&pool, &[(Kind::Films, &[own])]).await?;
+    house.rest().await?;
+    let provider = Provider::start().await;
+    provider.films(&[
+        (1, "The Fall", 1, None),
+        (2, "Dune", 1, None),
+        (3, "Rocky (1976)", 1, None),
+        (4, "Nothing Like This (1999)", 1, None),
+    ]);
+    // It lists neither of them with a number, and knows more when somebody
+    // asks for one alone.
+    let story = "A stuntman tells a girl a story.";
+    let long = json!({ "duration_secs": 117 * 60, "plot": story });
+    provider.details(1, long);
+    provider.details(2, json!({ "tmdb_id": DUNE.to_string() }));
+    let origin = house.connect(&provider).await?;
+    let rules = json!([{ "series": false, "library": house.libraries[0] }]);
+    let at = |route: &str| route.replace("{id}", &origin.to_string());
+    let _: Value = house.send(Method::PUT, &at(origins::RULES), rules).await?;
+    let taken = house.take(origin).await?;
+    let first = Taken {
+        added: 1,
+        doubtful: 3,
+        settled: 1,
+        ..Taken::default()
+    };
+    assert_eq!(taken, first, "a number has settled one of three");
+    let second = Taken {
+        added: 1,
+        ..Taken::default()
+    };
+    assert_eq!(house.take(origin).await?, second);
+    assert_eq!(house.take(origin).await?, Taken::default(), "all is done");
+
+    // Two titles wait, and each says why.
+    let nothing = || json!(null);
+    let unclear = async || -> Result<Vec<Offer>> {
+        house.send(Method::GET, origins::UNCLEAR, json!(null)).await
+    };
+    let mut open = unclear().await?;
+    open.sort_by(|a, b| a.title.cmp(&b.title));
+    let [nobody, fall] = &open[..] else {
+        panic!("{open:?}");
+    };
+    assert_eq!(nobody.title, "Nothing Like This");
+    assert_eq!(nobody.doubt.clone().unwrap().why, Unsure::Nothing);
+    let doubt = fall.doubt.clone().context("no doubt")?;
+    assert_eq!((doubt.why, doubt.namesakes), (Unsure::Several, 2));
+    assert_eq!(doubt.minutes, Some(117));
+    let likely = doubt.likely.context("only one is as long")?;
+    assert_eq!((likely.tmdb, likely.year), (THE_FALL as u64, Some(2006)));
+
+    // Whoever compares them sees first what fits, and what is there already.
+    let of = |route: &str, offer: Uuid| {
+        at(route).replace("{offer}", &offer.to_string())
+    };
+    let compared: Comparison = house
+        .send(Method::GET, &of(origins::COMPARE, fall.id), nothing())
+        .await?;
+    assert_eq!((&*compared.from, compared.minutes), ("Provider", Some(117)));
+    assert_eq!(compared.sections, ["Crime"]);
+    assert_eq!(compared.story.as_deref(), Some(story));
+    let could = compared.candidates.iter();
+    let could = could.map(|one| (one.tmdb, one.here.is_some()));
+    assert_eq!(
+        could.collect::<Vec<_>>(),
+        [(THE_FALL as u64, true), (621_191, false)]
+    );
+    // The provider is asked once, until somebody wants to know it anew.
+    let longer = "A stuntman in a hospital tells a girl a story.";
+    let long = json!({ "duration_secs": 117 * 60, "plot": longer });
+    provider.details(1, long);
+    for (again, story) in [("", story), ("?again=true", longer)] {
+        let path = of(origins::COMPARE, fall.id) + again;
+        let compared: Comparison =
+            house.send(Method::GET, &path, nothing()).await?;
+        assert_eq!(compared.story.as_deref(), Some(story), "{again}");
+    }
+    let overview: Overview = house
+        .send(Method::GET, &at(origins::OVERVIEW), nothing())
+        .await?;
+    let newest = overview.newest.iter().map(|one| &*one.title);
+    let mut newest: Vec<_> = newest.collect();
+    newest.sort_unstable();
+    assert_eq!(newest, ["Dune", "Rocky"]);
+    assert_eq!((overview.came_today, overview.unclear.len()), (2, 2));
+    assert_eq!(overview.waits, None, "it answers");
+
+    // Somebody decides. The source then stands behind the file of this house.
+    let wanted = json!({ "tmdb": THE_FALL });
+    let _: Value = house
+        .send(Method::PUT, &of(origins::OFFER, fall.id), wanted)
+        .await?;
+    assert_eq!(house.take(origin).await?.added, 1);
+    assert_eq!(unclear().await?.len(), 1);
+    let about: About = house
+        .send(Method::GET, &of(origins::OFFER, fall.id), nothing())
+        .await?;
+    let library = house.libraries[0];
+    let beside = Standing::In {
+        library,
+        beside_own: true,
+    };
+    assert_eq!(about.offer.standing, Some(beside));
+    assert_eq!(about.minutes, Some(117));
+    let here = about.here.context("it is here")?;
+    let plays = here.plays.iter().map(|one| one.from.as_deref());
+    assert_eq!(here.library, library);
+    assert_eq!(plays.collect::<Vec<_>>(), [None, Some("Provider")]);
+
+    // Without its source, only what nothing else plays is away.
+    let off = json!({ "enabled": false });
+    let _: Value = house.send(Method::PUT, &at(origins::SWITCH), off).await?;
+    let overview: Overview = house
+        .send(Method::GET, &at(origins::OVERVIEW), nothing())
+        .await?;
+    let waits = overview.waits.context("it is off")?;
+    assert_eq!((waits.films, waits.series), (2, 0));
+    let mut away: Vec<_> = waits.titles.iter().map(|one| &*one.title).collect();
+    away.sort_unstable();
+    assert_eq!(away, ["Dune", "Rocky"]);
     Ok(())
 }
 

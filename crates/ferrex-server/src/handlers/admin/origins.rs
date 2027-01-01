@@ -1,50 +1,61 @@
 //! Providers that titles can play from, for administrators.
 //!
 //! A login goes in and never comes out again. Changes to an account’s
-//! audience also retire its withdrawn live screens.
+//! audience also retire its withdrawn live screens. What a source lists is in
+//! [`catalogue`].
 
-use super::review::Search;
+pub mod catalogue;
+
 use crate::infra::{
     app_state::AppState,
     errors::{AppError, AppResult},
-    origins::{self as sources, refresh::Running, vault::Words},
-    review,
+    origins::{
+        self as sources,
+        refresh::{Running, next_look},
+        vault::Words,
+    },
 };
 use axum::{
     Extension, Json,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::StatusCode,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ferrex_console::origins::{
-    Account, Asked, Audience, Decision, Kind, Offer, Only, Origin, Preview,
-    Refresh, Rule, Section, Switch, Titles, Trouble, WantedOrigin,
+    Account, Audience, Kind, Origin, Refresh, Switch, Titles, Trouble,
+    WantedOrigin, Watching,
 };
-use ferrex_console::review::Candidate;
 use ferrex_core::{
     api::types::ApiResponse,
     database::repositories::origins::{
-        self, Wanted, offers,
+        self, Wanted, catalogue as stored, overview,
         refreshes::{self, Counts, Ended},
-        rules, taken, viewers,
+        rules, viewers,
     },
     domain::{
-        scan::actors::provider::evidence::{Said, Subject},
         server_changes::{Author, Change, Target},
+        users::user::User,
     },
     error::MediaError,
-    types::LibraryId,
 };
 use ferrex_sources::{
-    Secret, SourceError, name::language, offer::SectionOf, xtream::Login,
+    Provider, Secret, SourceError,
+    offer::{Section, SectionOf},
+    xtream::{EVERYTHING, Login, Panel, Xtream},
 };
+use futures::StreamExt;
 use serde_json::json;
 use sqlx::PgConnection;
+use std::time::Duration;
 use tracing::info;
 use url::Url;
 use uuid::Uuid;
 
 type Answer<T = Vec<Origin>> = AppResult<Json<ApiResponse<T>>>;
+
+/// Somebody waits while the titles of a provider are counted. They hear no
+/// number if that takes longer.
+const COUNTING: Duration = Duration::from_secs(10);
 
 fn answer<T>(what: T) -> Answer<T> {
     Ok(Json(ApiResponse::success(what)))
@@ -65,13 +76,43 @@ fn refused(code: &str) -> AppError {
 }
 
 /// Every origin with how it is.
-pub async fn read(State(state): State<AppState>) -> Answer {
+pub async fn read(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Answer {
+    every(&state, &user).await
+}
+
+/// The same after a change. `reader` hears nothing about libraries that they
+/// may not see.
+async fn every(state: &AppState, reader: &User) -> Answer {
     let pool = state.postgres().pool().clone();
     let mut all = Vec::new();
     for origin in origins::all(&pool).await? {
         let last = refreshes::newest(&pool, origin.id, 1).await?.pop();
         let running = state.origins().refreshing(origin.id);
-        let titles = offers::totals(&pool, origin.id).await?;
+        let rules = rules::all(&pool, origin.id).await?;
+        let titles = stored::totals(&pool, origin.id, &rules).await?;
+        let next = last.as_ref().filter(|_| origin.enabled);
+        let next = next.map(|last| next_look(&origin, last));
+        let refresh = match (running, last) {
+            (Some(running), _) => Some(going_on(running)),
+            (None, Some(last)) => {
+                let began = last.began_at;
+                let came = overview::came_since(&pool, origin.id, began);
+                let came_in = Some(came.await?);
+                Some(Refresh {
+                    came_in,
+                    ..over(last)
+                })
+            }
+            (None, None) => None,
+        };
+        let now = state.origins().watching(origin.id);
+        let now = match now.is_empty() {
+            true => Vec::new(),
+            false => overview::watching(&pool, reader.id, &now).await?,
+        };
         let number = |limit: Option<i32>| {
             limit.and_then(|limit| u32::try_from(limit).ok())
         };
@@ -106,16 +147,48 @@ pub async fn read(State(state): State<AppState>) -> Answer {
                 series: titles.series,
                 films_taken: titles.films_taken,
                 episodes_taken: titles.episodes_taken,
+                series_taken: titles.series_taken,
+                films_unclear: titles.films_unclear,
+                series_unclear: titles.series_unclear,
             },
-            refresh: running.map(going_on).or_else(|| last.map(over)),
+            next_look: next
+                .filter(|_| {
+                    refresh.as_ref().is_some_and(|it| it.ended_at.is_some())
+                })
+                .map(said),
+            refresh,
             code,
+            rules: u32::try_from(rules.len()).unwrap_or(u32::MAX),
+            now: now.into_iter().map(watching).collect(),
         });
     }
     answer(all)
 }
 
+fn watching(one: overview::Watching) -> Watching {
+    Watching {
+        user: one.user,
+        name: one.name,
+        title: one.title,
+        episode: numbered(one.season, one.episode),
+        height: one.height.and_then(|height| u32::try_from(height).ok()),
+    }
+}
+
+/// `S01E03`, for an episode.
+pub(super) fn numbered(
+    season: Option<i16>,
+    episode: Option<i16>,
+) -> Option<String> {
+    let both = season.zip(episode);
+    both.map(|(season, episode)| format!("S{season:02}E{episode:02}"))
+}
+
 fn going_on(running: Running) -> Refresh {
-    shown(running.began_at, running.counts())
+    Refresh {
+        expected: running.expected(),
+        ..shown(running.began_at, running.counts())
+    }
 }
 
 fn over(refresh: refreshes::Refresh) -> Refresh {
@@ -144,6 +217,8 @@ fn shown(began_at: DateTime<Utc>, counts: Counts) -> Refresh {
         withdrawn: counts.withdrawn,
         held_back: counts.held_back,
         unreadable: counts.unreadable,
+        came_in: None,
+        expected: None,
     }
 }
 
@@ -211,16 +286,34 @@ impl Checked {
         }
     }
 
-    /// Signs in once. Says as well whether the provider is in this house.
+    /// Signs in once.
     async fn sign_in(
         &self,
-    ) -> AppResult<(ferrex_sources::offer::Account, bool)> {
-        let panel = ferrex_sources::xtream::Panel::new(self.login.clone());
-        let panel = panel.await.map_err(|error| refused(error.code()))?;
+    ) -> AppResult<(ferrex_sources::offer::Account, Panel)> {
+        let panel = Panel::new(self.login.clone()).await;
+        let panel = panel.map_err(|error| refused(error.code()))?;
         let account = panel.account().await;
         let account = account.map_err(|error| refused(error.code()))?;
-        Ok((account, panel.is_home()))
+        Ok((account, panel))
     }
+}
+
+/// How many titles of a kind a provider lists, unless it takes too long.
+async fn count(provider: &Xtream, of: SectionOf) -> Option<i64> {
+    let everything = Section {
+        key: EVERYTHING.into(),
+        of,
+        name: String::new(),
+    };
+    let counted = async {
+        let mut list = provider.list(&everything);
+        let mut titles = 0;
+        while let Some(some) = list.next().await {
+            titles += some.ok()?.offers.len();
+        }
+        i64::try_from(titles).ok()
+    };
+    tokio::time::timeout(COUNTING, counted).await.ok()?
 }
 
 fn unkept(error: anyhow::Error) -> AppError {
@@ -228,12 +321,19 @@ fn unkept(error: anyhow::Error) -> AppError {
     AppError::internal_logged(public, error)
 }
 
-/// Finds out whether a sign-in works, and saves nothing.
+/// Finds out whether a sign-in works and what there is, and saves nothing.
 pub async fn try_out(Json(wanted): Json<WantedOrigin>) -> Answer<Account> {
-    let (account, _) = Checked::new(&wanted, None)?.sign_in().await?;
+    let (account, panel) = Checked::new(&wanted, None)?.sign_in().await?;
+    let provider = Xtream::new(panel);
+    let (films, series) = tokio::join!(
+        count(&provider, SectionOf::Films),
+        count(&provider, SectionOf::Series),
+    );
     answer(Account {
         allowed_streams: account.streams,
         access_ends: account.ends.map(said),
+        films,
+        series,
     })
 }
 
@@ -241,10 +341,12 @@ pub async fn try_out(Json(wanted): Json<WantedOrigin>) -> Answer<Account> {
 pub async fn connect(
     State(state): State<AppState>,
     Extension(author): Extension<Author>,
+    Extension(user): Extension<User>,
     Json(wanted): Json<WantedOrigin>,
 ) -> Answer {
     let checked = Checked::new(&wanted, None)?;
-    let (account, home) = checked.sign_in().await?;
+    let (account, panel) = checked.sign_in().await?;
+    let home = panel.is_home();
     let id = Uuid::now_v7();
     let sealed = state.origins().vault().seal(id, &checked.words());
     let sealed = sealed.map_err(unkept)?;
@@ -267,9 +369,12 @@ pub async fn connect(
     .await?;
     state.origins().note(id, Ok(&account)).await?;
     info!(origin = %id, name = checked.name, "connected a source");
+    if let Some(titles) = wanted.titles {
+        state.origins().expect(id, titles);
+    }
     // Its catalogue is the next thing that somebody wants to see.
     state.origins().changed();
-    read(State(state)).await
+    every(&state, &user).await
 }
 
 /// Changes one. Without a new password the old one stays, but it only goes
@@ -277,6 +382,7 @@ pub async fn connect(
 pub async fn change(
     State(state): State<AppState>,
     Extension(author): Extension<Author>,
+    Extension(user): Extension<User>,
     Path(id): Path<Uuid>,
     Json(wanted): Json<WantedOrigin>,
 ) -> Answer {
@@ -284,7 +390,7 @@ pub async fn change(
     let before = origins::find(&pool, id).await?.ok_or_else(gone)?;
     if before.kind == origins::Kind::Peer {
         rename(&state, &author, &before, &wanted).await?;
-        return read(State(state)).await;
+        return every(&state, &user).await;
     }
     let known = match origins::login(&pool, id).await? {
         Some(sealed) => {
@@ -305,8 +411,8 @@ pub async fn change(
     let address = checked.login.address().as_str();
     let (mut account, mut home) = (None, before.home);
     if is_new || address != before.address {
-        let (now, is_home) = checked.sign_in().await?;
-        (account, home) = (Some(now), is_home);
+        let (now, panel) = checked.sign_in().await?;
+        (account, home) = (Some(now), panel.is_home());
     }
     let sealed = is_new
         .then(|| state.origins().vault().seal(id, &checked.words()))
@@ -343,7 +449,7 @@ pub async fn change(
     if let Some(account) = account {
         state.origins().note(id, Ok(&account)).await?;
     }
-    read(State(state)).await
+    every(&state, &user).await
 }
 
 /// Changes what a friend's server is called here, and how many streams of it
@@ -392,6 +498,7 @@ async fn end_streams(state: &AppState, id: Uuid, viewers: Option<&[Uuid]>) {
 pub async fn disconnect(
     State(state): State<AppState>,
     Extension(author): Extension<Author>,
+    Extension(user): Extension<User>,
     Path(id): Path<Uuid>,
 ) -> Answer {
     let pool = state.postgres().pool().clone();
@@ -411,13 +518,14 @@ pub async fn disconnect(
     end_streams(&state, id, Some(&[])).await;
     state.origins().changed();
     info!(origin = %id, name = origin.name, "disconnected a source");
-    read(State(state)).await
+    every(&state, &user).await
 }
 
 /// Lets titles play from one, or not.
 pub async fn switch(
     State(state): State<AppState>,
     Extension(author): Extension<Author>,
+    Extension(user): Extension<User>,
     Path(id): Path<Uuid>,
     Json(Switch { enabled }): Json<Switch>,
 ) -> Answer {
@@ -440,13 +548,14 @@ pub async fn switch(
         }
         state.origins().changed();
     }
-    read(State(state)).await
+    every(&state, &user).await
 }
 
 /// Says who may watch from one.
 pub async fn keep_to(
     State(state): State<AppState>,
     Extension(author): Extension<Author>,
+    Extension(user): Extension<User>,
     Path(id): Path<Uuid>,
     Json(Audience { viewers: wanted }): Json<Audience>,
 ) -> Answer {
@@ -472,12 +581,13 @@ pub async fn keep_to(
         .await?;
         end_streams(&state, id, wanted.as_deref()).await;
     }
-    read(State(state)).await
+    every(&state, &user).await
 }
 
 /// Looks through a catalogue now.
 pub async fn refresh(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path(id): Path<Uuid>,
 ) -> Answer {
     let pool = state.postgres().pool().clone();
@@ -487,205 +597,17 @@ pub async fn refresh(
     }
     let stop = state.context().shutdown_token();
     state.origins().refresh(id, &stop);
-    read(State(state)).await
+    every(&state, &user).await
 }
 
 /// Stops that.
 pub async fn stop_refresh(
     State(state): State<AppState>,
+    Extension(user): Extension<User>,
     Path(id): Path<Uuid>,
 ) -> Answer {
     state.origins().stop_refresh(id);
-    read(State(state)).await
-}
-
-/// The parts of a catalogue.
-pub async fn sections(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> Answer<Vec<Section>> {
-    let pool = state.postgres().pool().clone();
-    origins::find(&pool, id).await?.ok_or_else(gone)?;
-    let all = offers::sections(&pool, id).await?.into_iter();
-    answer(
-        all.map(|(section, titles)| Section {
-            key: section.key,
-            series: section.of == SectionOf::Series,
-            name: section.name,
-            titles,
-        })
-        .collect(),
-    )
-}
-
-/// A page of a catalogue.
-pub async fn page(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    Query(asked): Query<Asked>,
-) -> Answer<Vec<Offer>> {
-    let pool = state.postgres().pool().clone();
-    origins::find(&pool, id).await?.ok_or_else(gone)?;
-    let asked = offers::Asked {
-        series: asked.series,
-        words: asked.words.as_deref(),
-        section: asked.section.as_deref(),
-        only: asked.only.map(|only| match only {
-            Only::Taken => offers::Only::Taken,
-            Only::Doubtful => offers::Only::Doubtful,
-            Only::Decided => offers::Only::Decided,
-        }),
-        after: asked.after,
-    };
-    let all = offers::page(&pool, id, &asked).await?.into_iter();
-    answer(
-        all.map(|one| Offer {
-            id: one.id,
-            name: one.name,
-            title: one.title,
-            year: one.year,
-            language: one.language,
-            height: one.height,
-            hdr: one.hdr,
-            adult: one.adult,
-            sections: one.sections,
-            tmdb_id: one.tmdb_id,
-            is_doubtful: one.is_doubtful,
-            take: one.take,
-            is_taken: one.is_taken,
-        })
-        .collect(),
-    )
-}
-
-/// Decides about one title, whatever the rules say.
-pub async fn decide(
-    State(state): State<AppState>,
-    Path((id, offer)): Path<(Uuid, Uuid)>,
-    Json(Decision { take, tmdb }): Json<Decision>,
-) -> Answer<()> {
-    let pool = state.postgres().pool().clone();
-    let mut both = pool.begin().await?;
-    let mut is_there = rules::decide(&mut both, id, offer, take).await?;
-    if let Some(tmdb) = tmdb {
-        is_there &= taken::choose(&mut both, id, offer, tmdb).await?;
-    }
-    if !is_there {
-        return Err(gone());
-    }
-    both.commit().await?;
-    state.origins().changed();
-    answer(())
-}
-
-/// Titles that somebody could have in mind for one.
-pub async fn titles(
-    State(state): State<AppState>,
-    Path((id, offer)): Path<(Uuid, Uuid)>,
-    Query(Search { text }): Query<Search>,
-) -> Answer<Vec<Candidate>> {
-    let pool = state.postgres().pool().clone();
-    let offered = taken::offered(&pool, &[offer]).await?.pop();
-    let is_of_it =
-        |one: &taken::Offered| one.origin == id && one.place.is_none();
-    let offered = offered.filter(is_of_it).ok_or_else(gone)?;
-    let subject = match offered.is_series {
-        true => Subject::Series,
-        false => Subject::Film,
-    };
-    let said = Said::of_names(&offered.names());
-    let found = review::titles(&state, subject, &text, &said).await;
-    answer(found.map_err(|error| {
-        AppError::internal_logged("TMDB does not answer", error)
-    })?)
-}
-
-/// What is taken from an origin by itself.
-pub async fn read_rules(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> Answer<Vec<Rule>> {
-    let pool = state.postgres().pool().clone();
-    origins::find(&pool, id).await?.ok_or_else(gone)?;
-    let all = rules::all(&pool, id).await?.into_iter();
-    answer(
-        all.map(|rule| Rule {
-            series: rule.series,
-            library: rule.library.0,
-            sections: rule.sections,
-            languages: rule.languages,
-            min_height: rule.min_height,
-            adult: rule.adult,
-            unsure: rule.unsure,
-        })
-        .collect(),
-    )
-}
-
-fn known(rules: Vec<Rule>) -> Vec<rules::Rule> {
-    let lower = |all: Vec<String>| -> Vec<String> {
-        let all = all.iter().map(|one| one.trim().to_lowercase());
-        all.map(|one| language(&one).to_owned()).collect()
-    };
-    let rules = rules.into_iter().map(|rule| rules::Rule {
-        series: rule.series,
-        library: LibraryId(rule.library),
-        sections: rule.sections,
-        languages: rule.languages.map(lower),
-        min_height: rule.min_height.filter(|height| *height > 0),
-        adult: rule.adult,
-        unsure: rule.unsure,
-    });
-    rules.collect()
-}
-
-/// Replaces the rules of an origin.
-pub async fn put_rules(
-    State(state): State<AppState>,
-    Extension(author): Extension<Author>,
-    Path(id): Path<Uuid>,
-    Json(rules): Json<Vec<Rule>>,
-) -> Answer<Vec<Rule>> {
-    let pool = state.postgres().pool().clone();
-    let origin = origins::find(&pool, id).await?.ok_or_else(gone)?;
-    let libraries = rules.iter().map(|rule| LibraryId(rule.library));
-    let libraries: Vec<LibraryId> = libraries.collect();
-    let words = match rules.len() {
-        0 => format!("Takes nothing by itself from {} any more", origin.name),
-        _ => format!("Changed what is taken from {}", origin.name),
-    };
-    let target = Target::connection(&id.to_string(), &origin.name);
-    let change = Change::new("connection.source_rules", target, words)
-        .after(json!({ "rules": rules }))
-        .naming(libraries);
-    let rules = known(rules);
-    in_one(&state, &author, Some(change), async |connection| {
-        rules::replace(connection, id, &rules).await?;
-        Ok(true)
-    })
-    .await?;
-    state.origins().changed();
-    read_rules(State(state), Path(id)).await
-}
-
-/// What rules would do with the catalogue as it is. Nothing is saved.
-pub async fn preview(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    Json(rules): Json<Vec<Rule>>,
-) -> Answer<Preview> {
-    let pool = state.postgres().pool().clone();
-    origins::find(&pool, id).await?.ok_or_else(gone)?;
-    let mut transaction = pool.begin().await?;
-    rules::replace(&mut transaction, id, &known(rules)).await?;
-    let found = rules::preview(&mut transaction, id).await?;
-    transaction.rollback().await?;
-    answer(Preview {
-        taken: found.taken,
-        here: found.here,
-        doubtful: found.doubtful,
-        untold: found.untold,
-    })
+    every(&state, &user).await
 }
 
 /// Makes a change and records it, or does neither. `make` says whether there

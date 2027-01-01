@@ -1,11 +1,18 @@
 //! What this server shares with other servers, and invitations from them.
 
-use super::review::Search;
+use super::{
+    origins::{
+        catalogue::{self, DAYS, Place},
+        numbered,
+    },
+    review::Search,
+};
 use crate::infra::{
     app_state::AppState,
     direct_connect::configured_descriptor,
     errors::{AppError, AppResult},
     origins as sources,
+    review::art,
     shares::{Invitation, code, half, own_key, seal, server_id},
 };
 use axum::{
@@ -16,14 +23,14 @@ use axum::{
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_connect::{Bridge, ConnectionDescriptor};
 use ferrex_console::shares::{
-    Accepted, Asking, Collection, Content, Invited, Limits, Pause, Play, Share,
-    Stage, Title, Use, WantedShare,
+    Accepted, Asking, Choice, Collection, Content, Invited, Limits, Pause,
+    Plan, Play, Playing, Seen, Share, Stage, Title, Use, Viewer, WantedShare,
 };
 use ferrex_core::{
     api::types::ApiResponse,
     database::repositories::{
         origins::{self, Kind, Wanted},
-        shares,
+        shares::{self, seen},
     },
     domain::{
         server_changes::{Author, Change, Target},
@@ -36,8 +43,10 @@ use ferrex_sources::{
     SourceError,
     peer::{Join, Peer},
 };
+use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgConnection;
+use std::collections::{HashMap, HashSet};
 use tracing::info;
 use uuid::Uuid;
 
@@ -158,14 +167,62 @@ fn checked(
         max_height: limits.max_height.and_then(small),
         ends_at,
     };
-    let content = &wanted.content;
-    let content = shares::Content {
+    Ok((limits, chosen(&wanted.content)))
+}
+
+fn chosen(content: &Content) -> shares::Content {
+    shares::Content {
         libraries: content.libraries.iter().copied().map(LibraryId).collect(),
         collections: content.collections.clone(),
         films: content.films.clone(),
         series: content.series.clone(),
-    };
-    Ok((limits, content))
+    }
+}
+
+/// Every library that somebody could want to share.
+pub async fn choices(State(state): State<AppState>) -> Answer<Vec<Choice>> {
+    let all = seen::choices(state.postgres().pool()).await?.into_iter();
+    answer(
+        all.map(|one| Choice {
+            library: one.library.0,
+            name: one.name,
+            series: one.is_series,
+            titles: one.titles,
+            others: one.others,
+            bytes: one.bytes,
+        })
+        .collect(),
+    )
+}
+
+/// Which titles of a plan somebody wants to see.
+#[derive(Debug, Deserialize)]
+pub struct Which {
+    #[serde(default)]
+    series: bool,
+    /// So many are known already.
+    #[serde(default)]
+    from: i64,
+}
+
+/// What another server would see with these choices. Nothing is saved.
+pub async fn preview(
+    State(state): State<AppState>,
+    Query(Which { series, from }): Query<Which>,
+    Json(plan): Json<Plan>,
+) -> Answer<Seen> {
+    let content = chosen(&plan.content);
+    let most = plan.max_height.and_then(|most| i32::try_from(most).ok());
+    let most = most.filter(|most| *most > 0);
+    let which = seen::Which { series, from };
+    let pool = state.postgres().pool().clone();
+    let all = seen::would(&pool, &content, most, which).await?;
+    let titles = all.titles.into_iter().map(catalogue::title);
+    answer(Seen {
+        films: all.films,
+        series: all.series,
+        titles: titles.collect(),
+    })
 }
 
 /// Makes a share with an invitation that works once. The answer has it for the
@@ -330,9 +387,27 @@ pub async fn end(
 pub async fn usage(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(place): Query<Place>,
 ) -> Answer<Use> {
     let pool = state.postgres().pool().clone();
     shares::find(&pool, id).await?.ok_or_else(gone)?;
+    let [_, since] = place.days(Utc::now());
+    let mut connection = pool.acquire().await?;
+    let which = seen::Which::default();
+    let all = seen::seen(&mut connection, id, which).await?;
+    drop(connection);
+    let watched = seen::watched(&pool, id, since, DAYS).await?;
+    let viewers = seen::viewers(&pool, id, since).await?.into_iter();
+    let now = playing(&state, id).await?;
+    let on: HashSet<&str> = now.iter().map(|one| &*one.alias).collect();
+    let viewers: Vec<Viewer> = viewers
+        .map(|one| Viewer {
+            now: on.contains(&*one.alias),
+            alias: one.alias,
+            last_at: said(one.last_at),
+            plays: one.plays,
+        })
+        .collect();
     let content = shares::content(&pool, id).await?;
     let ids = |all: &[(Uuid, bool)]| -> Vec<Uuid> {
         all.iter().map(|(id, _)| *id).collect()
@@ -357,7 +432,41 @@ pub async fn usage(
                 bytes: play.bytes,
             })
             .collect(),
+        films: Some(all.films),
+        series: Some(all.series),
+        watched: Some(catalogue::watched(watched)),
+        viewers,
+        now,
     })
+}
+
+/// What the other server plays from here at this moment.
+async fn playing(state: &AppState, id: Uuid) -> AppResult<Vec<Playing>> {
+    let watchers = state.shares().watching(id);
+    if watchers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let files: Vec<Uuid> = watchers.iter().map(|(_, file)| *file).collect();
+    let known = seen::playing(state.postgres().pool(), &files).await?;
+    let known: HashMap<Uuid, seen::Playing> =
+        known.into_iter().map(|one| (one.file, one)).collect();
+    let all = watchers.into_iter().filter_map(|(alias, file)| {
+        let one = known.get(&file)?.clone();
+        Some(Playing {
+            alias,
+            title: catalogue::title(one.title),
+            episode: numbered(one.season, one.episode),
+            height: one.height.and_then(|height| u32::try_from(height).ok()),
+            bit_rate: one.bit_rate.and_then(|rate| u64::try_from(rate).ok()),
+            backdrop: picture(art::WIDE, one.backdrop),
+        })
+    });
+    Ok(all.collect())
+}
+
+/// Where a picture is that TMDB has.
+fn picture(size: &str, path: Option<String>) -> Option<String> {
+    path.and_then(|path| art::address(size, &path))
 }
 
 fn title(one: shares::Title) -> Title {
@@ -367,6 +476,7 @@ fn title(one: shares::Title) -> Title {
         title: one.title,
         year: one.year,
         library: one.library,
+        poster: picture(art::SMALL, one.poster),
     }
 }
 
@@ -384,11 +494,19 @@ pub async fn titles(
 pub async fn collections(
     State(state): State<AppState>,
 ) -> Answer<Vec<Collection>> {
-    let all = shares::collections(state.postgres().pool()).await?;
-    let all = all.into_iter().map(|one| Collection {
-        id: one.id,
-        title: one.title,
-        titles: one.titles,
+    let pool = state.postgres().pool().clone();
+    let spread = seen::spread(&pool).await?;
+    let all = shares::collections(&pool).await?;
+    let all = all.into_iter().map(|one| {
+        let parts = spread.iter().filter(|(kept, ..)| *kept == one.id);
+        Collection {
+            id: one.id,
+            title: one.title,
+            titles: one.titles,
+            libraries: parts
+                .map(|(_, library, titles)| (library.0, *titles))
+                .collect(),
+        }
     });
     answer(all.collect())
 }

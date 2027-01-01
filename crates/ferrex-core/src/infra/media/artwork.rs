@@ -7,6 +7,15 @@ use std::io::Cursor;
 pub fn normalize_artwork(
     bytes: &[u8],
 ) -> Result<(Vec<u8>, u32, u32), &'static str> {
+    fitted_artwork(bytes, 2048)
+}
+
+/// The same for a picture that somebody needs only so small. `longest` is what
+/// its longer side has at most.
+pub fn fitted_artwork(
+    bytes: &[u8],
+    longest: u32,
+) -> Result<(Vec<u8>, u32, u32), &'static str> {
     if bytes.len() > ARTWORK_MAX_UPLOAD_BYTES {
         return Err("artwork_invalid_size");
     }
@@ -42,8 +51,8 @@ pub fn normalize_artwork(
     let mut decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(|_| "artwork_invalid_image")?;
     decoded.apply_orientation(orientation);
-    let normalized = if decoded.width() > 2048 || decoded.height() > 2048 {
-        decoded.thumbnail(2048, 2048)
+    let normalized = if decoded.width().max(decoded.height()) > longest {
+        decoded.thumbnail(longest, longest)
     } else {
         decoded
     }

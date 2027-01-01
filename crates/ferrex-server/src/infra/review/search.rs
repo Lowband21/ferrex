@@ -21,14 +21,15 @@ enum Wanted {
 }
 
 /// Titles that fit a name, a name with a year, or a link or a number of TMDB,
-/// IMDb or TVDB. Each is compared with what the file says.
+/// IMDb or TVDB. Each is compared with what the file says, and comes with what
+/// happens in it.
 pub async fn titles(
     catalog: &dyn Catalog,
     subject: Subject,
     text: &str,
     said: &Said,
     household: &Household,
-) -> Result<Vec<Candidate>, ProviderError> {
+) -> Result<Vec<(Candidate, Option<String>)>, ProviderError> {
     let mut numbers: Vec<u64> = Vec::new();
     let mut has_words = false;
     for wanted in read(subject, text) {
@@ -54,12 +55,14 @@ pub async fn titles(
         }
     }
     numbers.truncate(MOST);
-    let asked = numbers.iter().map(|id| catalog.about(subject, *id));
+    let asked = numbers.iter().map(|id| catalog.told(subject, *id));
     let mut titles = Vec::new();
     let mut trouble = None;
     for about in join_all(asked).await {
         match about {
-            Ok(about) => titles.push(Candidate::new(&about, said, household)),
+            Ok((about, story)) => {
+                titles.push((Candidate::new(&about, said, household), story));
+            }
             Err(ProviderError::NotFound) => {}
             Err(error) => trouble = Some(error),
         }

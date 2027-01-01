@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT count(*) AS \"many!\"\n        FROM (\n            SELECT FROM ferrex.media_files file\n            LEFT JOIN ferrex.episode_references episode\n              ON episode.id = file.media_id\n            WHERE file.origin_id = $1 AND file.is_available\n            GROUP BY coalesce(episode.series_id, file.media_id)\n            HAVING min(file.discovered_at) >= $2\n        ) title\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "many!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2e6af3ca58b7bcd5983be1a1e10b8164e7f93dae408d8d02f9476969ac549144"
+}

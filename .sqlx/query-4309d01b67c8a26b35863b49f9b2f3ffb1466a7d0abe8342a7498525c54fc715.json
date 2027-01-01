@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT listed FROM ferrex.origin_refreshes\n         WHERE origin_id = $1 AND result = 'completed'\n         ORDER BY began_at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "listed",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4309d01b67c8a26b35863b49f9b2f3ffb1466a7d0abe8342a7498525c54fc715"
+}

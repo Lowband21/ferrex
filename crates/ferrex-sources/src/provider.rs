@@ -5,7 +5,7 @@
 
 use crate::{
     error::SourceError,
-    offer::{Account, Claims, Offer, Release, Section},
+    offer::{Account, Claims, Offer, Release, Section, SectionOf},
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -31,8 +31,19 @@ pub trait Provider: fmt::Debug + Send + Sync {
     /// its own, so ask only for a series that somebody wants.
     async fn episodes(&self, series: &str) -> Result<Vec<Offer>, SourceError>;
 
-    /// More about one film, by its key. Costs a request of its own too.
-    async fn details(&self, film: &str) -> Result<Details, SourceError>;
+    /// More about one film or one series, by its key. Costs a request of its
+    /// own too.
+    async fn details(
+        &self,
+        of: SectionOf,
+        key: &str,
+    ) -> Result<Details, SourceError>;
+
+    /// The picture at an address that one of its offers has as its cover.
+    /// Whoever asks makes sure that it is one.
+    async fn picture(&self, _address: &str) -> Result<Vec<u8>, SourceError> {
+        Err(SourceError::Gone)
+    }
 
     /// Opens a part of a title. It takes one of the streams that the login
     /// allows until the body is dropped.
@@ -55,13 +66,17 @@ pub struct Batch {
     pub unreadable: usize,
 }
 
-/// What an origin says about a film when asked for it alone.
+/// What an origin says about a title when asked for it alone.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Details {
     /// Who it is.
     pub claims: Claims,
     /// What the file is like.
     pub release: Release,
+    /// What happens in it.
+    pub story: Option<String>,
+    /// Who made it.
+    pub by: Option<String>,
 }
 
 /// Something that can be played.

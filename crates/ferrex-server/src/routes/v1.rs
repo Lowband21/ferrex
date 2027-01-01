@@ -35,7 +35,8 @@ use crate::{
             backup as admin_backup, connections as admin_connections,
             dev_handlers, health as admin_health, jobs as admin_jobs,
             libraries as admin_libraries, log as admin_log,
-            machine as admin_machine, media_root, origins as admin_origins,
+            machine as admin_machine, media_root,
+            origins::{self as admin_origins, catalogue as admin_catalogue},
             people as admin_people, playback_markers as admin_markers,
             review as admin_review, settings as admin_settings,
             shares as admin_shares, viewing as admin_viewing,
@@ -1029,6 +1030,8 @@ pub(crate) fn admin_routes() -> Router<AppState> {
         .route(shares::USE, get(admin_shares::usage))
         .route(shares::TITLES, get(admin_shares::titles))
         .route(shares::COLLECTIONS, get(admin_shares::collections))
+        .route(shares::CHOICES, get(admin_shares::choices))
+        .route(shares::PREVIEW, post(admin_shares::preview))
         .route(
             shares::VIEWER,
             axum::routing::delete(admin_shares::forget_viewer),
@@ -1043,15 +1046,31 @@ pub(crate) fn admin_routes() -> Router<AppState> {
             origins::REFRESH,
             post(admin_origins::refresh).delete(admin_origins::stop_refresh),
         )
-        .route(origins::SECTIONS, get(admin_origins::sections))
-        .route(origins::OFFERS, get(admin_origins::page))
-        .route(origins::OFFER, put(admin_origins::decide))
-        .route(origins::TITLES, get(admin_origins::titles))
+        .route(origins::OVERVIEW, get(admin_catalogue::overview))
+        .route(origins::SECTIONS, get(admin_catalogue::sections))
+        .route(origins::LANGUAGES, get(admin_catalogue::languages))
+        .route(
+            origins::OFFERS,
+            get(admin_catalogue::page).put(admin_catalogue::decide_many),
+        )
+        .route(origins::NUMBERS, get(admin_catalogue::numbers))
+        .route(
+            origins::OFFER,
+            get(admin_catalogue::about).put(admin_catalogue::decide),
+        )
+        .route(origins::COVER, get(admin_catalogue::poster))
+        .route(origins::COMPARE, get(admin_catalogue::compare))
+        .route(origins::TITLES, get(admin_catalogue::titles))
+        .route(origins::UNCLEAR, get(admin_catalogue::unclear))
         .route(
             origins::RULES,
-            get(admin_origins::read_rules).put(admin_origins::put_rules),
+            get(admin_catalogue::read_rules).put(admin_catalogue::put_rules),
         )
-        .route(origins::PREVIEW, post(admin_origins::preview))
+        .route(origins::PREVIEW, post(admin_catalogue::preview))
+        .route(
+            origins::PREVIEW_TITLES,
+            post(admin_catalogue::preview_titles),
+        )
         .route(wire::CHECK, post(admin_settings::check))
         .route(wire::HISTORY, get(admin_settings::history))
         .route(wire::UNDO, post(admin_settings::undo))

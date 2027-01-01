@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT often.id, often.is_series AS \"is_series!\", often.name AS \"name!\",\n               extract(year FROM coalesce(\n                   seen.release_date, aired.first_air_date))::integer AS year,\n               coalesce(seen.poster_path, aired.poster_path) AS poster,\n               often.times AS \"times!\"\n        FROM (\n            SELECT watched.title_id AS id,\n                   watched.episode IS NOT NULL AS is_series,\n                   max(watched.title) AS name,\n                   CASE WHEN watched.episode IS NULL THEN count(*)\n                        ELSE count(DISTINCT (watched.season, watched.episode))\n                   END AS times\n            FROM ferrex.playback_history watched\n            WHERE watched.origin_id = $1 AND watched.started_at >= $3\n              AND ferrex.content_account_can_read_library(\n                  $2, watched.library_id)\n            GROUP BY watched.title_id, watched.episode IS NULL,\n                     watched.episode IS NOT NULL,\n                     CASE WHEN watched.title_id IS NULL\n                          THEN watched.title END\n        ) often\n        LEFT JOIN ferrex.movie_metadata seen ON seen.movie_id = often.id\n        LEFT JOIN ferrex.series_metadata aired ON aired.series_id = often.id\n        ORDER BY often.times DESC, lower(often.name)\n        LIMIT 30\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "is_series!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "name!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "poster",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "times!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d764fe4449e991e4cce2e73ef6aac4887232403af5cd55bf8d07a9ebd1fa8cde"
+}

@@ -10,7 +10,7 @@ pub use wire::{Confirm, Join, Joined, Page, Share, State};
 
 use crate::{
     error::SourceError,
-    offer::{Account, Offer, Section},
+    offer::{Account, Offer, Section, SectionOf},
     provider::{Batch, Details, Item, Offers, Opened, Part, Provider, opened},
 };
 use async_trait::async_trait;
@@ -215,8 +215,8 @@ impl Provider for Peer {
 
     fn list<'a>(&'a self, section: &Section) -> Offers<'a> {
         let of = match section.of {
-            crate::offer::SectionOf::Films => "films",
-            crate::offer::SectionOf::Series => "series",
+            SectionOf::Films => "films",
+            SectionOf::Series => "series",
         };
         let next = move |page: Option<(Option<String>, usize)>| async move {
             let Some((after, number)) = page else {
@@ -243,7 +243,11 @@ impl Provider for Peer {
     }
 
     /// Another server says everything at once.
-    async fn details(&self, _: &str) -> Result<Details, SourceError> {
+    async fn details(
+        &self,
+        _: SectionOf,
+        _: &str,
+    ) -> Result<Details, SourceError> {
         Ok(Details::default())
     }
 

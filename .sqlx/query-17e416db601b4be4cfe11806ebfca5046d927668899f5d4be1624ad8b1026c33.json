@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT member.collection_id, title.library_id AS \"library!\",\n               count(*) AS \"titles!\"\n        FROM ferrex.open_collections kept\n        JOIN ferrex.collection_manual_memberships member\n          ON member.collection_id = kept.id\n         AND member.media_type IN ('movie', 'series')\n        JOIN (\n            SELECT DISTINCT coalesce(episode.series_id, file.media_id) AS id,\n                   file.library_id\n            FROM ferrex.own_files file\n            LEFT JOIN ferrex.episode_references episode\n              ON episode.id = file.media_id\n        ) title ON title.id = member.media_id\n        GROUP BY member.collection_id, title.library_id\n        ORDER BY member.collection_id, count(*) DESC, title.library_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "collection_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "titles!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "17e416db601b4be4cfe11806ebfca5046d927668899f5d4be1624ad8b1026c33"
+}

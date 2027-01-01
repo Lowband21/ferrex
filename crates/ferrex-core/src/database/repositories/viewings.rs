@@ -19,6 +19,8 @@ const SAME_VIEWING_MINUTES: i32 = 20;
 pub struct Seen {
     /// Who, what and where.
     pub viewer: Viewer,
+    /// The file that plays. It can be another one than their app asked for.
+    pub file: Uuid,
     /// Where they are in it, in seconds, as their app last told.
     pub position: Option<f64>,
     /// How long it is.
@@ -124,7 +126,10 @@ impl Viewings {
                 position = COALESCE($4, v.position),
                 duration = COALESCE($6, v.duration),
                 plays = $7, converted = v.converted OR $8,
-                why = COALESCE($9, v.why), bit_rate = $10
+                why = COALESCE($9, v.why), bit_rate = $10,
+                origin_id = COALESCE((
+                    SELECT origin_id FROM ferrex.media_files WHERE id = $12
+                ), v.origin_id)
             WHERE v.id = (
                 SELECT id FROM playback_history
                 WHERE user_id = $1 AND media_file_id = $2
@@ -145,6 +150,7 @@ impl Viewings {
             seen.why,
             seen.bit_rate,
             SAME_VIEWING_MINUTES,
+            seen.file,
         )
         .execute(&self.pool)
         .await?;
@@ -156,13 +162,15 @@ impl Viewings {
             INSERT INTO playback_history (
                 user_id, device_session_id, device, platform, library_id,
                 media_file_id, title_id, title, season, episode,
-                position, duration, plays, converted, why, bit_rate
+                position, duration, plays, converted, why, bit_rate,
+                origin_id
             )
             SELECT $1, $3, d.device_name, d.platform, mf.library_id, mf.id,
                    COALESCE(m.id, s.id),
                    COALESCE(m.title, s.title, mf.filename),
                    e.season_number, e.episode_number,
-                   $4, $5, $6, $7, $8, $9
+                   $4, $5, $6, $7, $8, $9,
+                   (SELECT origin_id FROM ferrex.media_files WHERE id = $10)
             FROM media_files mf
             LEFT JOIN auth_device_sessions d ON d.id = $3
             LEFT JOIN movie_references m ON m.id = mf.media_id
@@ -183,6 +191,7 @@ impl Viewings {
             seen.converted,
             seen.why,
             seen.bit_rate,
+            seen.file,
         )
         .execute(&self.pool)
         .await?;

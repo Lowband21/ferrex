@@ -871,6 +871,8 @@ pub fn cases() -> Vec<Case> {
         spoken: vec!["English".into()],
         poster: Some(poster(4)),
         backdrop: Some(activity::picture(Uuid::from_u128(5))),
+        story: None,
+        here: None,
         fits: compared([
             Fits::Same,
             Fits::Unknown,
@@ -1183,6 +1185,8 @@ pub fn origins() -> Vec<Origin> {
         withdrawn: 14,
         held_back: 0,
         unreadable: 3,
+        came_in: Some(4),
+        expected: None,
     };
     let provider = Origin {
         id: Uuid::from_u128(300),
@@ -1203,9 +1207,21 @@ pub fn origins() -> Vec<Origin> {
             series: 1_120,
             films_taken: 612,
             episodes_taken: 3_411,
+            series_taken: 48,
+            films_unclear: 20,
+            series_unclear: 3,
         },
         refresh: Some(last.clone()),
         code: None,
+        rules: 2,
+        next_look: Some("2026-12-26T03:40:00Z".into()),
+        now: vec![origins::Watching {
+            user: Uuid::from_u128(2),
+            name: "Marta".into(),
+            title: "The Bridge".into(),
+            episode: Some("S01E03".into()),
+            height: Some(1_080),
+        }],
     };
     let new = Origin {
         id: Uuid::from_u128(301),
@@ -1226,8 +1242,13 @@ pub fn origins() -> Vec<Origin> {
             added: 4_120,
             withdrawn: 0,
             unreadable: 0,
+            came_in: None,
+            expected: Some(9_300),
             ..last.clone()
         }),
+        rules: 0,
+        next_look: None,
+        now: Vec::new(),
         ..provider.clone()
     };
     let refused = "It does not accept the user name and password. Enter them \
@@ -1240,9 +1261,8 @@ pub fn origins() -> Vec<Origin> {
         viewers: Some(vec![Uuid::from_u128(1), Uuid::from_u128(2)]),
         titles: Titles {
             films: 3_020,
-            series: 0,
             films_taken: 41,
-            episodes_taken: 0,
+            ..Titles::default()
         },
         trouble: Some(Trouble {
             code: "source-sign-in".into(),
@@ -1256,8 +1276,11 @@ pub fn origins() -> Vec<Origin> {
             added: 0,
             withdrawn: 0,
             unreadable: 0,
+            came_in: None,
             ..last
         }),
+        rules: 1,
+        now: Vec::new(),
         ..provider.clone()
     };
     let friend = Origin {
@@ -1278,6 +1301,9 @@ pub fn origins() -> Vec<Origin> {
         }),
         refresh: None,
         code: Some("314 159".into()),
+        rules: 0,
+        next_look: None,
+        now: Vec::new(),
         ..provider.clone()
     };
     vec![provider, new, old, friend]
@@ -1348,6 +1374,7 @@ pub fn used() -> Use {
         title: title.into(),
         year: Some(2017),
         library,
+        poster: None,
     };
     let titles = vec![
         title(510, "Paddington 2", false, films),
@@ -1373,6 +1400,7 @@ pub fn used() -> Use {
             play("Quiet Owl", "Dark, S01E02", "24T19:30", 1_610_612_736),
             play("Blue Fox", "Thief (1981)", "20T20:05", 7_516_192_768),
         ],
+        ..Use::default()
     }
 }
 
@@ -1383,6 +1411,7 @@ pub fn collections() -> Vec<Collection> {
         id: Uuid::from_u128(id),
         title: title.into(),
         titles,
+        libraries: Vec::new(),
     });
     all.into()
 }
@@ -1396,6 +1425,7 @@ pub fn shared_titles() -> Vec<shares::Title> {
             title: title.into(),
             year: Some(year),
             library: Uuid::from_u128(library),
+            poster: None,
         };
     vec![
         title(512, "Heat", false, 1995, 20),
@@ -1437,6 +1467,8 @@ pub fn account() -> origins::Account {
     origins::Account {
         allowed_streams: one.allowed_streams,
         access_ends: one.access_ends,
+        films: Some(one.titles.films),
+        series: Some(one.titles.series),
     }
 }
 
@@ -1447,6 +1479,8 @@ pub fn sections() -> Vec<Section> {
         series,
         name: name.into(),
         titles,
+        taken: Some(titles / 6),
+        unclear: titles / 900,
     };
     vec![
         section("1", false, "Crime", 1_812),
@@ -1478,6 +1512,12 @@ pub fn offers() -> Vec<Offer> {
             is_doubtful: false,
             take: None,
             is_taken: false,
+            origin: Some(Uuid::from_u128(300)),
+            series: false,
+            cover: None,
+            standing: None,
+            rule: None,
+            doubt: None,
         };
     vec![
         Offer {
@@ -1542,6 +1582,7 @@ pub fn preview() -> Preview {
         here: 311,
         doubtful: 12,
         untold: 87,
+        ..Preview::default()
     }
 }
 

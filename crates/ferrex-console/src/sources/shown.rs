@@ -631,6 +631,7 @@ mod tests {
             here: 311,
             doubtful: 12,
             untold: 87,
+            ..Preview::default()
         };
         let words = "This takes 1,204 titles. 311 of them are here already \
                      and only get another source, and 12 need a decision. 87 \

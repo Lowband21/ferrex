@@ -137,6 +137,17 @@ pub async fn newest(
         .collect())
 }
 
+/// How many titles there were the last time that somebody saw all of them.
+pub async fn last_listed(pool: &PgPool, origin: Uuid) -> Result<Option<i32>> {
+    let listed = sqlx::query_scalar!(
+        "SELECT listed FROM ferrex.origin_refreshes
+         WHERE origin_id = $1 AND result = 'completed'
+         ORDER BY began_at DESC LIMIT 1",
+        origin,
+    );
+    Ok(listed.fetch_optional(pool).await?)
+}
+
 /// Whether to believe a list that is so much shorter than before. After three
 /// of them on different days, it is no longer a fault.
 pub async fn is_believable(pool: &PgPool, origin: Uuid) -> Result<bool> {

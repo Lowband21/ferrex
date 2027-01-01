@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 /// One film, series or episode in an origin's catalogue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,6 +32,10 @@ pub struct Offer {
     /// Meant for adults only.
     #[serde(default)]
     pub adult: bool,
+    /// Where its poster is, if the origin has one. Only this server goes
+    /// there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
     /// When the origin added or last changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<DateTime<Utc>>,
@@ -74,8 +79,15 @@ impl Offer {
             *side = side.filter(|side| *side <= 1 << 16);
         }
         release.bit_rate = release.bit_rate.filter(|rate| *rate < 1 << 40);
+        self.cover = self.cover.take().filter(|at| is_cover(at));
         self
     }
+}
+
+/// An address on the web and nothing else.
+fn is_cover(at: &str) -> bool {
+    let web = |at: &Url| matches!(at.scheme(), "http" | "https");
+    at.len() <= 2_000 && Url::parse(at).is_ok_and(|at| web(&at))
 }
 
 /// `tt0083658`, and nothing that would lead a question at TMDB elsewhere.

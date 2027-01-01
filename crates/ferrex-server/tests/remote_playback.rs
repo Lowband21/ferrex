@@ -319,7 +319,8 @@ async fn a_film_plays_from_anywhere_and_says_where_it_is(
     assert_eq!(beyond.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     // Nobody reads any more, so nothing of it is in use.
     house.rests().await;
-    assert_eq!(house.origin().await?.streams_in_use, 0);
+    let origin = house.origin().await?;
+    assert_eq!((origin.streams_in_use, origin.now), (0, Vec::new()));
     Ok(())
 }
 
@@ -520,6 +521,10 @@ async fn nobody_takes_more_streams_than_the_provider_allows(
     let mut paused = house.part(&house.ben, file, "bytes=0-").await?;
     let first = paused.chunk().await?.context("nothing arrives")?;
     assert!(bytes.starts_with(&first));
+    // Administrators see who it is.
+    let now = house.origin().await?.now;
+    let watching = now.iter().map(|one| (&*one.name, &*one.title));
+    assert_eq!(watching.collect::<Vec<_>>(), [("ben", "Heat")]);
 
     // Somebody else has to wait, and reads why.
     let refused = house.plan(&house.ann, file).await;

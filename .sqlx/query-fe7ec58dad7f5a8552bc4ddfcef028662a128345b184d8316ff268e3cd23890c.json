@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT viewer.alias, viewer.last_seen AS last_at,\n               (SELECT count(*) FROM ferrex.share_plays play\n                WHERE play.share_id = $1 AND play.alias = viewer.alias\n                  AND play.began_at >= $2) AS \"plays!\"\n        FROM ferrex.share_viewers viewer\n        WHERE viewer.share_id = $1\n        ORDER BY viewer.last_seen DESC, viewer.alias\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "alias",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "last_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 2,
+        "name": "plays!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "fe7ec58dad7f5a8552bc4ddfcef028662a128345b184d8316ff268e3cd23890c"
+}

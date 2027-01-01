@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT (seen.offer).id AS \"id!\"\n        FROM ferrex.origin_standing($1, $2) seen\n        WHERE (seen.offer).kind = CASE WHEN $3 THEN 'series' ELSE 'film' END\n          AND ($4::text IS NULL OR (seen.offer).title ILIKE $4)\n          AND ($5::text IS NULL OR (seen.offer).sections @> ARRAY[$5])\n          AND CASE $6::text\n              WHEN 'taken' THEN seen.library IS NOT NULL\n              WHEN 'unclear' THEN seen.unclear AND seen.library IS NULL\n              WHEN 'decided' THEN (seen.offer).verdict IS NOT NULL\n              ELSE true END\n          AND ($7::integer IS NULL OR NOT seen.wanted\n               AND (seen.offer).verdict IS NULL\n               AND coalesce(seen.stage, -1) = $7)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Bool",
+        "Text",
+        "Text",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b114ec30f52c1ba923caf19cab0c2cb25d331653bbe63aba9588cda2367e02d2"
+}

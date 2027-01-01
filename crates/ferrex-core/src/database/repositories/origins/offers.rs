@@ -90,6 +90,7 @@ struct Row<'a> {
     tmdb_claim: Option<i64>,
     imdb_claim: Option<&'a str>,
     release: &'a ferrex_sources::offer::Release,
+    cover: Option<&'a str>,
     changed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -136,6 +137,7 @@ impl<'a> Row<'a> {
             tmdb_claim: offer.claims.tmdb.and_then(|id| i64::try_from(id).ok()),
             imdb_claim: offer.claims.imdb.as_deref(),
             release: &offer.release,
+            cover: offer.cover.as_deref(),
             changed_at: offer.changed,
         })
     }
@@ -186,19 +188,19 @@ pub async fn keep(
         INSERT INTO ferrex.origin_offers AS offer (
             origin_id, kind, series_id, key, season, episode, name, title,
             year, released, language, cut, height, hdr, adult, sections,
-            tmdb_claim, imdb_claim, release, changed_at
+            tmdb_claim, imdb_claim, release, cover, changed_at
         )
         SELECT $1, $2, $3, said.key, said.season, said.episode, said.name,
                said.title, said.year, said.released, said.language, said.cut,
                said.height, said.hdr, said.adult, said.sections,
                said.tmdb_claim, said.imdb_claim,
-               jsonb_strip_nulls(said.release), said.changed_at
+               jsonb_strip_nulls(said.release), said.cover, said.changed_at
         FROM jsonb_to_recordset($4) AS said (
             key text, season smallint, episode smallint, name text, title text,
             year smallint, released date, language text, cut text,
             height integer, hdr boolean, adult boolean, sections text[],
             tmdb_claim bigint, imdb_claim text, release jsonb,
-            changed_at timestamptz
+            cover text, changed_at timestamptz
         )
         ON CONFLICT (origin_id, kind, key) DO UPDATE SET
             series_id = EXCLUDED.series_id, season = EXCLUDED.season,
@@ -210,7 +212,8 @@ pub async fn keep(
             height = coalesce(EXCLUDED.height, offer.height),
             release = offer.release || EXCLUDED.release,
             sections = EXCLUDED.sections, tmdb_claim = EXCLUDED.tmdb_claim,
-            imdb_claim = EXCLUDED.imdb_claim, changed_at = EXCLUDED.changed_at,
+            imdb_claim = EXCLUDED.imdb_claim, cover = EXCLUDED.cover,
+            changed_at = EXCLUDED.changed_at,
             withdrawn_at = NULL,
             -- With another name or number it can be another film. Who a person
             -- says that it is counts as long as it has the same name.
@@ -226,18 +229,20 @@ pub async fn keep(
                 WHEN ferrex.is_same_offer(offer, EXCLUDED)
                   OR (offer.matched = 'chosen' AND offer.title = EXCLUDED.title)
                 THEN offer.tmdb_id END,
+            evidence = CASE WHEN ferrex.is_same_offer(offer, EXCLUDED)
+                THEN offer.evidence END,
             episodes_at = CASE
                 WHEN offer.withdrawn_at IS NULL
                  AND ferrex.is_same_offer(offer, EXCLUDED)
                 THEN offer.episodes_at END
         WHERE offer.withdrawn_at IS NOT NULL
            OR NOT ferrex.is_same_offer(offer, EXCLUDED)
-           OR (offer.name, offer.adult, offer.sections, offer.changed_at,
-               offer.series_id, offer.season, offer.episode)
+           OR (offer.name, offer.adult, offer.sections, offer.cover,
+               offer.changed_at, offer.series_id, offer.season, offer.episode)
               IS DISTINCT FROM
               (EXCLUDED.name, EXCLUDED.adult, EXCLUDED.sections,
-               EXCLUDED.changed_at, EXCLUDED.series_id, EXCLUDED.season,
-               EXCLUDED.episode)
+               EXCLUDED.cover, EXCLUDED.changed_at, EXCLUDED.series_id,
+               EXCLUDED.season, EXCLUDED.episode)
            OR NOT offer.release @> EXCLUDED.release
         RETURNING xmax = 0 AS "added!"
         "#,
@@ -253,6 +258,21 @@ pub async fn keep(
         added: new,
         changed: added.len() - new,
     })
+}
+
+/// Where an origin says that the poster of an offer is.
+pub async fn cover(
+    pool: &PgPool,
+    origin: Uuid,
+    offer: Uuid,
+) -> Result<Option<String>> {
+    let cover = sqlx::query_scalar!(
+        "SELECT cover FROM ferrex.origin_offers
+         WHERE id = $1 AND origin_id = $2 AND withdrawn_at IS NULL",
+        offer,
+        origin,
+    );
+    Ok(cover.fetch_optional(pool).await?.flatten())
 }
 
 /// Lets go of everything that an origin has listed, because it is over with
@@ -359,201 +379,4 @@ pub async fn keep_sections(
     .await?;
     transaction.commit().await?;
     Ok(())
-}
-
-/// What somebody wants to see of a catalogue.
-#[derive(Debug, Clone, Default)]
-pub struct Asked<'a> {
-    pub series: bool,
-    /// A part of the title.
-    pub words: Option<&'a str>,
-    pub section: Option<&'a str>,
-    pub only: Option<Only>,
-    /// The last one of the page before.
-    pub after: Option<Uuid>,
-}
-
-/// Offers in a certain state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Only {
-    /// In the library.
-    Taken,
-    /// Waiting for somebody to say who it is.
-    Doubtful,
-    /// Decided one by one.
-    Decided,
-}
-
-/// An offer as an administrator sees it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Listed {
-    pub id: Uuid,
-    /// As the origin writes it.
-    pub name: String,
-    pub title: String,
-    pub year: Option<i16>,
-    pub language: Option<String>,
-    pub height: Option<i32>,
-    pub hdr: bool,
-    pub adult: bool,
-    pub sections: Vec<String>,
-    pub tmdb_id: Option<i64>,
-    pub is_doubtful: bool,
-    /// The word of an administrator, if there is one.
-    pub take: Option<bool>,
-    pub is_taken: bool,
-}
-
-/// How many offers somebody sees at once.
-pub const PAGE: i64 = 100;
-
-/// A page of a catalogue by title.
-pub async fn page(
-    pool: &PgPool,
-    origin: Uuid,
-    asked: &Asked<'_>,
-) -> Result<Vec<Listed>> {
-    let words = asked.words.map(str::trim).filter(|words| !words.is_empty());
-    let words = words.map(|words| {
-        // These stand for anything in a pattern.
-        let plain = words.replace('\\', r"\\");
-        let plain = plain.replace('%', r"\%").replace('_', r"\_");
-        format!("%{plain}%")
-    });
-    let only = asked.only.map(|only| match only {
-        Only::Taken => "taken",
-        Only::Doubtful => "doubtful",
-        Only::Decided => "decided",
-    });
-    let rows = sqlx::query!(
-        r#"
-        SELECT offer.id, offer.name, offer.title, offer.year, offer.language,
-               offer.height, offer.hdr, offer.adult, offer.sections,
-               offer.tmdb_id, offer.matched, offer.verdict,
-               taken.any AS "taken!"
-        FROM ferrex.origin_offers offer
-        CROSS JOIN LATERAL (
-            SELECT EXISTS (
-                SELECT FROM ferrex.media_files file
-                LEFT JOIN ferrex.origin_offers episode
-                  ON episode.id = file.offer_id
-                WHERE file.origin_id = $1 AND file.is_available
-                  AND offer.id IN (file.offer_id, episode.series_id)
-            ) AS any
-        ) taken
-        WHERE offer.origin_id = $1 AND offer.withdrawn_at IS NULL
-          AND offer.kind = CASE WHEN $2 THEN 'series' ELSE 'film' END
-          AND ($3::text IS NULL OR offer.title ILIKE $3)
-          AND ($4::text IS NULL OR offer.sections @> ARRAY[$4])
-          AND CASE $5::text
-              WHEN 'taken' THEN taken.any
-              WHEN 'doubtful' THEN offer.matched IN ('doubtful', 'none')
-              WHEN 'decided' THEN offer.verdict IS NOT NULL
-              ELSE true END
-          AND ($6::uuid IS NULL OR (lower(offer.title), offer.id) > (
-              SELECT lower(last.title), last.id
-              FROM ferrex.origin_offers last WHERE last.id = $6))
-        ORDER BY lower(offer.title), offer.id
-        LIMIT $7
-        "#,
-        origin,
-        asked.series,
-        words,
-        asked.section,
-        only,
-        asked.after,
-        PAGE,
-    );
-    let rows = rows.fetch_all(pool).await?.into_iter();
-    Ok(rows
-        .map(|row| Listed {
-            id: row.id,
-            name: row.name,
-            title: row.title,
-            year: row.year,
-            language: row.language,
-            height: row.height,
-            hdr: row.hdr,
-            adult: row.adult,
-            sections: row.sections,
-            tmdb_id: row.tmdb_id,
-            is_doubtful: matches!(row.matched.as_str(), "doubtful" | "none"),
-            take: row.verdict.map(|verdict| verdict == "take"),
-            is_taken: row.taken,
-        })
-        .collect())
-}
-
-/// The sections of an origin with how much is in each.
-pub async fn sections(
-    pool: &PgPool,
-    origin: Uuid,
-) -> Result<Vec<(Section, i64)>> {
-    let rows = sqlx::query!(
-        r#"
-        WITH titles AS (
-            SELECT offer.kind, listed.under AS key, count(*) AS many
-            FROM ferrex.origin_offers offer
-            CROSS JOIN LATERAL unnest(offer.sections) AS listed(under)
-            WHERE offer.origin_id = $1 AND offer.withdrawn_at IS NULL
-              AND offer.kind <> 'episode'
-            GROUP BY offer.kind, listed.under
-        )
-        SELECT section.key, section.holds, section.name,
-               coalesce(titles.many, 0) AS "many!"
-        FROM ferrex.origin_sections section
-        LEFT JOIN titles ON titles.key = section.key
-         AND titles.kind = CASE section.holds WHEN 'films' THEN 'film'
-                                              ELSE 'series' END
-        WHERE section.origin_id = $1
-        ORDER BY section.holds, section.position
-        "#,
-        origin,
-    );
-    let rows = rows.fetch_all(pool).await?.into_iter();
-    Ok(rows
-        .map(|row| {
-            let of = match row.holds.as_str() {
-                "films" => SectionOf::Films,
-                _ => SectionOf::Series,
-            };
-            let (key, name) = (row.key, row.name);
-            (Section { key, of, name }, row.many)
-        })
-        .collect())
-}
-
-/// How many films and series an origin lists, and how many of them are in the
-/// library.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Totals {
-    pub films: i64,
-    pub series: i64,
-    pub films_taken: i64,
-    pub episodes_taken: i64,
-}
-
-/// What there is of an origin.
-pub async fn totals(pool: &PgPool, origin: Uuid) -> Result<Totals> {
-    Ok(sqlx::query_as!(
-        Totals,
-        r#"
-        SELECT
-            (SELECT count(*) FROM ferrex.origin_offers
-             WHERE origin_id = $1 AND kind = 'film'
-               AND withdrawn_at IS NULL) AS "films!",
-            (SELECT count(*) FROM ferrex.origin_offers
-             WHERE origin_id = $1 AND kind = 'series'
-               AND withdrawn_at IS NULL) AS "series!",
-            count(*) FILTER (WHERE file.media_type = 'movie')
-                AS "films_taken!",
-            count(*) FILTER (WHERE file.media_type = 'episode')
-                AS "episodes_taken!"
-        FROM ferrex.media_files file
-        WHERE file.origin_id = $1 AND file.is_available
-        "#,
-        origin,
-    )
-    .fetch_one(pool)
-    .await?)
 }

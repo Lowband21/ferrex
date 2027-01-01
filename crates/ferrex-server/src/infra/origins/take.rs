@@ -8,7 +8,7 @@ use super::{GetError, Origins, lock};
 use crate::infra::app_state::AppState;
 use ferrex_core::{
     database::repositories::origins::{
-        self, Kind,
+        self, Kind, doubts,
         offers::{self, Which},
         rules::{self, Take},
         taken::{self, Offered},
@@ -16,6 +16,7 @@ use ferrex_core::{
     domain::scan::{
         actors::provider::{
             TmdbMetadataActor,
+            doubt::Evidence,
             evidence::{ProviderId, Said, Subject},
         },
         orchestration::dispatcher::work_after,
@@ -23,7 +24,11 @@ use ferrex_core::{
     error::MediaError,
     types::LibraryId,
 };
-use ferrex_sources::SourceError;
+use ferrex_sources::{
+    SourceError,
+    offer::{Claims, SectionOf},
+    provider::Details,
+};
 use std::{collections::HashSet, sync::Arc};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -31,6 +36,9 @@ use uuid::Uuid;
 
 /// Titles that are looked up together before the next look at what is wanted.
 const PAGE: i64 = 50;
+/// Unclear titles that somebody looks at more closely in one round. Each takes
+/// a request to the origin and some to TMDB.
+const CLOSER: i64 = 60;
 
 /// What came of one round.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -45,6 +53,9 @@ pub struct Taken {
     pub failed: u64,
     /// Files that went to where this server has the title itself by now.
     pub joined: u64,
+    /// Unclear titles that a closer look has settled. The next round takes
+    /// them in.
+    pub settled: u64,
 }
 
 /// Why a round ended early.
@@ -69,7 +80,7 @@ pub async fn round(
     if !lock(&origins.0.taking).insert(origin) {
         return Ok(Taken::default());
     }
-    let _done = Done(origins.clone(), origin);
+    let done = Done(origins.clone(), origin);
     let known = origins::find(origins.pool(), origin).await?;
     let round = Round {
         origins,
@@ -102,7 +113,73 @@ pub async fn round(
     if all != Taken::default() {
         info!(%origin, ?all, "took titles from a source");
     }
+    drop(done);
+    if all.settled > 0 {
+        origins.changed();
+    }
     Ok(all)
+}
+
+/// What is known about a title that nobody can be sure about, after a closer
+/// look at it. Nothing is, if that has settled it or nobody answers.
+pub async fn look_at(state: &AppState, offer: &Offered) -> Option<Evidence> {
+    let titles = state.scan_control().orchestrator().actors().titles();
+    match closer(state.origins(), &titles, offer).await {
+        Ok(Some(evidence)) => Some(evidence),
+        Ok(None) => {
+            state.origins().changed();
+            None
+        }
+        Err(error) => {
+            info!(offer = %offer.id, %error, "nobody could look closer");
+            None
+        }
+    }
+}
+
+/// Asks an origin about one title alone, and compares it with everything that
+/// it could be. Without evidence it is settled.
+async fn closer(
+    origins: &Origins,
+    titles: &TmdbMetadataActor,
+    offer: &Offered,
+) -> Result<Option<Evidence>, Failure> {
+    let (of, subject) = match offer.is_series {
+        true => (SectionOf::Series, Subject::Series),
+        false => (SectionOf::Films, Subject::Film),
+    };
+    let connection = origins.get(offer.origin).await?;
+    let details = match connection.provider().details(of, &offer.key).await {
+        // It has nothing more to say about this one.
+        Err(SourceError::Gone | SourceError::Unexpected) => Details::default(),
+        details => details?,
+    };
+    let said = Said::of_names(&offer.names());
+    let mut claims = numbers(&offer.claims);
+    for one in numbers(&details.claims) {
+        if !claims.contains(&one) {
+            claims.push(one);
+        }
+    }
+    let found = titles.look_closer(subject, &said, &claims, details);
+    let pool = origins.pool();
+    match found.await? {
+        Ok(tmdb_id) => {
+            doubts::settle(pool, offer, tmdb_id).await?;
+            Ok(None)
+        }
+        Err(evidence) => {
+            doubts::keep(pool, offer, &evidence).await?;
+            Ok(Some(evidence))
+        }
+    }
+}
+
+/// The numbers that an origin gives for a title.
+pub fn numbers(claims: &Claims) -> Vec<ProviderId> {
+    let tmdb = claims.tmdb.map(ProviderId::Tmdb);
+    let imdb = claims.imdb.clone().map(ProviderId::Imdb);
+    tmdb.into_iter().chain(imdb).collect()
 }
 
 struct Done(Origins, Uuid);
@@ -136,6 +213,27 @@ impl Round<'_> {
                 let Some(last) = page.last() else { break };
                 after = Some(last.offer);
                 self.take_page(which, &page, all).await?;
+            }
+        }
+        self.look_closer(all).await
+    }
+
+    /// Finds out more about titles that nobody can be sure about, so that
+    /// people need less time to decide. For some of them that is enough.
+    async fn look_closer(&self, all: &mut Taken) -> Result<(), Failure> {
+        let pool = self.origins.pool();
+        let rules = rules::all(pool, self.origin).await?;
+        let open = doubts::open(pool, self.origin, &rules, CLOSER).await?;
+        for offer in taken::offered(pool, &open).await? {
+            match closer(self.origins, &self.titles, &offer).await {
+                Ok(Some(_)) => {}
+                Ok(None) => all.settled += 1,
+                Err(Failure::Store(error)) => {
+                    all.failed += 1;
+                    warn!(offer = %offer.id, %error, "it stays unclear");
+                }
+                // The origin is the matter, and not this title.
+                Err(error) => return Err(error),
             }
         }
         Ok(())
@@ -284,9 +382,7 @@ impl Round<'_> {
         if offer.tmdb_id.is_some() {
             return Ok(offer.tmdb_id);
         }
-        let tmdb = offer.claims.tmdb.map(ProviderId::Tmdb);
-        let imdb = offer.claims.imdb.clone().map(ProviderId::Imdb);
-        let claims: Vec<_> = tmdb.into_iter().chain(imdb).collect();
+        let claims = numbers(&offer.claims);
         let said = Said::of_names(&offer.names());
         let found = self.titles.identify(subject, &said, &claims).await?;
         // What somebody has said meanwhile counts from the next round on.

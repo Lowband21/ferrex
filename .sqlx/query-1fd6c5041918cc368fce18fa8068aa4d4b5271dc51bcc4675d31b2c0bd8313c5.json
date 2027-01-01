@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT floor(extract(epoch FROM watched.started_at - $3) / 86400)\n                   ::integer AS \"day!\",\n               count(*) AS \"times!\"\n        FROM ferrex.playback_history watched\n        WHERE watched.origin_id = $1 AND watched.started_at >= $3\n          AND ferrex.content_account_can_read_library($2, watched.library_id)\n        GROUP BY 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "times!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "1fd6c5041918cc368fce18fa8068aa4d4b5271dc51bcc4675d31b2c0bd8313c5"
+}

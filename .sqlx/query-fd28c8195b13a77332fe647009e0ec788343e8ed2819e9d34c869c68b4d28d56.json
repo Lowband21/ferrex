@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT show.library_id, show.title,\n               extract(year FROM about.first_air_date)::integer AS year,\n               about.overview AS \"overview?\", about.poster_path AS \"poster?\",\n               about.backdrop_path AS \"backdrop?\"\n        FROM ferrex.series show\n        LEFT JOIN ferrex.series_metadata about ON about.series_id = show.id\n        WHERE show.id = $1\n          AND ferrex.content_account_can_read_library($2, show.library_id)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "overview?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "poster?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "backdrop?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "fd28c8195b13a77332fe647009e0ec788343e8ed2819e9d34c869c68b4d28d56"
+}

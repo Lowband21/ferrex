@@ -684,6 +684,8 @@ fn candidate(one: &Candidate, said: &Said) -> wire::Candidate {
         poster: picture(art::POSTER, &one.poster_path),
         backdrop: picture(art::WIDE, &one.backdrop_path),
         fits: fits.into(),
+        story: None,
+        here: None,
     }
 }
 
@@ -716,11 +718,12 @@ pub async fn search(
     let catalog = &**state.metadata_provider();
     let titles =
         search::titles(catalog, subject, text, &said, &household).await?;
-    let titles = titles.iter().map(|one| candidate(one, &said));
+    let titles = titles.iter().map(|(one, _)| candidate(one, &said));
     Ok(Some(titles.collect()))
 }
 
-/// The same for something that is not on this server.
+/// The same for something that is not on this server, with what happens in
+/// each.
 pub async fn titles(
     state: &AppState,
     subject: Subject,
@@ -730,7 +733,11 @@ pub async fn titles(
     let catalog = &**state.metadata_provider();
     let nothing = Household::default();
     let found = search::titles(catalog, subject, text, said, &nothing).await?;
-    Ok(found.iter().map(|one| candidate(one, said)).collect())
+    let found = found.into_iter().map(|(one, story)| wire::Candidate {
+        story: story.filter(|story| !story.is_empty()),
+        ..candidate(&one, said)
+    });
+    Ok(found.collect())
 }
 
 /// What it would change to choose a title.

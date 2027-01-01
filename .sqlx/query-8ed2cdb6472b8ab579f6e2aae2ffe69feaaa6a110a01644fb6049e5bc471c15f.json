@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT file.offer_id AS \"offer!\", film.id AS \"title!\",\n               about.poster_path AS poster, EXISTS (\n                   SELECT FROM ferrex.media_files own\n                   WHERE own.media_id = film.id AND own.is_available\n                     AND own.origin_id IS NULL) AS \"is_own!\"\n        FROM ferrex.media_files file\n        JOIN ferrex.movie_references film ON film.id = file.media_id\n        LEFT JOIN ferrex.movie_metadata about ON about.movie_id = film.id\n        WHERE file.offer_id = ANY($1) AND file.is_available\n        UNION ALL\n        SELECT shows.offer, shows.series, about.poster_path, EXISTS (\n                   SELECT FROM ferrex.episode_references episode\n                   JOIN ferrex.media_files own ON own.media_id = episode.id\n                   WHERE episode.series_id = shows.series AND own.is_available\n                     AND own.origin_id IS NULL)\n        FROM (\n            SELECT DISTINCT ON (part.series_id)\n                   part.series_id AS offer, episode.series_id AS series\n            FROM ferrex.origin_offers part\n            JOIN ferrex.media_files file\n              ON file.offer_id = part.id AND file.is_available\n            JOIN ferrex.episode_references episode ON episode.id = file.media_id\n            WHERE part.series_id = ANY($1)\n            ORDER BY part.series_id, episode.series_id\n        ) shows\n        LEFT JOIN ferrex.series_metadata about\n          ON about.series_id = shows.series\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "offer!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "poster",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "is_own!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8ed2cdb6472b8ab579f6e2aae2ffe69feaaa6a110a01644fb6049e5bc471c15f"
+}

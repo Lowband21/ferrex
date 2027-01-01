@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT film.library_id, film.file_id, film.title,\n               extract(year FROM about.release_date)::integer AS year,\n               about.runtime AS \"runtime?\", about.overview AS \"overview?\",\n               about.poster_path AS \"poster?\",\n               about.backdrop_path AS \"backdrop?\",\n               (SELECT string_agg(person.name, ', ' ORDER BY person.name)\n                FROM ferrex.movie_crew crew\n                JOIN ferrex.persons person ON person.id = crew.person_id\n                WHERE crew.movie_id = film.id AND crew.job = 'Director')\n                   AS by\n        FROM ferrex.movie_references film\n        LEFT JOIN ferrex.movie_metadata about ON about.movie_id = film.id\n        WHERE film.id = $1\n          AND ferrex.content_account_can_read_library($2, film.library_id)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "file_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "title",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "runtime?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "overview?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "poster?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "backdrop?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "by",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      true,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "404433f2533f105a7c2acfdaa88c79286c94df2502ca984eaf7b8f9df5abd4a9"
+}

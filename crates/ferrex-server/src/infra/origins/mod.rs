@@ -4,6 +4,7 @@
 //! Everything that needs one asks [`Origins::get`]. There is one connection
 //! for each account, and one count of its streams, whoever uses them.
 
+pub mod cover;
 pub(crate) mod needs;
 pub mod refresh;
 pub mod stream;
@@ -27,7 +28,7 @@ use ferrex_sources::{
 use sqlx::PgPool;
 use std::time::{Duration, Instant};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -68,6 +69,8 @@ struct Inner {
     calls: OnceCell<SecretKey>,
     open: Mutex<HashMap<Uuid, Arc<Connection>>>,
     refreshing: Mutex<HashMap<Uuid, refresh::Running>>,
+    /// Titles that somebody counted before the first look through an origin.
+    counted: Mutex<HashMap<Uuid, i64>>,
     /// Origins whose titles somebody takes in now.
     taking: Mutex<HashSet<Uuid>>,
     /// Whoever finds out where a title belongs has a turn until it is there.
@@ -165,6 +168,7 @@ impl Origins {
             calls: OnceCell::new(),
             open: Mutex::default(),
             refreshing: Mutex::default(),
+            counted: Mutex::default(),
             taking: Mutex::default(),
             storing: tokio::sync::Mutex::default(),
             failed: Mutex::default(),
@@ -321,6 +325,25 @@ impl Origins {
     pub fn in_use(&self, id: Uuid) -> usize {
         let open = lock(&self.0.open);
         open.get(&id).map_or(0, |one| one.slots.in_use())
+    }
+
+    /// Who watches films and series of an origin now: each account with the
+    /// file.
+    pub fn watching(&self, id: Uuid) -> Vec<(Uuid, Uuid)> {
+        let open = lock(&self.0.open);
+        let holders = open.get(&id).map(|one| one.slots.holders());
+        let now = holders.into_iter().flatten().filter_map(|one| match one {
+            Holder::Viewer { user, file, .. } => Some((user, file)),
+            Holder::Shared(_) => None,
+        });
+        let now: BTreeSet<_> = now.collect();
+        now.into_iter().collect()
+    }
+
+    /// Remembers how many titles there are in an origin that nobody has looked
+    /// through yet.
+    pub fn expect(&self, id: Uuid, titles: i64) {
+        lock(&self.0.counted).insert(id, titles);
     }
 
     /// Writes down what a request to an origin came to, so that people see how

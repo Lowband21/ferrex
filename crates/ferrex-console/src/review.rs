@@ -251,6 +251,12 @@ pub struct Candidate {
     pub backdrop: Option<String>,
     /// How it compares with the file. What is missing cannot be compared.
     pub fits: Vec<Compared>,
+    /// What happens in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story: Option<String>,
+    /// What the library has of it, for a title that a source offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub here: Option<crate::origins::Here>,
 }
 
 /// How a title compares with a file in one respect.
@@ -1711,6 +1717,8 @@ mod tests {
             spoken: Vec::new(),
             poster: None,
             backdrop: None,
+            story: None,
+            here: None,
             fits: vec![
                 Compared {
                     evidence: Evidence::Title,

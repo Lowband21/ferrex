@@ -1,14 +1,18 @@
 //! Systems of other people that titles can play from.
 //!
-//! What such an origin lists is in [`offers`], and what is taken from it by
-//! itself in [`rules`]. A file that an origin has is a row of `media_files`
-//! like any other, with a made-up path. Everything here that ends keeps the
-//! titles and what people watched.
+//! What such an origin lists is in [`offers`], what is taken from it by itself
+//! in [`rules`], and what administrators see of both in [`catalogue`]. A file
+//! that an origin has is a row of `media_files` like any other, with a made-up
+//! path. Everything here that ends keeps the titles and what people watched.
 
+pub mod catalogue;
+pub mod doubts;
 pub mod offers;
+pub mod overview;
 pub mod refreshes;
 pub mod rules;
 pub mod taken;
+pub mod titles;
 pub mod viewers;
 
 use super::media::go_by_other_files;

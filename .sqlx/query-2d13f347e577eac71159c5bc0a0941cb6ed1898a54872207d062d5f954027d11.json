@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT file.kind = 'episode' AS \"is_series!\",\n               coalesce(file.series_id, file.title_id) AS \"id!\"\n        FROM ferrex.shared_files file WHERE file.share_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_series!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "2d13f347e577eac71159c5bc0a0941cb6ed1898a54872207d062d5f954027d11"
+}

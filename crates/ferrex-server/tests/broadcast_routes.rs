@@ -2200,6 +2200,7 @@ async fn one_provider_login_and_one_stream_allowance_for_live_and_on_demand(
             user: "sample".into(),
             password: "fixture-password".into(),
             stream_limit: None,
+            titles: None,
         })
         .await
         .assert_status_ok();

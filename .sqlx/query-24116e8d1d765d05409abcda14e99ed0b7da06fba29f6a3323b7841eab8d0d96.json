@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origin_offers SET evidence = $2\n         WHERE id = $1 AND matched IN ('doubtful', 'none') AND name = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "24116e8d1d765d05409abcda14e99ed0b7da06fba29f6a3323b7841eab8d0d96"
+}

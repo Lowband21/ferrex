@@ -20,6 +20,7 @@ use tracing::{error, warn};
 
 use super::choice::{Choice, How, choose, claimed};
 use super::decision::{Decision, MatchLog};
+use super::doubt::{Evidence, look_closer};
 use super::evidence::{About, ProviderId, Said, Subject};
 
 use crate::{
@@ -600,6 +601,19 @@ impl TmdbMetadataActor {
             );
         }
         Ok(choice.outcome.ok().map(|(tmdb_id, _)| tmdb_id))
+    }
+
+    /// Looks closer at something that [`Self::identify`] was not sure about.
+    /// `Ok` within is the title, if what the other system says about it alone
+    /// has settled it. Otherwise that and more helps people to decide.
+    pub async fn look_closer(
+        &self,
+        subject: Subject,
+        said: &Said,
+        claims: &[ProviderId],
+        details: ferrex_sources::provider::Details,
+    ) -> Result<std::result::Result<u64, Evidence>> {
+        look_closer(&*self.tmdb, subject, said, claims, details).await
     }
 
     /// Stores a film that another system has. `path` is made up and names its

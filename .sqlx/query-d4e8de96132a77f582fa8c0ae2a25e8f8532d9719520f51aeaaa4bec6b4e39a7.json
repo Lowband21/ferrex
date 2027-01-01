@@ -1,0 +1,144 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT (seen.offer).id AS \"id!\", (seen.offer).name AS \"name!\",\n                   (seen.offer).kind = 'series' AS \"is_series!\",\n                   (seen.offer).title AS \"title!\", (seen.offer).year,\n                   (seen.offer).language, (seen.offer).height,\n                   (seen.offer).hdr AS \"hdr!\", (seen.offer).adult AS \"adult!\",\n                   (seen.offer).sections AS \"sections!\",\n                   (seen.offer).tmdb_id, (seen.offer).tmdb_claim,\n                   (seen.offer).cover,\n                   (seen.offer).verdict, (seen.offer).evidence,\n                   seen.stage, seen.rule, seen.wanted AS \"wanted!\",\n                   seen.unclear AS \"unclear!\", seen.library\n            FROM ferrex.origin_standing($1, $2) seen\n            WHERE (seen.offer).kind = CASE WHEN $3 THEN 'series' ELSE 'film' END\n              AND ($4::text IS NULL OR (seen.offer).title ILIKE $4)\n              AND ($5::text IS NULL OR (seen.offer).sections @> ARRAY[$5])\n              AND CASE $6::text\n                  WHEN 'taken' THEN seen.library IS NOT NULL\n                  WHEN 'unclear' THEN seen.unclear AND seen.library IS NULL\n                  WHEN 'decided' THEN (seen.offer).verdict IS NOT NULL\n                  WHEN 'comes' THEN seen.wanted AND NOT seen.unclear\n                      AND seen.library IS NULL\n                  WHEN 'leaves' THEN seen.library IS NOT NULL\n                      AND NOT seen.wanted\n                  WHEN 'stays' THEN seen.library IS NOT NULL AND seen.wanted\n                  ELSE true END\n              AND ($9::integer IS NULL OR NOT seen.wanted\n                   AND (seen.offer).verdict IS NULL\n                   AND coalesce(seen.stage, -1) = $9) AND ($7::uuid IS NULL OR (\n                   coalesce((seen.offer).changed_at, (seen.offer).first_seen),\n                   (seen.offer).id) < (\n                   SELECT coalesce(last.changed_at, last.first_seen), last.id\n                   FROM ferrex.origin_offers last WHERE last.id = $7))\n               ORDER BY coalesce(\n                   (seen.offer).changed_at, (seen.offer).first_seen) DESC,\n                   (seen.offer).id DESC LIMIT $8",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "is_series!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "year",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "language",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "height",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "hdr!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "adult!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "sections!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 10,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "tmdb_claim",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "cover",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "verdict",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "evidence",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 15,
+        "name": "stage",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 16,
+        "name": "rule",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 17,
+        "name": "wanted!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 18,
+        "name": "unclear!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 19,
+        "name": "library",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Bool",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d4e8de96132a77f582fa8c0ae2a25e8f8532d9719520f51aeaaa4bec6b4e39a7"
+}

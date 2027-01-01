@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT count(*) AS \"all!\",\n               count(*) FILTER (WHERE seen.library IS NOT NULL) AS \"taken!\",\n               count(*) FILTER (\n                   WHERE seen.unclear AND seen.library IS NULL) AS \"unclear!\",\n               count(*) FILTER (\n                   WHERE (seen.offer).verdict IS NOT NULL) AS \"decided!\"\n        FROM ferrex.origin_standing($1, $2) seen\n        WHERE (seen.offer).kind = CASE WHEN $3 THEN 'series' ELSE 'film' END\n          AND ($4::text IS NULL OR (seen.offer).title ILIKE $4)\n          AND ($5::text IS NULL OR (seen.offer).sections @> ARRAY[$5])\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "all!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "taken!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "unclear!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "decided!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Bool",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "0a79c5e209813853d013e323a90893d5819d1abcd1b1cb971b540af8d7fafa57"
+}

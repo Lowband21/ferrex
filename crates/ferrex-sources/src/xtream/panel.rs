@@ -41,6 +41,9 @@ const OPEN: Duration = Duration::from_secs(20);
 const PACE: Duration = Duration::from_millis(250);
 /// Longest answer about one title.
 const ONE: usize = 16 * 1024 * 1024;
+/// Longest wait for a picture, and the largest one. A list has many of them.
+const PICTURE: Duration = Duration::from_secs(10);
+const DOTS: usize = 4 * 1024 * 1024;
 /// Longest list.
 const ALL: u64 = 512 * 1024 * 1024;
 /// Entries of a list that are handed on together.
@@ -51,7 +54,7 @@ const BATCH: usize = 500;
 pub struct Panel {
     login: Login,
     http: Client,
-    home: bool,
+    fence: Fence,
     last: Arc<Mutex<Option<Instant>>>,
 }
 
@@ -88,17 +91,16 @@ impl Panel {
 
     /// Whether the panel is in the same house as this server.
     pub fn is_home(&self) -> bool {
-        self.home
+        self.fence.is_home()
     }
 
     fn within(login: Login, fence: Fence) -> Result<Self, SourceError> {
-        let home = fence.is_home();
         let http = Client::builder()
             .no_proxy()
             // It would hand the login to whoever a film comes from.
             .referer(false)
             .redirect(fence.policy())
-            .dns_resolver(Arc::new(fence))
+            .dns_resolver(Arc::new(fence.clone()))
             .connect_timeout(CONNECT)
             .read_timeout(SILENCE)
             .user_agent(concat!("Ferrex/", env!("CARGO_PKG_VERSION")))
@@ -106,7 +108,7 @@ impl Panel {
         Ok(Self {
             login,
             http,
-            home,
+            fence,
             last: Arc::default(),
         })
     }
@@ -204,6 +206,18 @@ impl Panel {
         opened(response, part)
     }
 
+    /// Gets a picture from where the provider says that it is. That can be
+    /// anywhere on the Internet, and the login does not go along.
+    pub async fn picture(&self, address: &str) -> Result<Vec<u8>, SourceError> {
+        let url = Url::parse(address).map_err(|_| SourceError::Unexpected)?;
+        if !self.fence.allows_url(&url) {
+            return Err(SourceError::Forbidden);
+        }
+        let answer = async { whole(self.get(url, PICTURE).await?, DOTS).await };
+        let answer = timeout(PICTURE, answer).await;
+        answer.map_err(|_| SourceError::Unreachable)?
+    }
+
     async fn get(
         &self,
         url: Url,
@@ -289,16 +303,24 @@ impl List {
     }
 }
 
-async fn read<Answer: DeserializeOwned>(
+async fn whole(
     mut response: Response,
-) -> Result<Answer, SourceError> {
+    most: usize,
+) -> Result<Vec<u8>, SourceError> {
     let mut answer = Vec::new();
     while let Some(bytes) = response.chunk().await? {
-        if answer.len() + bytes.len() > ONE {
+        if answer.len() + bytes.len() > most {
             return Err(SourceError::Unexpected);
         }
         answer.extend_from_slice(&bytes);
     }
+    Ok(answer)
+}
+
+async fn read<Answer: DeserializeOwned>(
+    response: Response,
+) -> Result<Answer, SourceError> {
+    let answer = whole(response, ONE).await?;
     let mark = b"\xEF\xBB\xBF";
     let answer = answer.strip_prefix(mark).unwrap_or(&answer);
     serde_json::from_slice(answer).map_err(|_| SourceError::Unexpected)

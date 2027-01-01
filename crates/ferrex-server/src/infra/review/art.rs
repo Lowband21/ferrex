@@ -15,8 +15,10 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 const TMDB: &str = "https://image.tmdb.org/t/p";
-/// The widths that consoles need, for posters and for wide pictures.
+/// The widths that consoles need, for posters, for many of them at once and
+/// for wide pictures.
 pub const POSTER: &str = "w342";
+pub const SMALL: &str = "w185";
 pub const WIDE: &str = "w780";
 /// A picture of this width never comes near it.
 const LARGEST: usize = 4 << 20;
@@ -52,7 +54,7 @@ pub fn kind(name: &str) -> &'static str {
 
 /// A picture, from the `cache` or from TMDB. Without one, there is none.
 pub async fn picture(cache: &Path, size: &str, name: &str) -> Option<Bytes> {
-    if !matches!(size, POSTER | WIDE) || !is_picture(name) {
+    if !matches!(size, POSTER | SMALL | WIDE) || !is_picture(name) {
         return None;
     }
     let folder = cache.join(size);
@@ -90,7 +92,7 @@ async fn fetch(address: &str) -> anyhow::Result<Bytes> {
 }
 
 /// Nobody can read half of it.
-async fn keep(
+pub async fn keep(
     folder: &Path,
     path: PathBuf,
     picture: &[u8],
@@ -103,7 +105,7 @@ async fn keep(
     fs::rename(new, path).await
 }
 
-async fn forget_old(folder: &Path) {
+pub async fn forget_old(folder: &Path) {
     let Ok(mut all) = fs::read_dir(folder).await else {
         return;
     };

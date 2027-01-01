@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            (SELECT count(*) FROM ferrex.origin_offers\n             WHERE origin_id = $1 AND kind = 'film'\n               AND withdrawn_at IS NULL) AS \"films!\",\n            (SELECT count(*) FROM ferrex.origin_offers\n             WHERE origin_id = $1 AND kind = 'series'\n               AND withdrawn_at IS NULL) AS \"series!\",\n            taken.films AS \"films_taken!\", taken.series AS \"series_taken!\",\n            taken.episodes AS \"episodes_taken!\",\n            unclear.films AS \"films_unclear!\",\n            unclear.series AS \"series_unclear!\"\n        FROM (\n            SELECT count(*) FILTER (WHERE file.media_type = 'movie') AS films,\n                   count(DISTINCT offer.series_id) AS series,\n                   count(*) FILTER (WHERE file.media_type = 'episode')\n                       AS episodes\n            FROM ferrex.media_files file\n            LEFT JOIN ferrex.origin_offers offer ON offer.id = file.offer_id\n            WHERE file.origin_id = $1 AND file.is_available\n        ) taken\n        CROSS JOIN (\n            SELECT count(*) FILTER (WHERE (seen.offer).kind = 'film') AS films,\n                   count(*) FILTER (WHERE (seen.offer).kind = 'series')\n                       AS series\n            FROM ferrex.origin_standing($1, $2) seen\n            -- With this it only looks at the few that nobody was sure about.\n            WHERE (seen.offer).matched IN ('doubtful', 'none')\n              AND seen.unclear AND seen.library IS NULL\n        ) unclear\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "films!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "series!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "films_taken!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "series_taken!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "episodes_taken!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "films_unclear!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "series_unclear!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "56cca0cf76ec0363c087a0ec2435edda854b881d9a1f9eea93d26b154ab39936"
+}

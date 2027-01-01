@@ -5,6 +5,8 @@
 //! here agrees. Every question about a title goes through the view
 //! `shared_files`, which only knows files of this server itself.
 
+pub mod seen;
+
 use crate::error::{MediaError, Result};
 use chrono::{DateTime, Utc};
 use ferrex_model::LibraryId;
@@ -575,6 +577,9 @@ fn sections_of(
 /// How many titles go over at once.
 pub const PAGE: i64 = 500;
 
+/// What the address of a picture at TMDB begins with.
+const TMDB_PICTURES: &str = "https://image.tmdb.org/t/p/original/";
+
 fn number<T: TryFrom<i64>>(value: Option<i64>) -> Option<T> {
     value.and_then(|value| T::try_from(value).ok())
 }
@@ -598,6 +603,12 @@ fn release(metadata: Option<&serde_json::Value>, file: &str) -> Release {
         channels: None,
         bit_rate: number(whole("bitrate")),
     }
+}
+
+/// Where the poster of a title is, for everybody.
+fn poster(path: Option<&str>) -> Option<String> {
+    let name = path?.trim_start_matches('/');
+    (!name.is_empty()).then(|| format!("{TMDB_PICTURES}{name}"))
 }
 
 /// The name that the other server reads. The file's own name stays here, and
@@ -625,6 +636,7 @@ pub async fn films(
         r#"
         SELECT shared.key AS "key!", shared.title AS "title!", film.tmdb_id,
                about.imdb_id, about.release_date AS "released?",
+               about.poster_path,
                (SELECT part.library_id FROM ferrex.share_libraries part
                 WHERE part.share_id = $1 AND part.library_id = file.library_id)
                    AS library,
@@ -662,6 +674,7 @@ pub async fn films(
                 sections: sections_of(share, row.library, &row.collections),
                 release: release(row.metadata.as_ref(), &row.filename),
                 adult: false,
+                cover: poster(row.poster_path.as_deref()),
                 changed: Some(row.changed),
             }
         })
@@ -681,6 +694,7 @@ pub async fn series(
                 WHERE part.share_id = $1 AND part.library_id = show.library_id)
                    AS library,
                about.imdb_id, about.first_air_date AS "released?",
+               about.poster_path,
                parts.changed AS "changed!",
                ARRAY(SELECT part.id FROM ferrex.shared_collections part
                      WHERE part.share_id = $1 AND part.media_id = show.id)
@@ -719,6 +733,7 @@ pub async fn series(
                 sections: sections_of(share, row.library, &row.collections),
                 release: Release::default(),
                 adult: false,
+                cover: poster(row.poster_path.as_deref()),
                 changed: Some(row.changed),
             }
         })
@@ -766,6 +781,7 @@ pub async fn episodes(
                 sections: Vec::new(),
                 release: release(row.metadata.as_ref(), &row.filename),
                 adult: false,
+                cover: None,
                 changed: Some(row.changed),
             }
         })
@@ -780,6 +796,8 @@ pub struct Title {
     pub title: String,
     pub year: Option<i32>,
     pub library: Uuid,
+    /// Where TMDB has its poster.
+    pub poster: Option<String>,
 }
 
 /// Titles that can be shared and have these words in their name, the best
@@ -793,10 +811,11 @@ pub async fn titles(
         Title,
         r#"
         SELECT id AS "id!", is_series AS "is_series!", title AS "title!",
-               year, library_id AS "library!"
+               year, library_id AS "library!", poster
         FROM (
             SELECT film.id, false AS is_series, film.title, film.library_id,
                    extract(year FROM about.release_date)::integer AS year,
+                   about.poster_path AS poster,
                    strpos(lower(film.title), lower(btrim($1))) AS place
             FROM ferrex.movie_references film
             LEFT JOIN ferrex.movie_metadata about ON about.movie_id = film.id
@@ -805,6 +824,7 @@ pub async fn titles(
             UNION ALL
             SELECT show.id, true, show.title, show.library_id,
                    extract(year FROM about.first_air_date)::integer,
+                   about.poster_path,
                    strpos(lower(show.title), lower(btrim($1)))
             FROM ferrex.series show
             LEFT JOIN ferrex.series_metadata about ON about.series_id = show.id
@@ -835,14 +855,14 @@ pub async fn named(
         r#"
         SELECT film.id AS "id!", false AS "is_series!", film.title AS "title!",
                extract(year FROM about.release_date)::integer AS year,
-               film.library_id AS "library!"
+               film.library_id AS "library!", about.poster_path AS poster
         FROM ferrex.movie_references film
         LEFT JOIN ferrex.movie_metadata about ON about.movie_id = film.id
         WHERE film.id = ANY($1)
         UNION ALL
         SELECT show.id, true, show.title,
                extract(year FROM about.first_air_date)::integer,
-               show.library_id
+               show.library_id, about.poster_path
         FROM ferrex.series show
         LEFT JOIN ferrex.series_metadata about ON about.series_id = show.id
         WHERE show.id = ANY($2)

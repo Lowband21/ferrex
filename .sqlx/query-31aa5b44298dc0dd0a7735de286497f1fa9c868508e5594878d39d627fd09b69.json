@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT often.id, often.is_series AS \"is_series!\",\n               coalesce(film.title, show.title, often.name, '') AS \"name!\",\n               extract(year FROM coalesce(\n                   seen.release_date, aired.first_air_date))::integer AS year,\n               coalesce(seen.poster_path, aired.poster_path) AS poster,\n               often.times AS \"times!\"\n        FROM (\n            SELECT played.id, played.is_series, min(played.name) AS name,\n                   CASE WHEN played.is_series THEN count(DISTINCT played.part)\n                        ELSE count(*) END AS times\n            FROM (\n                SELECT coalesce(episode.series_id, file.media_id) AS id,\n                       episode.id IS NOT NULL OR play.title ~ ' S\\d+E\\d+$'\n                           AS is_series,\n                       regexp_replace(play.title, ' S\\d+E\\d+$', '') AS name,\n                       play.title AS part\n                FROM ferrex.share_plays play\n                LEFT JOIN ferrex.media_files file ON file.id = play.file_id\n                LEFT JOIN ferrex.episode_references episode\n                  ON episode.id = file.media_id\n                WHERE play.share_id = $1 AND play.began_at >= $2\n            ) played\n            GROUP BY played.id, played.is_series,\n                     CASE WHEN played.id IS NULL THEN played.name END\n        ) often\n        LEFT JOIN ferrex.movie_references film ON film.id = often.id\n        LEFT JOIN ferrex.movie_metadata seen ON seen.movie_id = often.id\n        LEFT JOIN ferrex.series show ON show.id = often.id\n        LEFT JOIN ferrex.series_metadata aired ON aired.series_id = often.id\n        ORDER BY often.times DESC, 3\n        LIMIT 60\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "is_series!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "name!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "poster",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "times!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "31aa5b44298dc0dd0a7735de286497f1fa9c868508e5594878d39d627fd09b69"
+}

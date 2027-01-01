@@ -1,6 +1,7 @@
 //! What this server shares with other servers, and invitations from them, as
 //! administrators see them.
 
+use crate::origins;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -13,8 +14,15 @@ pub const SHARE: &str = "/api/v1/admin/shares/{id}";
 pub const AGREE: &str = "/api/v1/admin/shares/{id}/agree";
 /// PUT with a [`Pause`].
 pub const PAUSE: &str = "/api/v1/admin/shares/{id}/paused";
-/// What is in it, as [`Content`], and what was watched, as [`Play`]s.
+/// What is in it, as [`Content`], and what was watched, as [`Play`]s. `?ahead=`
+/// says how many minutes the clock of the reader is ahead of UTC.
 pub const USE: &str = "/api/v1/admin/shares/{id}/use";
+/// Every library that can be shared, as [`Choice`]s.
+pub const CHOICES: &str = "/api/v1/admin/shares/choices";
+/// A POST with a [`Plan`] says what the other side would see, and saves
+/// nothing. The answer is [`Seen`]. `?series=` asks for series in place of
+/// films, and `?from=` goes on after so many of them.
+pub const PREVIEW: &str = "/api/v1/admin/shares/preview";
 /// What has the words of `?for=` in its name and can be shared, as
 /// [`Title`]s, the best match first.
 pub const TITLES: &str = "/api/v1/admin/shares/titles";
@@ -115,6 +123,45 @@ pub struct Collection {
     /// Films and series in it. Only those with a file of this server are
     /// shared.
     pub titles: i64,
+    /// How many of those are in which library. Absent on an older server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<(Uuid, i64)>,
+}
+
+/// A library that can be shared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub library: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub series: bool,
+    /// Films or series that this server has a file of.
+    pub titles: i64,
+    /// Those that only play from another source. They stay here.
+    #[serde(default)]
+    pub others: i64,
+    /// What the files take.
+    #[serde(default)]
+    pub bytes: i64,
+}
+
+/// A share that nobody has saved yet, as far as it decides what others see.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub content: Content,
+    /// As in [`Limits`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<u32>,
+}
+
+/// What the other side sees.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    pub films: i64,
+    pub series: i64,
+    /// A page of the films or of the series, the best known first.
+    #[serde(default)]
+    pub titles: Vec<origins::Title>,
 }
 
 /// A film or a series of this server.
@@ -127,6 +174,9 @@ pub struct Title {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<i32>,
     pub library: Uuid,
+    /// Where its poster is, below the server's address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster: Option<String>,
 }
 
 /// What somebody wants to share.
@@ -171,6 +221,52 @@ pub struct Use {
     pub titles: Vec<Title>,
     /// The newest first.
     pub plays: Vec<Play>,
+    /// How much is in it. This and the rest is absent on an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub films: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<i64>,
+    /// What they watched in the last days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched: Option<origins::Watched>,
+    /// Everybody who takes a place, the last one first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub viewers: Vec<Viewer>,
+    /// What plays at this moment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub now: Vec<Playing>,
+}
+
+/// Somebody at the other server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    /// The name that the other server made up.
+    pub alias: String,
+    pub last_at: String,
+    /// How many times they watched something in the last days.
+    #[serde(default)]
+    pub plays: i64,
+    /// They do at this moment.
+    #[serde(default)]
+    pub now: bool,
+}
+
+/// Something that somebody at the other server watches now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Playing {
+    pub alias: String,
+    pub title: origins::Title,
+    /// Which episode, such as `S01E03`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Bits in a second, as the file has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_rate: Option<u64>,
+    /// Where a wide picture of it is, below the server's address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<String>,
 }
 
 /// Something that was watched.

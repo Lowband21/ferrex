@@ -484,6 +484,7 @@ mod tests {
                 hdr: false,
             },
             video: Some("hevc".into()),
+            languages: Vec::new(),
             bit_rate: None,
         }
     }

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.origin_offers SET verdict = $3\n         WHERE id = ANY($2) AND origin_id = $1 AND kind <> 'episode'\n           AND withdrawn_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e7f37ec96035608dd9050134449a7eae85e1ebbbf2a777aa2d14ca7f1e29601f"
+}

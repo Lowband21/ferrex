@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH part AS (\n            SELECT file.id, file.library_id, file.origin_id, file.file_size,\n                   coalesce(episode.series_id, file.media_id) AS title\n            FROM ferrex.media_files file\n            LEFT JOIN ferrex.episode_references episode\n              ON episode.id = file.media_id\n            WHERE file.is_available AND file.tombstoned_at IS NULL\n        ), own AS (\n            SELECT part.library_id, count(DISTINCT part.title) AS titles,\n                   sum(part.file_size) AS bytes\n            FROM part JOIN ferrex.own_files file ON file.id = part.id\n            GROUP BY part.library_id\n        ), lent AS (\n            SELECT part.library_id, count(DISTINCT part.title) AS titles\n            FROM part\n            WHERE part.origin_id IS NOT NULL AND NOT EXISTS (\n                SELECT FROM part other\n                JOIN ferrex.own_files file ON file.id = other.id\n                WHERE other.library_id = part.library_id\n                  AND other.title = part.title)\n            GROUP BY part.library_id\n        )\n        SELECT library.id, library.name,\n               library.library_type = 'tvshows' AS \"is_series!\",\n               coalesce(own.titles, 0) AS \"titles!\",\n               coalesce(lent.titles, 0) AS \"others!\",\n               coalesce(own.bytes, 0)::bigint AS \"bytes!\"\n        FROM ferrex.libraries library\n        LEFT JOIN own ON own.library_id = library.id\n        LEFT JOIN lent ON lent.library_id = library.id\n        WHERE library.enabled AND library.private_owner_id IS NULL\n          AND library.library_type IN ('movies', 'tvshows')\n        ORDER BY library.library_type, lower(library.name), library.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "is_series!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "titles!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "others!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "bytes!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "7e7c11e96e920c4a6ff9ffdc9379316d3eee2c6ce8725c91d92c641febf29b78"
+}

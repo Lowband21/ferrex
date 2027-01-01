@@ -62,6 +62,15 @@ impl<Key: Clone + Eq + Hash + fmt::Debug> Slots<Key> {
         self.state().open.len()
     }
 
+    /// Whose they are. Somebody who seeks can have two for a moment.
+    pub fn holders(&self) -> Vec<Key> {
+        self.state()
+            .open
+            .iter()
+            .map(|one| one.key.clone())
+            .collect()
+    }
+
     /// Whether `key` would get room now. Somebody else can still be faster.
     pub fn has_room(&self, key: &Key) -> bool {
         let state = self.state();
@@ -163,6 +172,7 @@ mod tests {
         let one = slots.take("one").await.unwrap();
         let other = slots.take("other").await;
         assert_eq!(other.err(), Some(SourceError::Busy));
+        assert_eq!(slots.holders(), ["one"]);
         drop(one);
         assert!(slots.take("other").await.is_ok());
         assert_eq!(slots.in_use(), 0);

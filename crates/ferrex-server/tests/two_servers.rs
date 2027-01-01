@@ -10,7 +10,10 @@ use axum_test::{TestResponse, TestServer};
 use ferrex_connect::{Bridge, SecretKey};
 use ferrex_console::{
     origins::{self, Origin, Section},
-    shares::{self, Asking, Collection, Invited, Share, Stage, Title, Use},
+    shares::{
+        self, Asking, Choice, Collection, Invited, Seen, Share, Stage, Title,
+        Use,
+    },
 };
 use ferrex_core::database::repositories::shares as shared;
 use ferrex_server::infra::{
@@ -460,6 +463,16 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
     let play = &used.plays[0];
     // A look at the size of a file is one byte.
     assert_eq!((&*play.title, play.bytes), ("Dune", 3_001));
+    let watched = used.watched.clone().context("nothing watched")?;
+    assert_eq!((watched.people, watched.days.len()), (1, 30));
+    assert_eq!(watched.days.last(), Some(&1), "today");
+    let often = watched.titles.iter();
+    let often = often.map(|one| (&*one.title.title, one.times));
+    assert_eq!(often.collect::<Vec<_>>(), [("Dune", 1)]);
+    let who = used.viewers.iter().map(|one| (one.plays, one.now));
+    assert_eq!(who.collect::<Vec<_>>(), [(1, false)]);
+    assert_eq!((used.films, used.series), (Some(1), Some(0)));
+    assert!(used.now.is_empty(), "{:?}", used.now);
     let shown = serde_json::to_string(&used)?;
     assert!(!shown.contains("dora"));
     assert!(!shown.contains(&ben.viewer.0.to_string()));
@@ -474,6 +487,45 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
     let films = shared::films(&ben.pool, made.share.id, None).await?;
     assert!(films.is_empty(), "{films:?}");
     further.close().await;
+    // Both see that before they make a share, and nothing is kept of it.
+    for (house, titles, others) in [(&ann, 1, 0), (&ben, 0, 1)] {
+        let all: Vec<Choice> =
+            house.ask(Method::GET, shares::CHOICES, json!(null)).await?;
+        let films = all.iter().find(|one| one.library == house.films);
+        let films = films.context("no such library")?;
+        assert_eq!((films.titles, films.others), (titles, others));
+        let count = "SELECT count(*) FROM ferrex.shares";
+        let count = async || -> Result<i64> {
+            Ok(sqlx::query_scalar(count).fetch_one(&house.pool).await?)
+        };
+        let before = count().await?;
+        let plan = json!({ "content": { "libraries": [house.films] } });
+        let seen: Seen = house.ask(Method::POST, shares::PREVIEW, plan).await?;
+        assert_eq!((seen.films, seen.series), (titles, 0));
+        assert_eq!(seen.titles.len() as i64, titles);
+        let gone = json!({ "content": { "libraries": [Uuid::now_v7()] } });
+        let gone: Result<Seen> =
+            house.ask(Method::POST, shares::PREVIEW, gone).await;
+        assert!(gone.is_err(), "somebody has removed the library");
+        assert_eq!(count().await?, before);
+    }
+
+    // Ann sees what somebody over there watches.
+    let mut playing = ben.part(file, "bytes=0-").await?;
+    playing.chunk().await?.context("nothing arrives")?;
+    let path = at(shares::USE, share.id);
+    let used: Use = ann.ask(Method::GET, &path, json!(null)).await?;
+    let now = used.now.iter().map(|one| &*one.title.title);
+    assert_eq!(now.collect::<Vec<_>>(), ["Dune"]);
+    assert_eq!(used.now[0].alias, used.viewers[0].alias);
+    assert!(used.viewers[0].now);
+    drop(playing);
+    for _ in 0..100 {
+        if ann.share().await?.streams_in_use == 0 {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
 
     // Dora is in the middle of it when Ann ends the share.
     let mut playing = ben.part(file, "bytes=0-").await?;
@@ -538,6 +590,7 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
     let names: Vec<_> =
         open.iter().map(|one| (&*one.title, one.titles)).collect();
     assert_eq!(names, [("Deserts", 1)]);
+    assert_eq!(open[0].libraries, [(ann.films, 1)]);
     let wanted = |collection| {
         json!({
             "name": "For Ben again", "own_name": "Ann's films",

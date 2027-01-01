@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT origin.id AS \"origin?\", origin.name AS \"name?\",\n               count(DISTINCT member.episode_id) AS \"episodes!\",\n               max(coalesce(offer.height, ferrex.catalog_index_number(\n                   file.technical_metadata->>'height')::integer)) AS height,\n               bool_or(coalesce(offer.hdr, file.technical_metadata\n                   ->>'color_transfer' IN ('smpte2084', 'arib-std-b67'), false))\n                   AS \"hdr!\",\n               coalesce(array_agg(DISTINCT offer.language)\n                   FILTER (WHERE offer.language IS NOT NULL), '{}')\n                   AS \"languages!\"\n        FROM ferrex.episode_references episode\n        JOIN ferrex.episode_file_memberships member\n          ON member.episode_id = episode.id\n        JOIN ferrex.media_files file\n          ON file.id = member.file_id AND file.is_available\n         AND file.tombstoned_at IS NULL\n        LEFT JOIN ferrex.origins origin ON origin.id = file.origin_id\n        LEFT JOIN ferrex.origin_offers offer ON offer.id = file.offer_id\n        WHERE episode.series_id = $1\n        GROUP BY origin.id, origin.name, origin.position\n        ORDER BY count(DISTINCT episode.id)\n                     FILTER (WHERE episode.file_id = file.id) DESC,\n                 origin.position NULLS FIRST\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "origin?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "episodes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "height",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "hdr!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "languages!",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "67ff8bb9f008a7deb63f4632cd909daec70f7540079f40b6604295f707ef0250"
+}

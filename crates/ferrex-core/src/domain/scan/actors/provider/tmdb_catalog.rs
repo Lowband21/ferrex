@@ -217,6 +217,14 @@ impl Catalog for TmdbApiProvider {
         Ok(self.review_title(subject, tmdb_id).await?.0)
     }
 
+    async fn told(
+        &self,
+        subject: Subject,
+        tmdb_id: u64,
+    ) -> Result<(About, Option<String>), ProviderError> {
+        self.review_title(subject, tmdb_id).await
+    }
+
     async fn number_of(
         &self,
         subject: Subject,

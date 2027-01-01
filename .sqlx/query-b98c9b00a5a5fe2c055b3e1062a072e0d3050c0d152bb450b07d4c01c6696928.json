@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT shown.id AS \"id?\", $2::boolean AS \"is_series!\",\n               coalesce(film.title, show.title, '') AS \"name!\",\n               extract(year FROM coalesce(\n                   seen.release_date, aired.first_air_date))::integer AS year,\n               coalesce(seen.poster_path, aired.poster_path) AS poster\n        FROM unnest($1::uuid[]) AS shown(id)\n        LEFT JOIN ferrex.movie_references film ON film.id = shown.id\n        LEFT JOIN ferrex.movie_metadata seen ON seen.movie_id = shown.id\n        LEFT JOIN ferrex.series show ON show.id = shown.id\n        LEFT JOIN ferrex.series_metadata aired ON aired.series_id = shown.id\n        ORDER BY coalesce(seen.popularity, aired.popularity) DESC NULLS LAST,\n                 shown.id\n        LIMIT $3 OFFSET $4\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "is_series!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "name!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "poster",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Bool",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "b98c9b00a5a5fe2c055b3e1062a072e0d3050c0d152bb450b07d4c01c6696928"
+}

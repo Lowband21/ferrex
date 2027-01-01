@@ -65,7 +65,7 @@ impl Fence {
 
     /// Whether a request may go on to `url`. A name is only looked up later,
     /// where [`Resolve`] decides about it.
-    fn allows_url(&self, url: &Url) -> bool {
+    pub fn allows_url(&self, url: &Url) -> bool {
         if !matches!(url.scheme(), "http" | "https") {
             return false;
         }

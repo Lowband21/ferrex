@@ -35,6 +35,24 @@ impl Xtream {
     pub fn new(panel: Panel) -> Self {
         Self { panel }
     }
+
+    fn batch<Row>(
+        &self,
+        rows: Rows<Row>,
+        offer: impl Fn(Row) -> Option<Offer>,
+    ) -> Batch {
+        let sent = rows.good.len() + rows.bad;
+        let offers = rows.good.into_iter().filter_map(offer);
+        let offers = offers.map(|mut offer| {
+            // What is stored about a title must not open the account.
+            let tells = |at: &String| self.panel.login().is_in(at);
+            offer.cover = offer.cover.filter(|at| !tells(at));
+            offer
+        });
+        let offers: Vec<Offer> = offers.collect();
+        let unreadable = sent - offers.len();
+        Batch { offers, unreadable }
+    }
 }
 
 #[async_trait]
@@ -64,11 +82,13 @@ impl Provider for Xtream {
         match section.of {
             SectionOf::Films => {
                 let rows = self.panel.rows("get_vod_streams", only);
-                rows.map_ok(|rows| batch(rows, wire::Film::offer)).boxed()
+                rows.map_ok(|rows| self.batch(rows, wire::Film::offer))
+                    .boxed()
             }
             SectionOf::Series => {
                 let rows = self.panel.rows("get_series", only);
-                rows.map_ok(|rows| batch(rows, wire::Series::offer)).boxed()
+                rows.map_ok(|rows| self.batch(rows, wire::Series::offer))
+                    .boxed()
             }
         }
     }
@@ -80,11 +100,29 @@ impl Provider for Xtream {
         Ok(answer.offers(series))
     }
 
-    async fn details(&self, film: &str) -> Result<Details, SourceError> {
-        let ask = [("vod_id", film.to_owned())];
-        let answer: wire::FilmInfo =
-            self.panel.one("get_vod_info", &ask).await?;
-        Ok(answer.details())
+    async fn details(
+        &self,
+        of: SectionOf,
+        key: &str,
+    ) -> Result<Details, SourceError> {
+        Ok(match of {
+            SectionOf::Films => {
+                let ask = [("vod_id", key.to_owned())];
+                let answer = self.panel.one("get_vod_info", &ask).await;
+                let answer: wire::FilmInfo = answer?;
+                answer.details()
+            }
+            SectionOf::Series => {
+                let ask = [("series_id", key.to_owned())];
+                let answer = self.panel.one("get_series_info", &ask).await;
+                let answer: wire::SeriesInfo = answer?;
+                answer.details()
+            }
+        })
+    }
+
+    async fn picture(&self, address: &str) -> Result<Vec<u8>, SourceError> {
+        self.panel.picture(address).await
     }
 
     async fn open(
@@ -100,11 +138,4 @@ impl Provider for Xtream {
         let container = item.container.as_deref().unwrap_or("mp4");
         self.panel.open(folder, &item.key, container, part).await
     }
-}
-
-fn batch<Row>(rows: Rows<Row>, offer: impl Fn(Row) -> Option<Offer>) -> Batch {
-    let sent = rows.good.len() + rows.bad;
-    let offers: Vec<Offer> = rows.good.into_iter().filter_map(offer).collect();
-    let unreadable = sent - offers.len();
-    Batch { offers, unreadable }
 }

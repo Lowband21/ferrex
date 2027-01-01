@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO ferrex.origin_offers AS offer (\n            origin_id, kind, series_id, key, season, episode, name, title,\n            year, released, language, cut, height, hdr, adult, sections,\n            tmdb_claim, imdb_claim, release, cover, changed_at\n        )\n        SELECT $1, $2, $3, said.key, said.season, said.episode, said.name,\n               said.title, said.year, said.released, said.language, said.cut,\n               said.height, said.hdr, said.adult, said.sections,\n               said.tmdb_claim, said.imdb_claim,\n               jsonb_strip_nulls(said.release), said.cover, said.changed_at\n        FROM jsonb_to_recordset($4) AS said (\n            key text, season smallint, episode smallint, name text, title text,\n            year smallint, released date, language text, cut text,\n            height integer, hdr boolean, adult boolean, sections text[],\n            tmdb_claim bigint, imdb_claim text, release jsonb,\n            cover text, changed_at timestamptz\n        )\n        ON CONFLICT (origin_id, kind, key) DO UPDATE SET\n            series_id = EXCLUDED.series_id, season = EXCLUDED.season,\n            episode = EXCLUDED.episode, name = EXCLUDED.name,\n            title = EXCLUDED.title, year = EXCLUDED.year,\n            released = EXCLUDED.released, language = EXCLUDED.language,\n            cut = EXCLUDED.cut, hdr = EXCLUDED.hdr, adult = EXCLUDED.adult,\n            -- A list says less than the answer about a single title.\n            height = coalesce(EXCLUDED.height, offer.height),\n            release = offer.release || EXCLUDED.release,\n            sections = EXCLUDED.sections, tmdb_claim = EXCLUDED.tmdb_claim,\n            imdb_claim = EXCLUDED.imdb_claim, cover = EXCLUDED.cover,\n            changed_at = EXCLUDED.changed_at,\n            withdrawn_at = NULL,\n            -- With another name or number it can be another film. Who a person\n            -- says that it is counts as long as it has the same name.\n            matched = CASE\n                WHEN ferrex.is_same_offer(offer, EXCLUDED)\n                  OR (offer.matched = 'chosen' AND offer.title = EXCLUDED.title)\n                THEN offer.matched\n                WHEN offer.title = EXCLUDED.title\n                 AND offer.year IS NOT DISTINCT FROM EXCLUDED.year\n                 AND offer.matched <> 'renamed'\n                THEN 'open' ELSE 'renamed' END,\n            tmdb_id = CASE\n                WHEN ferrex.is_same_offer(offer, EXCLUDED)\n                  OR (offer.matched = 'chosen' AND offer.title = EXCLUDED.title)\n                THEN offer.tmdb_id END,\n            evidence = CASE WHEN ferrex.is_same_offer(offer, EXCLUDED)\n                THEN offer.evidence END,\n            episodes_at = CASE\n                WHEN offer.withdrawn_at IS NULL\n                 AND ferrex.is_same_offer(offer, EXCLUDED)\n                THEN offer.episodes_at END\n        WHERE offer.withdrawn_at IS NOT NULL\n           OR NOT ferrex.is_same_offer(offer, EXCLUDED)\n           OR (offer.name, offer.adult, offer.sections, offer.cover,\n               offer.changed_at, offer.series_id, offer.season, offer.episode)\n              IS DISTINCT FROM\n              (EXCLUDED.name, EXCLUDED.adult, EXCLUDED.sections,\n               EXCLUDED.cover, EXCLUDED.changed_at, EXCLUDED.series_id,\n               EXCLUDED.season, EXCLUDED.episode)\n           OR NOT offer.release @> EXCLUDED.release\n        RETURNING xmax = 0 AS \"added!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "added!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8d458f091a97234cfd44728b848b447fa757bb0bb4bb0f945e77c3cd3f084b81"
+}

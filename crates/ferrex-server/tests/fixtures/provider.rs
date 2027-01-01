@@ -31,6 +31,10 @@ struct Inside {
     asked: Vec<String>,
     /// It answers nobody.
     down: bool,
+    /// What it says about a film when somebody asks for it alone.
+    details: HashMap<String, Value>,
+    /// Posters by the key of their film.
+    posters: HashMap<String, Vec<u8>>,
     /// Files by the key of their title.
     media: HashMap<String, Vec<u8>>,
     /// Ranges that somebody asked for, with the key.
@@ -54,6 +58,7 @@ impl Provider {
         let inside = Arc::<Mutex<Inside>>::default();
         let router = Router::new()
             .route("/player_api.php", get(answer))
+            .route("/images/{file}", get(poster))
             .route("/{folder}/{user}/{password}/{file}", get(play))
             .with_state(inside.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0");
@@ -95,6 +100,24 @@ impl Provider {
         inside
             .episodes
             .insert(series.to_string(), episodes.to_vec());
+    }
+
+    /// Says this about a film when somebody asks for it alone.
+    pub fn details(&self, key: u32, info: Value) {
+        let mut inside = self.inside.lock().unwrap();
+        inside.details.insert(key.to_string(), info);
+    }
+
+    /// Has a poster for a film that it lists.
+    pub fn poster(&self, key: u32, bytes: Vec<u8>) {
+        let mut inside = self.inside.lock().unwrap();
+        for film in &mut inside.films {
+            if film["stream_id"] == key {
+                let at = format!("{}/images/{key}.png", self.address);
+                film["stream_icon"] = at.into();
+            }
+        }
+        inside.posters.insert(key.to_string(), bytes);
     }
 
     /// Has this file for a title.
@@ -166,6 +189,13 @@ async fn answer(
         "get_series_categories" => sections(&[(9, "Drama")]),
         "get_vod_streams" => inside.films.clone().into(),
         "get_series" => inside.series.clone().into(),
+        "get_vod_info" => {
+            let film = word("vod_id").unwrap_or_default();
+            // Real ones answer like this if they know nothing.
+            inside.details.get(film).map_or(json!([]), |info| {
+                json!({ "info": info, "movie_data": { "stream_id": film } })
+            })
+        }
         "get_series_info" => {
             let series = word("series_id").unwrap_or_default();
             let mut seasons: HashMap<String, Vec<Value>> = HashMap::new();
@@ -184,6 +214,19 @@ async fn answer(
         _ => json!([]),
     })
     .into_response()
+}
+
+async fn poster(
+    State(inside): State<Arc<Mutex<Inside>>>,
+    Path(file): Path<String>,
+) -> Response {
+    let mut inside = inside.lock().unwrap();
+    inside.asked.push(format!("/images/{file}"));
+    let key = file.trim_end_matches(".png");
+    match inside.posters.get(key) {
+        Some(bytes) if !inside.down => bytes.clone().into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Counts a stream for as long as its connection takes it.

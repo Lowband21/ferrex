@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT EXISTS (\n                SELECT FROM ferrex.libraries library\n                WHERE library.id = $1 AND library.library_type = $2\n                  AND NOT EXISTS (\n                      SELECT FROM ferrex.broadcast_roots recording\n                      WHERE recording.library_id = library.id)\n            ) AS \"fits!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "fits!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "83839aa4eab142358a29f890d7cac6fcf7d3d99863e4e22fdff46afda3cf986f"
+}

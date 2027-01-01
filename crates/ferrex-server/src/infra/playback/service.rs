@@ -1029,6 +1029,7 @@ impl Playbacks {
         for (viewer, one) in self.watching(None).await? {
             let seen = Seen {
                 viewer,
+                file: self.plays(viewer).await?,
                 position: one.position,
                 duration: one.duration,
                 plays: one.plays,

@@ -110,6 +110,21 @@ impl Shares {
         all.get(&id).map_or(0, |running| running.slots.in_use())
     }
 
+    /// Who watches from a share now, and what.
+    pub fn watching(&self, id: Uuid) -> Vec<Watcher> {
+        let all = lock(&self.0.running);
+        let mut now: Vec<Watcher> = all
+            .get(&id)
+            .map(|running| running.slots.holders())
+            .unwrap_or_default();
+        // Somebody who seeks can have two streams for a moment, and one that
+        // only asks how large a file is says nothing about who it is.
+        now.retain(|(alias, _)| !alias.is_empty());
+        now.sort_unstable();
+        now.dedup();
+        now
+    }
+
     /// Ends every stream of a share. New ones begin only if it still allows
     /// them.
     pub fn cut(&self, id: Uuid) {

@@ -10,7 +10,7 @@ use ferrex_core::{
     database::repositories::origins::{
         self, Kind, Origin,
         offers::{self, Withdrawn},
-        refreshes::{self, Counts, Ended},
+        refreshes::{self, Counts, Ended, Refresh},
     },
     error::MediaError,
 };
@@ -22,7 +22,7 @@ use ferrex_sources::{
 use futures_util::StreamExt;
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::time::{sleep, timeout};
@@ -53,6 +53,7 @@ const SOON: TimeDelta = TimeDelta::minutes(4);
 pub struct Running {
     pub began_at: DateTime<Utc>,
     counts: Arc<Mutex<Counts>>,
+    expected: Arc<OnceLock<i64>>,
     stop: CancellationToken,
 }
 
@@ -60,6 +61,12 @@ impl Running {
     /// What it has seen so far.
     pub fn counts(&self) -> Counts {
         *lock(&self.counts)
+    }
+
+    /// How many titles it will have seen in the end, if anybody has ever
+    /// counted them.
+    pub fn expected(&self) -> Option<i64> {
+        self.expected.get().copied()
     }
 }
 
@@ -92,6 +99,7 @@ impl Origins {
         let running = Running {
             began_at: Utc::now(),
             counts: Arc::default(),
+            expected: Arc::default(),
             stop: stop.child_token(),
         };
         let mut all = lock(&self.0.refreshing);
@@ -127,6 +135,11 @@ async fn look_through(
     running: &Running,
 ) -> Result<(), MediaError> {
     let pool = origins.pool();
+    let counted = lock(&origins.0.counted).get(&id).copied();
+    let last = refreshes::last_listed(pool, id).await?.map(i64::from);
+    if let Some(expected) = last.or(counted).filter(|all| *all > 0) {
+        let _ = running.expected.set(expected);
+    }
     let refresh = refreshes::begin(pool, id).await?;
     let seen = tokio::select! {
         biased;
@@ -286,7 +299,12 @@ async fn is_due(
     origin: &Origin,
 ) -> Result<bool, MediaError> {
     let last = refreshes::newest(pool, origin.id, 1).await?.pop();
-    let Some(last) = last else { return Ok(true) };
+    Ok(last.is_none_or(|last| next_look(origin, &last) <= Utc::now()))
+}
+
+/// When somebody looks through an origin again after the `last` time, unless
+/// an administrator asks for it earlier.
+pub fn next_look(origin: &Origin, last: &Refresh) -> DateTime<Utc> {
     let pause = match (last.ended_at, &last.result) {
         // The server stopped in the middle, perhaps because of what it read.
         (None, _) => AGAIN,
@@ -296,7 +314,7 @@ async fn is_due(
                 code == SourceError::Ended.code() && *since > at
             }) =>
         {
-            return Ok(true);
+            return at;
         }
         // An owner who has just agreed should not have to wait for long.
         (_, Some(Ended::Failed(why))) if why == "source-waiting" => SOON,
@@ -305,5 +323,52 @@ async fn is_due(
         _ if origin.kind == Kind::Peer => OFTEN,
         _ => FRESH,
     };
-    Ok(last.began_at + pause <= Utc::now())
+    last.began_at + pause
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_that_failed_is_asked_again_sooner() {
+        let mut origin = Origin {
+            id: Uuid::nil(),
+            kind: Kind::Xtream,
+            name: "North TV".into(),
+            address: "http://tv.example.org/".into(),
+            home: false,
+            has_login: true,
+            live: false,
+            enabled: true,
+            position: 0,
+            allowed_streams: None,
+            stream_limit: None,
+            access_ends: None,
+            trouble: None,
+            answered_at: None,
+            code: None,
+            revision: 0,
+        };
+        let began_at = Utc::now();
+        let mut last = Refresh {
+            id: Uuid::nil(),
+            began_at,
+            ended_at: Some(began_at),
+            result: Some(Ended::Completed),
+            counts: Counts::default(),
+        };
+        assert_eq!(next_look(&origin, &last), began_at + FRESH);
+        last.result = Some(Ended::Failed("source-offline".into()));
+        assert_eq!(next_look(&origin, &last), began_at + AGAIN);
+        last.result = Some(Ended::Failed("source-waiting".into()));
+        assert_eq!(next_look(&origin, &last), began_at + SOON);
+        last.result = Some(Ended::Completed);
+        origin.kind = Kind::Peer;
+        assert_eq!(next_look(&origin, &last), began_at + OFTEN);
+        // Somebody has heard since then that it is over.
+        let since = began_at + TimeDelta::minutes(1);
+        origin.trouble = Some(("source-ended".into(), since));
+        assert_eq!(next_look(&origin, &last), began_at);
+    }
 }

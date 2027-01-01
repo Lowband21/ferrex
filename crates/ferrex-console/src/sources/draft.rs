@@ -485,6 +485,7 @@ impl Draft {
             user,
             password,
             stream_limit,
+            titles: None,
         })
     }
 }

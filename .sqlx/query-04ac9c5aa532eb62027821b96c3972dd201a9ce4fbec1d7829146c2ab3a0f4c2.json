@@ -1,0 +1,84 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT shared.key AS \"key!\", shared.title AS \"title!\", film.tmdb_id,\n               about.imdb_id, about.release_date AS \"released?\",\n               about.poster_path,\n               (SELECT part.library_id FROM ferrex.share_libraries part\n                WHERE part.share_id = $1 AND part.library_id = file.library_id)\n                   AS library,\n               file.filename AS \"filename!\",\n               file.metadata, file.updated_at AS \"changed!\",\n               ARRAY(SELECT part.id FROM ferrex.shared_collections part\n                     WHERE part.share_id = $1 AND part.media_id = film.id)\n                   AS \"collections!: Vec<Uuid>\"\n        FROM ferrex.shared_files shared\n        JOIN ferrex.own_files file ON file.id = shared.file_id\n        JOIN ferrex.movie_references film ON film.id = shared.title_id\n        LEFT JOIN ferrex.movie_metadata about ON about.movie_id = film.id\n        WHERE shared.share_id = $1 AND shared.kind = 'film'\n          AND ($2::uuid IS NULL OR shared.key > $2)\n        ORDER BY shared.key LIMIT $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "key!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "imdb_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "released?",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 5,
+        "name": "poster_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "library",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "filename!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 8,
+        "name": "metadata",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 9,
+        "name": "changed!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "collections!: Vec<Uuid>",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "04ac9c5aa532eb62027821b96c3972dd201a9ce4fbec1d7829146c2ab3a0f4c2"
+}

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT account.id, account.display_name AS name,\n               ferrex.may_watch_from(account.id, $1) AS \"may!\",\n               (SELECT max(watched.ended_at)\n                FROM ferrex.playback_history watched\n                WHERE watched.origin_id = $1\n                  AND watched.user_id = account.id\n                  AND ferrex.content_account_can_read_library(\n                      $2, watched.library_id)) AS last_at\n        FROM ferrex.users account\n        WHERE account.is_active\n        ORDER BY lower(account.display_name), account.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "may!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "last_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "281b5fc45514b5dd2ae485a4e673282fe681494d21a8066de8ae561165045c0e"
+}

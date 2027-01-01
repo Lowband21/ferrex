@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT alone.id, alone.is_series AS \"is_series!\",\n               coalesce(film.title, show.title, '') AS \"name!\",\n               extract(year FROM coalesce(\n                   seen.release_date, aired.first_air_date))::integer AS year,\n               coalesce(seen.poster_path, aired.poster_path) AS poster,\n               count(*) FILTER (WHERE NOT alone.is_series) OVER () AS \"films!\",\n               count(*) FILTER (WHERE alone.is_series) OVER () AS \"series!\"\n        FROM (\n            SELECT DISTINCT coalesce(episode.series_id, file.media_id) AS id,\n                   episode.id IS NOT NULL AS is_series\n            FROM ferrex.media_files file\n            LEFT JOIN ferrex.episode_references episode\n              ON episode.id = file.media_id\n            WHERE file.origin_id = $1 AND file.is_available\n              AND file.library_id IN (\n                  SELECT id FROM ferrex.libraries\n                  WHERE ferrex.content_account_can_read_library($2, id))\n              AND NOT EXISTS (\n                  SELECT FROM ferrex.media_files other\n                  LEFT JOIN ferrex.origins another\n                    ON another.id = other.origin_id\n                  WHERE other.media_id = file.media_id AND other.is_available\n                    AND other.origin_id IS DISTINCT FROM $1\n                    AND (other.origin_id IS NULL OR another.enabled\n                         AND another.trouble IS NULL))\n        ) alone\n        LEFT JOIN ferrex.movie_references film ON film.id = alone.id\n        LEFT JOIN ferrex.movie_metadata seen ON seen.movie_id = alone.id\n        LEFT JOIN ferrex.series show ON show.id = alone.id\n        LEFT JOIN ferrex.series_metadata aired ON aired.series_id = alone.id\n        ORDER BY coalesce(seen.popularity, aired.popularity) DESC NULLS LAST,\n                 alone.id\n        LIMIT $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "is_series!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "name!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "poster",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "films!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "series!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ba0331fe9cadb22d73c1e811c70861a655c9d683fba1b809a1ea275b970e43f6"
+}

@@ -1,0 +1,82 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT file.id AS \"file!\",\n               coalesce(episode.series_id, file.media_id) AS id,\n               episode.id IS NOT NULL AS \"is_series!\",\n               coalesce(film.title, show.title, '') AS \"name!\",\n               extract(year FROM coalesce(\n                   seen.release_date, aired.first_air_date))::integer AS year,\n               coalesce(seen.poster_path, aired.poster_path) AS poster,\n               coalesce(seen.backdrop_path, aired.backdrop_path) AS backdrop,\n               episode.season_number AS \"season?\",\n               episode.episode_number AS \"episode?\",\n               file.height::integer AS height,\n               ferrex.catalog_index_number(file.metadata->>'bitrate')::bigint\n                   AS bit_rate\n        FROM ferrex.own_files file\n        LEFT JOIN ferrex.movie_references film ON film.id = file.media_id\n        LEFT JOIN ferrex.movie_metadata seen ON seen.movie_id = film.id\n        LEFT JOIN ferrex.episode_references episode\n          ON episode.id = file.media_id\n        LEFT JOIN ferrex.series show ON show.id = episode.series_id\n        LEFT JOIN ferrex.series_metadata aired ON aired.series_id = show.id\n        WHERE file.id = ANY($1)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "is_series!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "name!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "poster",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "backdrop",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "season?",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "episode?",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 9,
+        "name": "height",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "bit_rate",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "facb4c8f50d8f838c4fd4227c099afbbadcffe10860c24e0044a2b51280bd77e"
+}

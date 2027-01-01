@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT ON (account.id, file.id)\n               account.id AS user, account.display_name AS name,\n               file.id AS file,\n               coalesce(film.title, show.title, file.filename) AS \"title!\",\n               episode.season_number AS \"season?\",\n               episode.episode_number AS \"episode?\",\n               coalesce(offer.height, ferrex.catalog_index_number(\n                   file.technical_metadata->>'height')::integer) AS height\n        FROM unnest($2::uuid[], $3::uuid[]) AS now(user_id, file_id)\n        JOIN ferrex.users account ON account.id = now.user_id\n        JOIN ferrex.media_files file ON file.id = now.file_id\n        LEFT JOIN ferrex.movie_references film ON film.id = file.media_id\n        LEFT JOIN ferrex.episode_references episode\n          ON episode.id = file.media_id\n        LEFT JOIN ferrex.series show ON show.id = episode.series_id\n        LEFT JOIN ferrex.origin_offers offer ON offer.id = file.offer_id\n        WHERE ferrex.content_account_can_read_library($1, file.library_id)\n        ORDER BY account.id, file.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "file",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "title!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "season?",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "episode?",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "height",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "c3d0b43ed4b58c22f837ec90ef080f8cecd48d95a5490c341c1a8a5515b757ad"
+}

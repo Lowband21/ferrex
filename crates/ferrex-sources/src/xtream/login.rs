@@ -90,6 +90,31 @@ impl Login {
         [&self.user, &self.password]
     }
 
+    /// Whether an address has the user name or the password in it.
+    pub fn is_in(&self, address: &str) -> bool {
+        let Ok(url) = Url::parse(address) else {
+            return false;
+        };
+        let words = self.words().map(Secret::reveal);
+        // As they stand in a path.
+        let coded = words.map(|word| {
+            let mut url = self.base.clone();
+            url.path_segments_mut().ok()?.push(word);
+            url.path_segments()?.next_back().map(str::to_owned)
+        });
+        let is_coded = |part: &str| {
+            coded.iter().flatten().any(|word| {
+                let rest = part.strip_prefix(word.as_str());
+                rest.is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with('.')
+                })
+            })
+        };
+        !url.username().is_empty()
+            || url.path().split('/').any(is_coded)
+            || url.query_pairs().any(|(_, word)| words.contains(&&*word))
+    }
+
     /// The address that answers questions.
     pub(super) fn question(
         &self,
@@ -209,6 +234,23 @@ mod tests {
                 !shown.contains("ann") && !shown.contains("s%20e"),
                 "{shown}"
             );
+        }
+    }
+
+    #[test]
+    fn a_picture_does_not_give_the_login_away() {
+        let login = Login::new("http://tv.example.org", "ann", "s e/c");
+        let login = login.unwrap();
+        for tells in [
+            "http://tv.example.org/images/ann/s%20e%2Fc/7.jpg",
+            "http://tv.example.org/images/s%20e%2Fc.jpg",
+            "http://tv.example.org/image?id=7&password=s+e%2Fc",
+            "http://ann@tv.example.org/7.jpg",
+        ] {
+            assert!(login.is_in(tells), "{tells}");
+        }
+        for plain in ["http://tv.example.org/annie/7.jpg?size=ann1", "", "x"] {
+            assert!(!login.is_in(plain), "{plain}");
         }
     }
 

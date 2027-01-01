@@ -197,6 +197,10 @@ pub(super) struct Film {
     release_date: Option<String>,
     #[serde(default, deserialize_with = "yes")]
     is_adult: Option<bool>,
+    #[serde(default, deserialize_with = "text")]
+    stream_icon: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    cover: Option<String>,
 }
 
 impl Film {
@@ -215,6 +219,7 @@ impl Film {
                 ..Release::default()
             },
             adult: self.is_adult.unwrap_or(false),
+            cover: self.stream_icon.or(self.cover),
             changed: time(self.added),
         })
     }
@@ -247,6 +252,8 @@ pub(super) struct Series {
     release_date_too: Option<String>,
     #[serde(default, deserialize_with = "yes")]
     is_adult: Option<bool>,
+    #[serde(default, deserialize_with = "text")]
+    cover: Option<String>,
 }
 
 impl Series {
@@ -264,6 +271,7 @@ impl Series {
             sections: sections(self.category_ids, self.category_id),
             release: Release::default(),
             adult: self.is_adult.unwrap_or(false),
+            cover: self.cover,
             changed: time(self.last_modified),
         })
     }
@@ -295,6 +303,12 @@ struct FileInfo {
     video: Picture,
     #[serde(default, deserialize_with = "object")]
     audio: Sound,
+    #[serde(default, deserialize_with = "text")]
+    plot: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    description: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    director: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -350,7 +364,24 @@ impl FileInfo {
             .into_iter()
             .find_map(|one| date(one.as_deref()))
     }
+
+    fn details(self, extension: Option<String>) -> Details {
+        let release = self.release(extension);
+        let short = |text: Option<String>, most| {
+            text.map(|text| text.chars().take(most).collect())
+        };
+        Details {
+            claims: claims([self.tmdb_id, self.tmdb], self.imdb_id),
+            release,
+            story: short(self.plot.or(self.description), STORY),
+            by: short(self.director, BY),
+        }
+    }
 }
+
+/// So many letters of a story, and of whoever made it, are worth reading.
+const STORY: usize = 1_000;
+const BY: usize = 200;
 
 /// Seconds in `01:57:32`.
 fn clock(text: &str) -> Option<u64> {
@@ -383,10 +414,7 @@ struct FilmData {
 
 impl FilmInfo {
     pub(super) fn details(self) -> Details {
-        let release = self.info.release(self.movie_data.container_extension);
-        let info = self.info;
-        let claims = claims([info.tmdb_id, info.tmdb], info.imdb_id);
-        Details { claims, release }
+        self.info.details(self.movie_data.container_extension)
     }
 }
 
@@ -395,6 +423,8 @@ impl FilmInfo {
 pub(super) struct SeriesInfo {
     #[serde(default)]
     episodes: Value,
+    #[serde(default, deserialize_with = "object")]
+    info: FileInfo,
 }
 
 #[derive(Debug, Deserialize)]
@@ -416,6 +446,14 @@ struct Episode {
 }
 
 impl SeriesInfo {
+    /// About the series. The length that some give here is that of an episode.
+    pub(super) fn details(self) -> Details {
+        Details {
+            release: Release::default(),
+            ..self.info.details(None)
+        }
+    }
+
     pub(super) fn offers(self, series: &str) -> Vec<Offer> {
         // Seasons by their number, or one after the other without it.
         let seasons: Vec<(Option<u64>, Value)> = match self.episodes {
@@ -476,6 +514,7 @@ impl Episode {
             sections: Vec::new(),
             release: self.info.release(self.container_extension),
             adult: false,
+            cover: None,
             changed: time(self.added),
         })
     }
@@ -497,12 +536,14 @@ mod tests {
             "category_id": "3", "category_ids": [3], "tmdb_id": "949",
             "imdb_id": "tt0113277", "container_extension": "mkv", "year": 1995,
             "is_adult": 0, "rating": "7.9", "direct_source": "",
+            "stream_icon": "http://tv.example.org/heat.jpg",
         }));
         let other = film(json!({
             "stream_id": "7", "name": " Heat (1995) ", "added": 1700000000,
             "category_id": 3, "tmdb": 949, "tmdb_id": null,
             "imdb_id": "tt0113277", "container_extension": ".MKV",
             "release_date": "", "year": "1995", "is_adult": "0",
+            "stream_icon": "", "cover": "http://tv.example.org/heat.jpg",
         }));
         assert!(one.is_some());
         assert_eq!(one, other);
@@ -572,9 +613,13 @@ mod tests {
             Details::default()
         );
         let details = read(json!({
-            "info": {"tmdb_id": 949, "duration": "02:50:12", "video": [], "audio": ""},
+            "info": {"tmdb_id": 949, "duration": "02:50:12", "video": [], "audio": "",
+                "plot": "", "description": " A thief and a cop meet. ",
+                "director": "Michael Mann"},
             "movie_data": {"container_extension": "mkv"},
         }));
+        assert_eq!(details.story.as_deref(), Some("A thief and a cop meet."));
+        assert_eq!(details.by.as_deref(), Some("Michael Mann"));
         assert_eq!(details.claims.tmdb, Some(949));
         assert_eq!(details.release.duration_ms, Some(10_212_000));
         assert_eq!(details.release.container.as_deref(), Some("mkv"));

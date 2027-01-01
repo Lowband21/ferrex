@@ -10,6 +10,7 @@ use ferrex_model::playback::{
 use ferrex_sources::{
     choice::Quality,
     edition::{Cut, Timeline},
+    name::language,
     offer::Release,
 };
 use sqlx::PgPool;
@@ -39,6 +40,8 @@ pub struct TitleSource {
     pub quality: Quality,
     /// Codec of the picture, in FFmpeg's words.
     pub video: Option<String>,
+    /// What is spoken in it, as far as anybody says so, each once.
+    pub languages: Vec<String>,
     /// Bits per second of the whole file.
     pub bit_rate: Option<u64>,
 }
@@ -54,6 +57,17 @@ impl TitleSource {
         if let Some((quality, codec)) = described(facts) {
             self.quality = quality;
             self.video = Some(codec);
+        }
+        let spoken = facts.audio.iter().filter(|one| !one.label.commentary);
+        let spoken = spoken.filter_map(|one| one.label.language.as_deref());
+        let mut known: Vec<String> = Vec::new();
+        for one in spoken.map(|one| language(&one.to_lowercase()).to_owned()) {
+            if !known.contains(&one) {
+                known.push(one);
+            }
+        }
+        if !known.is_empty() {
+            self.languages = known;
         }
         self.bit_rate = facts.bit_rate.or(self.bit_rate);
     }
@@ -78,6 +92,7 @@ pub async fn of_file(
     file: Uuid,
     viewer: Uuid,
 ) -> Result<Option<Title>> {
+    let viewer = Some(viewer);
     let title = sqlx::query!(
         r#"
         SELECT id AS "id!", file_id AS "plays!", is_film AS "is_film!"
@@ -101,6 +116,31 @@ pub async fn of_file(
     let Some(title) = title.fetch_optional(pool).await? else {
         return Ok(None);
     };
+    let known = sources(pool, title.id, title.is_film, title.plays, viewer);
+    Ok(Some(Title {
+        id: title.id,
+        plays: title.plays,
+        sources: known.await?,
+    }))
+}
+
+/// Everything that plays a film, whoever may watch it from there. The file
+/// that it goes by comes first.
+pub async fn of_film(
+    pool: &PgPool,
+    film: Uuid,
+    plays: Uuid,
+) -> Result<Vec<TitleSource>> {
+    sources(pool, film, true, plays, None).await
+}
+
+async fn sources(
+    pool: &PgPool,
+    title: Uuid,
+    is_film: bool,
+    plays: Uuid,
+    viewer: Option<Uuid>,
+) -> Result<Vec<TitleSource>> {
     let rows = sqlx::query!(
         r#"
         SELECT file.id, file.file_path, file.filename, file.file_size,
@@ -110,6 +150,7 @@ pub async fn of_file(
                origin.enabled AS "origin_enabled?",
                offer.release AS "release?", offer.cut AS "cut?",
                offer.height AS "height?", offer.hdr AS "hdr?",
+               offer.language AS "language?",
                inspection.facts AS "facts?", inspection.source_size AS "looked_at?"
         FROM ferrex.media_files file
         LEFT JOIN ferrex.origins origin ON origin.id = file.origin_id
@@ -119,15 +160,16 @@ pub async fn of_file(
         WHERE file.is_available AND file.tombstoned_at IS NULL
           AND (file.origin_id IS NULL
                OR origin.removed_at IS NULL AND offer.withdrawn_at IS NULL
-                  AND ferrex.may_watch_from($4, origin.id))
+                  AND ($4::uuid IS NULL
+                       OR ferrex.may_watch_from($4, origin.id)))
           AND CASE WHEN $2 THEN file.media_id = $1 ELSE EXISTS (
               SELECT FROM ferrex.episode_file_memberships member
               WHERE member.file_id = file.id AND member.episode_id = $1) END
         ORDER BY file.id <> $3, file.id
         "#,
-        title.id,
-        title.is_film,
-        title.plays,
+        title,
+        is_film,
+        plays,
         viewer,
     );
     let mut sources = Vec::new();
@@ -171,6 +213,7 @@ pub async fn of_file(
                 hdr: said.hdr.or(row.hdr).unwrap_or(false),
             },
             video: said.video,
+            languages: row.language.into_iter().collect(),
             bit_rate: said.bit_rate,
         };
         if let Some(facts) = &facts {
@@ -178,11 +221,7 @@ pub async fn of_file(
         }
         sources.push(source);
     }
-    Ok(Some(Title {
-        id: title.id,
-        plays: title.plays,
-        sources,
-    }))
+    Ok(sources)
 }
 
 /// A cut as offers are stored with it.
@@ -314,6 +353,7 @@ mod tests {
             },
             quality: Quality::default(),
             video: None,
+            languages: vec!["en".into()],
             bit_rate: Some(8_000_000),
         };
         let facts = serde_json::json!({
@@ -325,7 +365,24 @@ mod tests {
             }],
             "audio": [], "subtitles": [],
         });
+        one.learn(&serde_json::from_value(facts.clone()).unwrap());
+        assert_eq!(one.languages, ["en"], "the file does not say");
+        let sound = |index, language: &str, commentary| {
+            serde_json::json!({
+                "index": index, "codec": "ac3", "channels": 6,
+                "sample_rate": 48_000, "language": language,
+                "commentary": commentary,
+            })
+        };
+        let mut facts = facts;
+        facts["audio"] = serde_json::json!([
+            sound(1, "ger", false),
+            sound(2, "eng", false),
+            sound(3, "deu", false),
+            sound(4, "fre", true),
+        ]);
         one.learn(&serde_json::from_value(facts).unwrap());
+        assert_eq!(one.languages, ["de", "en"]);
         assert_eq!(one.timeline.duration_ms, Some(7_019_400));
         assert!(one.timeline.measured && one.quality.hdr);
         assert_eq!(one.quality.height, Some(2160), "a wide 4K film");

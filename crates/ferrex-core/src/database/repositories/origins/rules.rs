@@ -29,21 +29,6 @@ pub struct Rule {
     pub unsure: bool,
 }
 
-/// What rules would do, before anybody lets them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Preview {
-    /// Titles that the rules take.
-    pub taken: i64,
-    /// Of these, titles that a library here has already. They get another
-    /// source and no second entry.
-    pub here: i64,
-    /// Of these, titles that somebody has to look at first.
-    pub doubtful: i64,
-    /// Titles that are left out only because the origin does not tell their
-    /// picture or language.
-    pub untold: i64,
-}
-
 /// The rules of an origin.
 pub async fn all(pool: &PgPool, origin: Uuid) -> Result<Vec<Rule>> {
     let rows = sqlx::query!(
@@ -67,6 +52,46 @@ pub async fn all(pool: &PgPool, origin: Uuid) -> Result<Vec<Rule>> {
         .collect())
 }
 
+/// What a rule takes, for the database and for people, and the type of a
+/// library that has room for it.
+fn kind(rule: &Rule) -> (&'static str, &'static str) {
+    match rule.series {
+        true => ("series", "tvshows"),
+        false => ("films", "movies"),
+    }
+}
+
+fn unfit(holds: &str) -> MediaError {
+    MediaError::InvalidMedia(format!(
+        "Choose a library of {holds} outside Live TV for these titles"
+    ))
+}
+
+/// Makes sure that each rule leads to a library that can have its titles, as
+/// [`replace`] does, but without saving anything.
+pub async fn check(pool: &PgPool, rules: &[Rule]) -> Result<()> {
+    for rule in rules {
+        let (holds, kind) = kind(rule);
+        let fits = sqlx::query_scalar!(
+            r#"
+            SELECT EXISTS (
+                SELECT FROM ferrex.libraries library
+                WHERE library.id = $1 AND library.library_type = $2
+                  AND NOT EXISTS (
+                      SELECT FROM ferrex.broadcast_roots recording
+                      WHERE recording.library_id = library.id)
+            ) AS "fits!"
+            "#,
+            rule.library.0,
+            kind,
+        );
+        if !fits.fetch_one(pool).await? {
+            return Err(unfit(holds));
+        }
+    }
+    Ok(())
+}
+
 /// Puts these rules in place of those that an origin has.
 pub async fn replace(
     connection: &mut PgConnection,
@@ -80,10 +105,7 @@ pub async fn replace(
     .execute(&mut *connection)
     .await?;
     for rule in rules {
-        let (holds, kind) = match rule.series {
-            true => ("series", "tvshows"),
-            false => ("films", "movies"),
-        };
+        let (holds, kind) = kind(rule);
         let added = sqlx::query!(
             "INSERT INTO ferrex.origin_rules (
                  origin_id, holds, library_id, sections, languages, min_height,
@@ -105,9 +127,7 @@ pub async fn replace(
             kind,
         );
         if added.execute(&mut *connection).await?.rows_affected() == 0 {
-            return Err(MediaError::InvalidMedia(format!(
-                "Choose a library of {holds} outside Live TV for these titles"
-            )));
+            return Err(unfit(holds));
         }
     }
     // Somebody waits for what these take, also for a series that was here once.
@@ -126,23 +146,24 @@ pub async fn replace(
     Ok(())
 }
 
-/// Decides about a single title, whatever the rules say. `None` leaves it to
-/// them again.
+/// Decides about titles, whatever the rules say. `None` leaves them to the
+/// rules again. Says how many there were.
 pub async fn decide(
     connection: &mut PgConnection,
     origin: Uuid,
-    offer: Uuid,
+    offers: &[Uuid],
     take: Option<bool>,
-) -> Result<bool> {
+) -> Result<u64> {
     let verdict = take.map(|take| if take { "take" } else { "leave" });
     let decided = sqlx::query!(
         "UPDATE ferrex.origin_offers SET verdict = $3
-         WHERE id = $2 AND origin_id = $1 AND kind <> 'episode'",
+         WHERE id = ANY($2) AND origin_id = $1 AND kind <> 'episode'
+           AND withdrawn_at IS NULL",
         origin,
-        offer,
+        offers,
         verdict,
     );
-    Ok(decided.execute(connection).await?.rows_affected() > 0)
+    Ok(decided.execute(connection).await?.rows_affected())
 }
 
 /// An offer that belongs in the library, and where.
@@ -228,49 +249,4 @@ pub async fn taken(
             library: LibraryId(row.library_id),
         })
         .collect())
-}
-
-/// What the rules of an origin do with the catalogue as it is.
-pub async fn preview(
-    connection: &mut PgConnection,
-    origin: Uuid,
-) -> Result<Preview> {
-    Ok(sqlx::query_as!(
-        Preview,
-        r#"
-        WITH asked AS (
-            SELECT offer.kind, offer.matched, offer.tmdb_id, offer.tmdb_claim,
-                   offer.verdict = 'take' IS TRUE
-                   OR bool_or(ferrex.origin_rule_takes(rule, offer)) AS taken
-            FROM ferrex.origin_offers offer
-            JOIN ferrex.origin_rules rule ON rule.origin_id = offer.origin_id
-             AND rule.holds = CASE offer.kind WHEN 'film' THEN 'films'
-                                              ELSE 'series' END
-            WHERE offer.origin_id = $1 AND offer.kind <> 'episode'
-              AND offer.withdrawn_at IS NULL
-              AND offer.verdict IS DISTINCT FROM 'leave'
-              AND (offer.verdict = 'take' IS TRUE
-                   OR ferrex.origin_rule_covers(rule, offer))
-            GROUP BY offer.id
-        )
-        SELECT count(*) FILTER (WHERE taken) AS "taken!",
-               count(*) FILTER (WHERE taken AND (
-                   CASE kind WHEN 'film' THEN EXISTS (
-                       SELECT FROM ferrex.movie_references film
-                       JOIN ferrex.media_files file ON file.id = film.file_id
-                       WHERE film.tmdb_id = coalesce(asked.tmdb_id, tmdb_claim)
-                         AND file.is_available AND file.origin_id IS NULL)
-                   ELSE EXISTS (
-                       SELECT FROM ferrex.series series
-                       WHERE series.tmdb_id = coalesce(asked.tmdb_id, tmdb_claim)
-                   ) END)) AS "here!",
-               count(*) FILTER (WHERE taken
-                   AND matched IN ('doubtful', 'none')) AS "doubtful!",
-               count(*) FILTER (WHERE NOT taken) AS "untold!"
-        FROM asked
-        "#,
-        origin,
-    )
-    .fetch_one(connection)
-    .await?)
 }

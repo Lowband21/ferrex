@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT count(DISTINCT watched.user_id) AS \"people!\"\n        FROM ferrex.playback_history watched\n        WHERE watched.origin_id = $1 AND watched.started_at >= $3\n          AND ferrex.content_account_can_read_library($2, watched.library_id)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "people!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "928b9f69054ff763c2fe3d4b408f4efbddd3b9c52d88b2d933645ae60238429d"
+}

@@ -339,3 +339,33 @@ async fn a_large_catalogue_arrives_a_little_at_a_time() {
     }
     assert_eq!(titles, TITLES);
 }
+
+#[tokio::test]
+async fn a_poster_leads_nowhere_else_in_the_house() {
+    let posters = async |Path(name): Path<String>| match name.as_str() {
+        "1.jpg" => FILM.into_response(),
+        "2.jpg" => {
+            // To the database next door.
+            let to = [(header::LOCATION, "http://127.0.0.1:5432/")];
+            (StatusCode::FOUND, to).into_response()
+        }
+        _ => vec![0_u8; 5 << 20].into_response(),
+    };
+    let router = Router::new().route("/posters/{name}", get(posters));
+    let address = serve(router).await;
+    let login = Login::new(&address, USER, PASSWORD).unwrap();
+    let provider = Xtream::new(Panel::new(login).await.unwrap());
+    let poster = provider.picture(&format!("{address}/posters/1.jpg")).await;
+    assert_eq!(poster.unwrap(), FILM);
+    for (at, reason) in [
+        (format!("{address}/posters/2.jpg"), SourceError::Forbidden),
+        (format!("{address}/large.jpg"), SourceError::Gone),
+        (format!("{address}/posters/3.jpg"), SourceError::Unexpected),
+        ("http://127.0.0.1:5432/1.jpg".into(), SourceError::Forbidden),
+        ("file:///etc/passwd".into(), SourceError::Forbidden),
+        ("1.jpg".into(), SourceError::Unexpected),
+    ] {
+        let error = provider.picture(&at).await.unwrap_err();
+        assert_eq!(error, reason, "{at}");
+    }
+}
