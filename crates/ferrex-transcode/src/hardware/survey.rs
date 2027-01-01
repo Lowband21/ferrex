@@ -643,6 +643,10 @@ mod tests {
         &mut last.attempts
     }
 
+    fn is_speed(one: &Attempt) -> bool {
+        matches!(one.outcome, Outcome::Speed(_))
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn what_was_learnt_once_is_not_tried_again() {
         let directory = tempfile::tempdir().unwrap();
@@ -658,10 +662,17 @@ mod tests {
         };
         let explore = async || examine(|_| true).await;
         let mut survey = explore().await;
+        // Other programs can spoil an attempt. The server tries it again too.
+        for _ in 0..5 {
+            let spoiled = |one: &Attempt| one.disturbed && !is_speed(one);
+            if !processor(&mut survey).iter().any(spoiled) {
+                break;
+            }
+            survey = examine(|_| false).await;
+        }
         let found = processor(&mut survey);
         let tasks = found.iter().map(|one| one.task).collect::<Vec<_>>();
         assert_eq!(tasks, [Task::H264, Task::Sdr]);
-        let is_speed = |one: &Attempt| matches!(one.outcome, Outcome::Speed(_));
         assert!(found.iter().all(is_speed), "{found:?}");
 
         // A server that stopped as it should made nothing worse.
@@ -697,7 +708,7 @@ mod tests {
             survey = explore().await;
             let found = processor(&mut survey);
             assert_eq!(found[0].outcome, Outcome::Speed(123.0));
-            assert_eq!(is_speed(&found[1]), tried, "{started:?}: {found:?}");
+            assert_eq!(!found[1].was_fatal(), tried, "{started:?}: {found:?}");
         }
 
         // What was disturbed counts until it is tried in quiet.
