@@ -5,6 +5,7 @@ use anyhow::Context;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ferrex_console::jobs::{Failure, Jobs, Which, Work};
 use ferrex_core::{
+    database::repositories::origins::{self, taken},
     domain::{
         scan::orchestration::{job::JobKind, problem::ProblemCode},
         server_changes::{Author, Change, Target},
@@ -13,7 +14,7 @@ use ferrex_core::{
 };
 use serde_json::json;
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 /// More would not be read.
@@ -45,10 +46,18 @@ fn kind(name: &str) -> Option<i16> {
     known.map(|(kind, ..)| *kind as i16)
 }
 
-/// What a job is about: the path or the id that its key ends with.
-fn about(key: &str) -> String {
+/// What a job is about: the path or the id that its key ends with. A title of
+/// a source is nowhere on a disk, so that one has its name instead.
+fn about(key: &str, sources: &HashMap<Uuid, String>) -> String {
     // `metadata:LIBRARY:/media/Films/Arrival (2016)/Arrival.mkv`
-    key.splitn(3, ':').last().unwrap_or(key).to_owned()
+    let what = key.splitn(3, ':').last().unwrap_or(key);
+    let Some((source, title)) = taken::named(what) else {
+        return what.to_owned();
+    };
+    match sources.get(&source) {
+        Some(source) => format!("{title}, from {source}"),
+        None => title.to_owned(),
+    }
 }
 
 fn said(at: DateTime<Utc>) -> String {
@@ -60,14 +69,20 @@ fn said(at: DateTime<Utc>) -> String {
 pub async fn read(state: &AppState, reader: Uuid) -> anyhow::Result<Jobs> {
     let postgres = state.postgres();
     let pool = postgres.pool();
+    let sources = origins::all(pool).await?.into_iter();
+    let sources = sources.map(|one| (one.id, one.name)).collect();
     Ok(Jobs {
-        work: work(pool, reader).await?,
-        failed: failed(pool, reader).await?,
+        work: work(pool, reader, &sources).await?,
+        failed: failed(pool, reader, &sources).await?,
         regular: state.regular().list(),
     })
 }
 
-async fn work(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Work>> {
+async fn work(
+    pool: &PgPool,
+    reader: Uuid,
+    sources: &HashMap<Uuid, String>,
+) -> anyhow::Result<Vec<Work>> {
     let counts = sqlx::query!(
         r#"SELECT kind,
                   count(*) FILTER (WHERE state = 'leased') AS "running!",
@@ -103,7 +118,7 @@ async fn work(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Work>> {
     for row in running {
         let some = now.entry(row.kind).or_default();
         if some.len() < 5 {
-            some.push(about(&row.dedupe_key));
+            some.push(about(&row.dedupe_key, sources));
         }
     }
     let count = |number: i64| u64::try_from(number).unwrap_or(0);
@@ -124,7 +139,11 @@ async fn work(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Work>> {
     Ok(work.collect())
 }
 
-async fn failed(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Failure>> {
+async fn failed(
+    pool: &PgPool,
+    reader: Uuid,
+    sources: &HashMap<Uuid, String>,
+) -> anyhow::Result<Vec<Failure>> {
     let rows = sqlx::query!(
         r#"SELECT j.kind, j.library_id, l.name AS library,
                   COALESCE(j.last_error, '') AS "reason!",
@@ -151,7 +170,7 @@ async fn failed(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Failure>> {
             library: row.library,
             count: u64::try_from(row.count).unwrap_or(0),
             at: said(row.at),
-            about: row.about.iter().map(|key| about(key)).collect(),
+            about: row.about.iter().map(|key| about(key, sources)).collect(),
             why: why(row.kind, row.is_series, &row.reason),
             which: Which {
                 kind: name.into(),
@@ -281,9 +300,18 @@ mod tests {
     #[test]
     fn a_key_ends_with_what_the_job_is_about() {
         let library = Uuid::nil();
+        let source = Uuid::from_u128(7);
+        let sources = HashMap::from([(source, "North TV".to_owned())]);
+        let about =
+            |path: &str| about(&format!("metadata:{library}:{path}"), &sources);
         let path = "/media/Films/Alien: Covenant (2017)/film.mkv";
-        assert_eq!(about(&format!("metadata:{library}:{path}")), path);
-        assert_eq!(about("odd"), "odd");
+        assert_eq!(about(path), path);
+        let named = |source| {
+            format!("ferrex-source:/{source}/Heat (1995)/Heat (1995) [7].mkv")
+        };
+        assert_eq!(about(&named(source)), "Heat (1995), from North TV");
+        assert_eq!(about(&named(library)), "Heat (1995)", "it is gone");
+        assert_eq!(super::about("odd", &sources), "odd");
     }
 
     #[test]

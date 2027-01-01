@@ -115,13 +115,14 @@ pub async fn overview(
         }
         overview::waits(pool, id, reader, SHELF).await.map(Some)
     };
-    let (newest, came_today, seen, people, mut unclear, waits) = tokio::try_join!(
+    let (newest, came_today, seen, people, mut unclear, waits, numbers) = tokio::try_join!(
         overview::newest(pool, id, reader, SHELF),
         overview::came_since(pool, id, today),
         overview::watched(pool, id, reader, since, DAYS),
         overview::people(pool, id, reader),
         waiting(pool, id, &rules, None),
         waits,
+        catalogue::numbers_of_all(pool, id, &rules),
     )?;
     unclear.truncate(GLANCE);
     let titles = |all: Vec<overview::Title>| all.into_iter().map(title);
@@ -135,7 +136,7 @@ pub async fn overview(
         let name = one.id.and_then(|id| listed.get(&id));
         one.listed = name.filter(|name| **name != one.title).cloned();
     }
-    let now = state.origins().watching(id);
+    let (now, _) = state.origins().watching(id);
     let now: HashSet<Uuid> = now.into_iter().map(|(user, _)| user).collect();
     let people = people.into_iter().map(|one| Person {
         now: now.contains(&one.id),
@@ -155,6 +156,8 @@ pub async fn overview(
             series: waits.series,
             titles: titles(waits.titles).collect(),
         }),
+        films: Some(counted(numbers[0])),
+        series: Some(counted(numbers[1])),
     })
 }
 
@@ -323,6 +326,7 @@ pub async fn sections(
             titles: one.titles,
             taken: Some(one.taken),
             unclear: one.unclear,
+            soon: one.soon,
         })
         .collect(),
     )
@@ -385,13 +389,19 @@ pub async fn numbers(
     origins::find(&pool, id).await?.ok_or_else(gone)?;
     let rules = rules::all(&pool, id).await?;
     let asked = question(&asked);
-    let found = catalogue::numbers(&pool, id, &rules, &asked).await?;
-    answer(Numbers {
+    answer(counted(
+        catalogue::numbers(&pool, id, &rules, &asked).await?,
+    ))
+}
+
+fn counted(found: catalogue::Numbers) -> Numbers {
+    Numbers {
         all: found.all,
         taken: found.taken,
         unclear: found.unclear,
         decided: found.decided,
-    })
+        soon: found.soon,
+    }
 }
 
 fn subject(is_series: bool) -> Subject {

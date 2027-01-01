@@ -39,6 +39,15 @@ use vault::{Vault, Words};
 
 /// An origin that failed gets so long before somebody else waits for it.
 const RESTS_FOR: Duration = Duration::from_secs(60);
+/// What is wrong with an origin as a whole, and not with one of its titles.
+const TROUBLE: [SourceError; 6] = [
+    SourceError::Unreachable,
+    SourceError::SignIn,
+    SourceError::Ended,
+    SourceError::Waiting,
+    SourceError::Unexpected,
+    SourceError::Forbidden,
+];
 
 /// Who has a stream of an origin.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -69,6 +78,8 @@ struct Inner {
     calls: OnceCell<SecretKey>,
     open: Mutex<HashMap<Uuid, Arc<Connection>>>,
     refreshing: Mutex<HashMap<Uuid, refresh::Running>>,
+    /// Origins that were looked through out of turn because they were back.
+    early: Mutex<HashSet<Uuid>>,
     /// Titles that somebody counted before the first look through an origin.
     counted: Mutex<HashMap<Uuid, i64>>,
     /// Origins whose titles somebody takes in now.
@@ -168,6 +179,7 @@ impl Origins {
             calls: OnceCell::new(),
             open: Mutex::default(),
             refreshing: Mutex::default(),
+            early: Mutex::default(),
             counted: Mutex::default(),
             taking: Mutex::default(),
             storing: tokio::sync::Mutex::default(),
@@ -328,16 +340,22 @@ impl Origins {
     }
 
     /// Who watches films and series of an origin now: each account with the
-    /// file.
-    pub fn watching(&self, id: Uuid) -> Vec<(Uuid, Uuid)> {
+    /// file, and how many streams all that runs takes.
+    pub fn watching(&self, id: Uuid) -> (Vec<(Uuid, Uuid)>, usize) {
         let open = lock(&self.0.open);
-        let holders = open.get(&id).map(|one| one.slots.holders());
-        let now = holders.into_iter().flatten().filter_map(|one| match one {
+        let Some(one) = open.get(&id) else {
+            return (Vec::new(), 0);
+        };
+        let (holders, streams) = one.slots.watching(|one| match one {
+            Holder::Viewer { user, device, .. } => Some((*user, *device)),
+            Holder::Shared(_) => None,
+        });
+        let now = holders.into_iter().filter_map(|one| match one {
             Holder::Viewer { user, file, .. } => Some((user, file)),
             Holder::Shared(_) => None,
         });
         let now: BTreeSet<_> = now.collect();
-        now.into_iter().collect()
+        (now.into_iter().collect(), streams)
     }
 
     /// Remembers how many titles there are in an origin that nobody has looked
@@ -359,14 +377,7 @@ impl Origins {
                 lock(&self.0.failed).remove(&id);
                 origins::answered(self.pool(), id, account).await
             }
-            Err(
-                error @ (SourceError::Unreachable
-                | SourceError::SignIn
-                | SourceError::Ended
-                | SourceError::Waiting
-                | SourceError::Unexpected
-                | SourceError::Forbidden),
-            ) => {
+            Err(error) if TROUBLE.contains(error) => {
                 lock(&self.0.failed).insert(id, Instant::now());
                 origins::failed(self.pool(), id, error).await
             }

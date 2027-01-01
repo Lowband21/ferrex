@@ -97,14 +97,14 @@ impl Clock {
         )
     }
 
-    /// How long ago it was: `now`, `5 minutes ago`, `3 days ago`.
+    /// How long ago it was: `just now`, `5 minutes ago`, `3 days ago`.
     pub fn ago(&self, time: &str) -> String {
         let Some(time) = self.read(time) else {
             return time.to_owned();
         };
         let seconds = (self.now - time).num_seconds();
         if seconds < 60 {
-            return "now".into();
+            return "just now".into();
         }
         format!("{} ago", lasting(seconds.unsigned_abs()))
     }
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn what_was_long_ago_is_rounded() {
-        assert_eq!(clock().ago("2026-12-24T23:29:30Z"), "now");
+        assert_eq!(clock().ago("2026-12-24T23:29:30Z"), "just now");
         assert_eq!(clock().ago("2026-12-24T23:28:00Z"), "2 minutes ago");
         assert_eq!(clock().ago("2026-12-15T23:28:00Z"), "9 days ago");
         assert_eq!(lasting(59), "59 seconds");

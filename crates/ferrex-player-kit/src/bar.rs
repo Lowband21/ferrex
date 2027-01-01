@@ -834,7 +834,7 @@ impl<'a, Message: 'a> From<Statement<'a, Message>> for Element<'a, Message> {
         let (note, ink) = statement.note.unwrap_or(none);
         let note = label(&kit, note).ink(ink);
         let (rule, note): (Rule, _) = if statement.below {
-            (beneath, note.lines(3))
+            (beneath, note.lines(6))
         } else {
             (heading, note)
         };

@@ -31,6 +31,10 @@ struct Inside {
     asked: Vec<String>,
     /// It answers nobody.
     down: bool,
+    /// The password, if it is another one by now.
+    password: Option<String>,
+    /// It signs people in, and breaks off when they ask for a list.
+    lists_nothing: bool,
     /// What it says about a film when somebody asks for it alone.
     details: HashMap<String, Value>,
     /// Posters by the key of their film.
@@ -148,6 +152,16 @@ impl Provider {
         self.inside.lock().unwrap().down = down;
     }
 
+    /// Takes another password from now on.
+    pub fn takes(&self, password: &str) {
+        self.inside.lock().unwrap().password = Some(password.to_owned());
+    }
+
+    /// Signs people in, and breaks off when they ask for titles.
+    pub fn lists_nothing(&self, nothing: bool) {
+        self.inside.lock().unwrap().lists_nothing = nothing;
+    }
+
     pub fn asked(&self) -> Vec<String> {
         self.inside.lock().unwrap().asked.clone()
     }
@@ -164,9 +178,13 @@ async fn answer(
     if inside.down {
         return StatusCode::BAD_GATEWAY.into_response();
     }
-    if (word("username"), word("password")) != (Some(USER), Some(PASSWORD)) {
+    let password = inside.password.as_deref().unwrap_or(PASSWORD);
+    if (word("username"), word("password")) != (Some(USER), Some(password)) {
         let error = json!({ "error": "Unauthorized" });
         return (StatusCode::UNAUTHORIZED, Json(error)).into_response();
+    }
+    if inside.lists_nothing && action == "get_vod_streams" {
+        return StatusCode::BAD_GATEWAY.into_response();
     }
     let sections = |all: &[(u32, &str)]| {
         let one = |(key, name): &(u32, &str)| {

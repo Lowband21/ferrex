@@ -254,6 +254,11 @@ pub struct Overview {
     /// What nobody can play now. Only here while nothing comes from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
+    /// Where all of its films stand at this moment, and all of its series.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub films: Option<Numbers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<Numbers>,
 }
 
 /// A film or a series of a library.
@@ -346,6 +351,9 @@ pub struct Section {
     /// How many of them wait for somebody to say which title they are.
     #[serde(default)]
     pub unclear: i64,
+    /// How many of them are on their way into a library.
+    #[serde(default)]
+    pub soon: i64,
 }
 
 /// A language of a catalogue.
@@ -405,6 +413,9 @@ pub struct Numbers {
     pub unclear: i64,
     /// Decided one by one.
     pub decided: i64,
+    /// On the way into a library.
+    #[serde(default)]
+    pub soon: i64,
 }
 
 /// A title in a catalogue.

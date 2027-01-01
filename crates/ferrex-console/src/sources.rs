@@ -19,7 +19,7 @@ use crate::{
     libraries::Libraries,
     origins::{
         Asked, Decided, LANGUAGES, Language, OVERVIEW, Offer, Origin, Overview,
-        Rule, SECTIONS, Section,
+        Rule, SECTIONS, Section, Watched,
     },
     page::Tab,
     review::Told,
@@ -171,11 +171,25 @@ pub struct Share {
     pub taken: Option<String>,
     /// `1,840`.
     pub all: String,
-    /// How much of it is in a library, and how much waits for somebody,
-    /// between 0 and 1.
+    /// How much of it is in a library, between 0 and 1.
     pub has: f64,
+    /// The same for what is on its way into one.
+    pub soon: f64,
     /// The same for what waits for somebody.
     pub waits: f64,
+}
+
+/// What becomes of titles that a source offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Fate {
+    /// They are in a library.
+    Here,
+    /// They are on their way into one.
+    Soon,
+    /// They wait for somebody to say which ones they are.
+    Unclear,
+    /// Nobody wants them.
+    Out,
 }
 
 impl SourcesDesk {
@@ -234,10 +248,47 @@ impl SourcesDesk {
                 taken: one.taken.map(|some| count(number(some))),
                 all: count(number(one.titles)),
                 has: of(one.taken.unwrap_or_default()),
+                soon: of(one.soon),
                 waits: of(one.unclear),
             }
         });
         all.collect()
+    }
+
+    /// The same for everything together: what becomes of it, in words, and of
+    /// how much.
+    pub fn fates(&self) -> Vec<(Fate, &'static str, String)> {
+        let told = self.overview.as_ref().and_then(|all| match self.series {
+            true => all.series,
+            false => all.films,
+        });
+        let titles = self.open().map(|one| one.titles).unwrap_or_default();
+        // An older server does not tell what is on its way.
+        let all = told.unwrap_or_else(|| titles.numbers(self.series));
+        let some = all.taken + all.soon + all.unclear;
+        let fates = [
+            (Fate::Here, "In your libraries", all.taken),
+            (Fate::Soon, "On their way", all.soon),
+            (Fate::Unclear, "Need a decision", all.unclear),
+            (Fate::Out, "Stay out", (all.all - some).max(0)),
+        ];
+        // Most of the time there is nothing on its way.
+        let fates = fates.into_iter();
+        let fates =
+            fates.filter(|(fate, _, some)| *fate != Fate::Soon || *some > 0);
+        fates
+            .map(|(fate, words, some)| (fate, words, count(number(some))))
+            .collect()
+    }
+
+    /// How often people have watched from the open one. Whoever does so now
+    /// is counted a little later.
+    pub fn often(&self, watched: &Watched) -> String {
+        let is_busy = self.open().is_some_and(|one| !one.now.is_empty());
+        match watched.times() {
+            0 if is_busy => "Right now".into(),
+            _ => watched.say(),
+        }
     }
 
     /// Whether nobody has said yet where titles go of the kind that the
@@ -443,7 +494,8 @@ impl SourcesDesk {
         let state = |one: &Origin| {
             let trouble = one.trouble.as_ref().map(|one| one.code.clone());
             let look = one.refresh.as_ref().map(|look| look.ended_at.clone());
-            (one.titles, look, trouble, one.enabled, one.rules)
+            let now = one.now.clone();
+            (one.titles, look, trouble, one.enabled, one.rules, now)
         };
         let was = self.of.and_then(|id| self.source(id));
         let was_running = was.is_some_and(Origin::is_looked_through);
@@ -571,6 +623,15 @@ impl SourcesDesk {
         }
     }
 
+    /// Asks how many titles are in each state, because somebody has just
+    /// decided about some.
+    fn count_anew(&mut self) -> Vec<Request> {
+        let here = self.of.filter(|_| self.part == Some(Tab::Catalogue));
+        let asked = &mut self.asked;
+        let count = |source| self.catalogue.count(&mut Asks { source, asked });
+        here.map(count).into_iter().collect()
+    }
+
     /// Somebody looks at a title in the catalogue.
     pub(crate) fn look_at(&mut self, offer: Uuid) -> Vec<Request> {
         let Some(source) = self.of else {
@@ -692,9 +753,13 @@ impl SourcesDesk {
                 let is_known = result.is_ok();
                 self.catalogue.decided(offer, take, is_known, now);
                 self.is_old = true;
-                if let Err(trouble) = result {
-                    return wrong(trouble.message);
-                }
+                return match result {
+                    Ok(_) => Heard {
+                        told: None,
+                        asks: self.count_anew(),
+                    },
+                    Err(trouble) => wrong(trouble.message),
+                };
             }
             About::Many(take) => {
                 let result = read::<Decided>(answer);
@@ -703,7 +768,10 @@ impl SourcesDesk {
                 self.is_old = true;
                 return match (result, told) {
                     (Err(trouble), _) => wrong(trouble.message),
-                    (_, Some(told)) => tell(told),
+                    (_, Some(told)) => Heard {
+                        asks: self.count_anew(),
+                        ..tell(told)
+                    },
                     _ => Heard::default(),
                 };
             }

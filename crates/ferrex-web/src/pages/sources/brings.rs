@@ -15,9 +15,9 @@ use crate::{
 use dioxus::prelude::*;
 use ferrex_console::{
     desk::Message,
-    origins::{Asked, Offer, Only, Origin, Overview},
+    origins::{Asked, Offer, Only, Origin, Overview, Watched},
     sources::{
-        Share,
+        Fate, Share,
         rules::heading,
         shown::{NOTHING_CAME, OFF},
     },
@@ -63,7 +63,7 @@ fn works(bench: Bench, one: &Origin, overview: Option<&Overview>) -> Element {
                 }
                 if let Some(all) = overview { {newest(bench, all)} }
                 {offers(bench, one)}
-                if let Some(all) = overview { {watched(bench, all)} }
+                if let Some(all) = overview { {watched(bench, &all.watched)} }
             }
             {inline(bench, one)}
         }
@@ -146,22 +146,22 @@ fn offers(bench: Bench, one: &Origin) -> Element {
     });
     let parts = sources.shares();
     let parts = parts.iter().map(|one| part(bench, series, one));
-    let (all, taken, waits) = one.titles.of(series);
-    let legend = [
-        ("full", "In your libraries", taken),
-        ("waits", "Need a decision", waits),
-        ("rest", "Stay out", (all - taken - waits).max(0)),
-    ];
+    let look = |fate| match fate {
+        Fate::Here => "full",
+        Fate::Soon => "soon",
+        Fate::Unclear => "waits",
+        Fate::Out => "rest",
+    };
     rsx! {
         section { class: "parts-of",
             {bar("What it offers", "", kinds.into_iter().collect())}
             {parts}
             ul { class: "legend under",
-                for (look, name, some) in legend {
-                    li { key: "{look}",
-                        i { class: "{look}" }
+                for (fate, name, some) in sources.fates() {
+                    li { key: "{name}",
+                        i { class: look(fate) }
                         "{name} "
-                        b { "{counted(some)}" }
+                        b { "{some}" }
                     }
                 }
             }
@@ -175,6 +175,7 @@ fn part(bench: Bench, series: bool, one: &Share) -> Element {
         ..Asked::newest(series)
     };
     let is_empty = one.has == 0.0;
+    let shares = [(one.has, "have"), (one.soon, "soon"), (one.waits, "waits")];
     rsx! {
         button {
             key: "{one.key}",
@@ -183,7 +184,7 @@ fn part(bench: Bench, series: bool, one: &Share) -> Element {
             r#type: "button",
             onclick: move |_| bench.act(Message::Offers(open.clone())),
             b { "{one.name}" }
-            {charts::shares(&[(one.has, "have"), (one.waits, "waits")])}
+            {charts::shares(&shares)}
             span {
                 if let Some(taken) = &one.taken {
                     b { "{taken}" }
@@ -196,15 +197,16 @@ fn part(bench: Bench, series: bool, one: &Share) -> Element {
 }
 
 /// How often somebody watched a title of it, and which ones.
-fn watched(bench: Bench, all: &Overview) -> Element {
-    let clock = *bench.desk.read().console.clock();
-    let watched = &all.watched;
+fn watched(bench: Bench, watched: &Watched) -> Element {
+    let desk = bench.desk.read();
+    let clock = *desk.console.clock();
+    let often = desk.console.sources.often(watched);
     let cards = watched.titles.iter();
     let cards = cards.map(|one| Card::brought(&one.title).note(one.say()));
     let cards: Vec<_> = cards.collect();
     rsx! {
         section { class: "used-by",
-            {bar("Watched from here", &watched.say(), vec![])}
+            {bar("Watched from here", &often, vec![])}
             if watched.times() > 0 {
                 div { class: "used",
                     {charts::often(watched.bars(&clock), &watched.axis(&clock))}
@@ -224,7 +226,7 @@ fn rests(bench: Bench, one: &Origin) -> Element {
     let waits = overview.and_then(|all| all.waits.as_ref());
     let trouble = one
         .fault()
-        .map(|trouble| attention(trouble.title(), &trouble.advice(), None));
+        .map(|all| attention(all.title(), &all.advice(one.kind), None));
     let waits = waits.filter(|all| !all.titles.is_empty()).map(|all| {
         let (title, note) = one.waiting(all);
         let cards: Vec<_> = all.titles.iter().map(Card::of).collect();

@@ -10,9 +10,9 @@ use crate::{pages::known, window::Window};
 use ferrex_console::{
     clock::count,
     desk::Message,
-    origins::{Asked, Only, Origin, Overview},
+    origins::{Asked, Only, Origin, Overview, Watched},
     sources::{
-        Share,
+        Fate, Share,
         rules::heading,
         shown::{NOTHING_CAME, OFF},
     },
@@ -88,7 +88,8 @@ fn works<'a>(
     match overview {
         Some(all) if is_wide => {
             let new = tile(newest(desk, kit, all, right, true), right);
-            let used = tile(watched(desk, kit, all, right, true), right);
+            let used = watched(desk, kit, &all.watched, right, true);
+            let used = tile(used, right);
             let offers = tile(offers, left);
             match needs {
                 Some(needs) => {
@@ -105,7 +106,7 @@ fn works<'a>(
         }
         Some(all) => {
             let new = newest(desk, kit, all, room.width, false);
-            let used = watched(desk, kit, all, room.width, false);
+            let used = watched(desk, kit, &all.watched, room.width, false);
             stacked(needs.into_iter().chain([new, offers, used]))
         }
         None => stacked(needs.into_iter().chain([offers])),
@@ -206,22 +207,18 @@ fn offers<'a>(
         let row = section(kit, series, one);
         if at == 0 { row.first() } else { row }.into()
     });
-    let (all, taken, waits) = one.titles.of(series);
-    let legend = [
-        (Some(kit.amount()), "In your libraries", taken),
-        (Some(kit.ink(Ink::Attention)), "Need a decision", waits),
-        (None, "Stay out", (all - taken - waits).max(0)),
-    ];
-    let legend = legend.into_iter().map(|(color, name, some)| {
-        let paint = match color {
-            Some(color) => Paint::fill(color),
-            None => Paint::well().edges(Edges::all(tone::seam_strong())),
+    let legend = sources.fates().into_iter().map(|(fate, name, some)| {
+        let paint = match fate {
+            Fate::Here => Paint::fill(kit.amount()),
+            Fate::Soon => Paint::fill(kit.shade(Shade::Strong)),
+            Fate::Unclear => Paint::fill(kit.ink(Ink::Attention)),
+            Fate::Out => Paint::well().edges(Edges::all(tone::seam_strong())),
         };
         let side = kit.px(9.0);
         row![
             surface(paint, Space::new()).width(side).height(side),
             label(kit, name).size(Type::Small).ink(Ink::Soft),
-            label(kit, counted(some)).size(Type::Small).ink(Ink::Dim),
+            label(kit, some).size(Type::Small).ink(Ink::Dim),
         ]
         .spacing(kit.px(space::SMALL))
         .align_y(Alignment::Center)
@@ -275,6 +272,7 @@ fn section<'a>(
         kit,
         &[
             (one.has, kit.amount()),
+            (one.soon, kit.shade(Shade::Strong)),
             (one.waits, kit.ink(Ink::Attention)),
         ],
     );
@@ -325,13 +323,13 @@ pub(super) fn meter<'a>(
 fn watched<'a>(
     desk: &'a Window,
     kit: &Kit,
-    all: &'a Overview,
+    watched: &'a Watched,
     room: f32,
     is_wide: bool,
 ) -> Element<'a, Message> {
     let clock = desk.console.clock();
-    let watched = &all.watched;
-    let head = bar(kit, "Watched from here").note(watched.say()).whole();
+    let said = desk.console.sources.often(watched);
+    let head = bar(kit, "Watched from here").note(said).whole();
     if watched.times() == 0 {
         return column![head].into();
     }
@@ -408,8 +406,9 @@ fn rests<'a>(
     room: Size,
     narrow: bool,
 ) -> Element<'a, Message> {
-    let trouble = one.fault();
-    let trouble = trouble.map(|all| attention(kit, all.title(), all.advice()));
+    let trouble = one
+        .fault()
+        .map(|all| attention(kit, all.title(), all.advice(one.kind)));
     let login = desk.login.as_ref();
     let fields = login.map(|draft| super::form::again(desk, kit, draft));
     let sources = &desk.console.sources;

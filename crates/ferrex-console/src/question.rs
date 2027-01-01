@@ -267,10 +267,15 @@ impl Question {
                 Stage::Asked => "It gets nothing from here, and nobody can \
                      use the invitation again."
                     .into(),
-                _ => "Running films stop at once, and its titles leave the \
-                      lists of the other server. What people there have \
-                      watched stays known. It cannot go on after that. To \
-                      stop it for a while, switch it off instead."
+                Stage::Paused => "Your titles leave the lists of the other \
+                     server. What people there have watched stays known. The \
+                     share cannot go on after that."
+                    .into(),
+                _ => "Your titles leave the lists of the other server. \
+                      Films that run there stop once their players have used \
+                      up what they have loaded. What people there have \
+                      watched stays known. The share cannot go on after \
+                      that. To stop it for a while, switch it off instead."
                     .into(),
             },
             Self::Leave(Lost::Typed(what)) => {

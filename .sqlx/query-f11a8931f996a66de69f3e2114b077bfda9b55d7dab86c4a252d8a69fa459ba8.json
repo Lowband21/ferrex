@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT (seen.offer).kind = 'series' AS \"is_series!\", count(*) AS \"all!\",\n               count(*) FILTER (WHERE seen.library IS NOT NULL) AS \"taken!\",\n               count(*) FILTER (\n                   WHERE seen.unclear AND seen.library IS NULL) AS \"unclear!\",\n               count(*) FILTER (\n                   WHERE (seen.offer).verdict IS NOT NULL) AS \"decided!\",\n               count(*) FILTER (\n                   WHERE seen.wanted AND NOT seen.unclear\n                     AND seen.library IS NULL) AS \"soon!\"\n        FROM ferrex.origin_standing($1, $2) seen\n        GROUP BY 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_series!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "all!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "taken!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "unclear!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "decided!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "soon!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f11a8931f996a66de69f3e2114b077bfda9b55d7dab86c4a252d8a69fa459ba8"
+}

@@ -736,8 +736,10 @@ async fn every_title_says_where_it_stands(pool: PgPool) -> Result<()> {
 
     let asked = Asked::default();
     let numbers = catalogue::numbers(&pool, origin, &rules, &asked).await?;
-    assert_eq!((numbers.all, numbers.taken), (10, 1));
+    assert_eq!((numbers.all, numbers.taken, numbers.soon), (10, 1, 1));
     assert_eq!((numbers.unclear, numbers.decided), (1, 1));
+    let both = catalogue::numbers_of_all(&pool, origin, &rules).await?;
+    assert_eq!(both, [numbers, catalogue::Numbers::default()]);
     let sections = catalogue::sections(&pool, origin, &rules).await?;
     let sections: Vec<_> = sections
         .iter()
@@ -746,13 +748,18 @@ async fn every_title_says_where_it_stands(pool: PgPool) -> Result<()> {
                 one.section.name.as_str(),
                 one.titles,
                 one.taken,
+                one.soon,
                 one.unclear,
             )
         })
         .collect();
     assert_eq!(
         sections,
-        [("Crime", 9, 1, 1), ("Cars", 1, 0, 0), ("New", 1, 1, 0)]
+        [
+            ("Crime", 9, 1, 1, 1),
+            ("Cars", 1, 0, 0, 0),
+            ("New", 1, 1, 0, 0)
+        ]
     );
     let totals = catalogue::totals(&pool, origin, &rules).await?;
     assert_eq!((totals.films, totals.films_taken), (10, 1));

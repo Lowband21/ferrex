@@ -6,7 +6,7 @@ use crate::window::Window;
 use ferrex_console::{
     Mood,
     desk::Message,
-    sources::draft::{Asked, Draft, Edit, KINDS, RETRY},
+    sources::draft::{ANSWER, Asked, Draft, Edit, KINDS, RETRY},
 };
 use ferrex_player_kit::{
     Icon, Ink, Kit, Type, action,
@@ -21,7 +21,7 @@ use ferrex_player_kit::{
 };
 use iced::{
     Alignment, Element, Length, Padding, Size,
-    widget::{Column, Row, column},
+    widget::{Column, Row, column, container},
 };
 
 const GOOD: &str = "Good to know";
@@ -220,7 +220,7 @@ fn answer<'a>(
         .width(Length::Fill)
         .padding(kit.pad(14.0, space::EDGE))
         .edge(Side::Top, tone::seam());
-    Some(line.into())
+    Some(container(line).id(ANSWER).into())
 }
 
 /// What is good to know about it, as headings with texts below each.

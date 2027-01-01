@@ -11,7 +11,7 @@ use dioxus::prelude::*;
 use ferrex_console::{
     Mood,
     desk::Message,
-    sources::draft::{Asked, Draft, Edit, KINDS, RETRY},
+    sources::draft::{ANSWER, Asked, Draft, Edit, KINDS, RETRY},
 };
 
 pub fn view(bench: Bench, draft: &Draft) -> Parts {
@@ -128,6 +128,7 @@ fn answer(bench: Bench, draft: &Draft) -> Element {
     let look = if is_wrong { ink(mood) } else { "" };
     rsx! {
         div {
+            id: ANSWER,
             class: "answer {look}",
             role: "status",
             {sign(if is_wrong { "triangle-alert" } else { "check" })}

@@ -334,6 +334,7 @@ impl Catalogue {
             self.asked.section = None;
             self.picks = Picks::default();
             self.into = None;
+            self.looked = None;
         }
         self.asked.series = series;
     }

@@ -108,7 +108,7 @@ async fn every(state: &AppState, reader: &User) -> Answer {
             }
             (None, None) => None,
         };
-        let now = state.origins().watching(origin.id);
+        let (now, in_use) = state.origins().watching(origin.id);
         let now = match now.is_empty() {
             true => Vec::new(),
             false => overview::watching(&pool, reader.id, &now).await?,
@@ -116,7 +116,6 @@ async fn every(state: &AppState, reader: &User) -> Answer {
         let number = |limit: Option<i32>| {
             limit.and_then(|limit| u32::try_from(limit).ok())
         };
-        let in_use = state.origins().in_use(origin.id);
         // What the owner of a friend's server compares before they agree.
         let trouble = origin.trouble.as_ref().map(|(code, _)| code.as_str());
         let waits = trouble == Some(SourceError::Waiting.code());
@@ -448,6 +447,7 @@ pub async fn change(
     .await?;
     if let Some(account) = account {
         state.origins().note(id, Ok(&account)).await?;
+        state.origins().changed();
     }
     every(&state, &user).await
 }

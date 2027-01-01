@@ -431,6 +431,28 @@ fn the_keyboard_goes_into_a_card_that_does_not_take_it_itself() {
 }
 
 #[test]
+fn a_part_comes_into_view_while_the_keyboard_stays() {
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let tries = action(&kit, "Try it").on_press(Said::Inner);
+        let lines = (0..30).map(|at| label(&kit, format!("Line {at}")).into());
+        let answer = container(label(&kit, "It works")).id("answer");
+        let all = Column::new().push(tries).extend(lines).push(answer);
+        scroll(&kit, all).into()
+    };
+    let mut stage = Stage::new(300.0, 200.0);
+    stage.operate(view(), focus::next::<()>());
+    assert!(stage.find(view(), "It works").is_none(), "below the fold");
+    stage.operate(view(), focus::show::<()>("answer"));
+    assert!(stage.find(view(), "It works").is_some());
+    assert!(stage.find(view(), "Line 0").is_none());
+    assert_eq!(stage.key(view(), Named::Enter, NONE), [Said::Inner]);
+    // Where there is no such part, nothing moves.
+    stage.operate(view(), focus::show::<()>("question"));
+    assert!(stage.find(view(), "It works").is_some());
+}
+
+#[test]
 fn long_words_scroll_with_the_keyboard_alone() {
     let view = |lines: usize| -> Element<'static, Said> {
         let kit = kit();

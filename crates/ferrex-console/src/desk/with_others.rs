@@ -497,7 +497,7 @@ mod tests {
     use crate::{
         ask::{Ask, Trouble},
         desk::{
-            Subject,
+            Effect, Subject,
             tests::{asked, desk, ok, only},
         },
         health::Remedy,
@@ -554,6 +554,9 @@ mod tests {
         desk.update(Message::Answered(Ask::Sources, ok(&all)));
         desk.update(Message::WriteSource(None));
         assert!(matches!(desk.middle(), Middle::Connects(_)));
+        // What it says may lie below what somebody sees.
+        let says = [Effect::Reveal(draft::ANSWER)];
+        assert_eq!(desk.update(Message::TrySource), says, "all is missing");
         typed(
             &mut desk,
             &[
@@ -566,7 +569,8 @@ mod tests {
         assert_eq!(trial.path, origins::TRY);
         let why = r#"{"error":{"message":"It does not answer."}}"#;
         let refused = Ok((422, why.to_owned()));
-        desk.update(Message::Answered(trial.ask, refused));
+        let effects = desk.update(Message::Answered(trial.ask, refused));
+        assert_eq!(effects, says);
         let wrong = desk.source.as_ref().unwrap().wrong.clone();
         assert_eq!(wrong.unwrap().1, "It does not answer");
 

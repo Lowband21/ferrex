@@ -37,6 +37,7 @@ pub const FREE: &str = "Free the place";
 const DAYS: usize = 30;
 /// In milliseconds.
 const DAY: i64 = 86_400_000;
+const HOUR: i64 = 3_600_000;
 
 /// The form of a verb that goes with a name: `gets` for Theo, and `get` for
 /// Mira and family.
@@ -139,7 +140,10 @@ impl Share {
                 ("Nobody used the link".into(), Mood::Wrong)
             }
             Stage::Invited => {
-                let days = self.left(clock).map(|left| (left + DAY - 1) / DAY);
+                // Two clocks are never quite the same. One that is a little
+                // late must not make eight days out of a week.
+                let days = self.left(clock).map(|left| left - HOUR);
+                let days = days.map(|left| ((left + DAY - 1) / DAY).max(1));
                 let words = match days {
                     Some(days) => {
                         let days = many(number(days), "day", "days");
@@ -273,22 +277,29 @@ impl Share {
             Some(_) => format!("Up to {}", height(limits.max_height)),
             None => height(None),
         };
-        let until = limits.last_day(clock);
-        let until = until.unwrap_or_else(|| "You end it".into());
+        let day = |at: &Option<String>| {
+            let at = at.as_ref().and_then(|at| clock.read(at))?;
+            Some(clock.say_day(at.date_naive()))
+        };
+        // Once it has ended, it no longer matters until when it could go on.
+        let ended = self.ended_at.is_some();
+        let until = match limits.last_day(clock) {
+            _ if ended => None,
+            until => Some(until.unwrap_or_else(|| "You end it".into())),
+        };
         let titles = used.and_then(Use::size);
         let titles = titles.map(|titles| ("Titles", titles));
         let streams = ("Streams", format!("{} at once", limits.streams));
         let (people, picture) = (("People", people), ("Picture", picture));
-        let until = ("Until", until);
+        let until = until.map(|until| ("Until", until));
         if !self.is_agreed() {
-            let rest = [picture, streams, people, until];
-            return titles.into_iter().chain(rest).collect();
+            let rest = [picture, streams, people];
+            return titles.into_iter().chain(rest).chain(until).collect();
         }
-        let since = self.agreed_at.as_ref().and_then(|at| clock.read(at));
-        let since = since.map(|at| clock.say_day(at.date_naive()));
-        let since = since.map(|day| ("Since", day));
-        let first = [streams, people, picture, until];
-        first.into_iter().chain(titles).chain(since).collect()
+        let since = day(&self.agreed_at).map(|day| ("Since", day));
+        let ended = day(&self.ended_at).map(|day| ("Ended", day));
+        let first = [streams, people, picture].into_iter().chain(until);
+        first.chain(titles).chain(since).chain(ended).collect()
     }
 
     /// What happens after somebody has made an invitation.
@@ -497,6 +508,12 @@ mod tests {
         assert_eq!((said(friend), friend.runs()), (busy, Some(true)));
         let note = "They play from here. Their server is called Cinema Hill";
         assert_eq!(friend.note(&clock), (note.into(), Mood::Quiet));
+        // One that is off already cannot be switched off instead.
+        let mut off = friend.clone();
+        let advice = "switch it off instead";
+        assert!(off.end().consequence().contains(advice));
+        off.stage = Stage::Paused;
+        assert!(!off.end().consequence().contains(advice));
         let asks = of(Stage::Asked);
         let words = ("Asks to get in".into(), Mood::Wrong, None);
         assert_eq!((said(asks), asks.runs()), (words, None));
@@ -510,6 +527,14 @@ mod tests {
         assert_eq!(said(&invited), words);
         let note = "Invited. The link works once, until 31 December";
         assert_eq!(invited.note(&clock).0, note);
+        // The server made it for a week, and this clock is a little late.
+        for (ends, left) in [
+            ("2027-01-01T18:58:20Z", "7 days"),
+            ("2026-12-25T19:20:00Z", "1 day"),
+        ] {
+            invited.invitation_ends = Some(ends.into());
+            assert_eq!(said(&invited).0, format!("Invited, {left} left"));
+        }
         invited.invitation_ends = Some("2026-12-25T18:57:00Z".into());
         assert!(invited.is_late(&clock));
         assert_eq!(said(&invited).1, Mood::Wrong);
@@ -548,8 +573,18 @@ mod tests {
         assert_eq!(friend.facts(&clock, Some(&used)), facts);
         let asks = &sample::shares()[1];
         let facts = asks.facts(&clock, None);
-        let names: Vec<_> = facts.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["Picture", "Streams", "People", "Until"]);
+        let names = |facts: &Facts| -> Vec<_> {
+            facts.iter().map(|(name, _)| *name).collect()
+        };
+        assert_eq!(names(&facts), ["Picture", "Streams", "People", "Until"]);
+
+        let mut ended = friend.clone();
+        ended.stage = Stage::Ended;
+        ended.ended_at = Some("2026-12-23T10:00:00Z".into());
+        let facts = ended.facts(&clock, Some(&used));
+        let all = ["Streams", "People", "Picture", "Titles", "Since", "Ended"];
+        assert_eq!(names(&facts), all);
+        assert_eq!(facts.last().unwrap().1, "23 December");
     }
 
     #[test]

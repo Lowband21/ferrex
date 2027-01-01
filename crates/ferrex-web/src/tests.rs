@@ -554,7 +554,7 @@ fn a_source_says_what_it_brings_and_what_it_needs() {
     shows(
         &drawn,
         &[
-            "Provider, looked through 3 hours ago, next at 04:00",
+            "looked through 3 hours ago, next\u{a0}at\u{a0}04:00",
             "23 films need a decision",
             "Two films have this title",
             "fits its length",
@@ -568,6 +568,9 @@ fn a_source_says_what_it_brings_and_what_it_needs() {
         &drawn,
         &["Last look", "14 titles", "aria-label=\"Disconnect\""],
     );
+    assert!(!drawn.contains("On their way"), "every film is there");
+    let series = draw(vec![open(0), Message::ShowSeries(true)]);
+    shows(&series, &["On their way", "Stay out"]);
     let end = Question::LeaveSource {
         id: id(0),
         name: "North TV".into(),

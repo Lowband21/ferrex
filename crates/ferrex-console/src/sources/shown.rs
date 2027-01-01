@@ -4,8 +4,8 @@ use crate::{
     Facts, Mood, capital,
     clock::{Clock, count, lasting, many},
     origins::{
-        Account, Kind, Often, Origin, Overview, Person, Preview, Refresh,
-        Titles, Trouble, Waits, Watched,
+        Account, Kind, Numbers, Often, Origin, Overview, Person, Preview,
+        Refresh, Titles, Trouble, Waits, Watched,
     },
 };
 use chrono::TimeDelta;
@@ -32,7 +32,8 @@ const SIGN_IN: &str = "source-sign-in";
 /// So many streams have a place of their own in a row.
 const PLACES: usize = 6;
 /// In milliseconds.
-const DAY: i64 = 86_400_000;
+const HALF_A_DAY: i64 = 43_200_000;
+const TWO_DAYS: i64 = 4 * HALF_A_DAY;
 
 /// What a line of the list says about a source, or about a share.
 #[derive(Debug, Clone, PartialEq)]
@@ -191,6 +192,17 @@ impl Titles {
             false => (self.films, self.films_taken, self.films_unclear),
         }
     }
+
+    /// The same as the numbers of its catalogue, as far as this knows them.
+    pub(super) fn numbers(&self, series: bool) -> Numbers {
+        let (all, taken, unclear) = self.of(series);
+        Numbers {
+            all,
+            taken,
+            unclear,
+            ..Numbers::default()
+        }
+    }
 }
 
 impl Trouble {
@@ -227,14 +239,19 @@ impl Trouble {
         }
     }
 
-    /// What to do about it.
-    pub fn advice(&self) -> String {
+    /// What to do about it, with a source of this kind.
+    pub fn advice(&self, kind: Kind) -> String {
         match self.code.as_str() {
             SIGN_IN => "Your provider may have changed them, or the access \
                         has ended. Enter them again."
                 .into(),
-            "source-ended" => "Nothing plays from it until it lets this \
-                               server in again."
+            "source-ended" if kind == Kind::Peer => {
+                "Ask its owner for a new invitation, and add it like the \
+                 first one. What you chose here stays."
+                    .into()
+            }
+            "source-ended" => "Renew it with your provider. Nothing plays \
+                               from it until then."
                 .into(),
             "source-offline" => "Ferrex asks again by itself. If this lasts, \
                                  check its address."
@@ -439,14 +456,25 @@ impl Origin {
             return ("not looked through yet".into(), Mood::Quiet);
         };
         let (mut words, mood) = last.status(clock);
-        let next = self.next_look.as_ref().and_then(|at| clock.read(at));
-        let soon = next.filter(|at| {
-            (0..DAY).contains(&(at.timestamp_millis() - clock.now_ms()))
-        });
-        if let Some(next) = soon {
-            words += &format!(", next at {}", next.format("%H:%M"));
+        if let Some(next) = self.next(clock) {
+            // Where a line ends before that, all of it goes to the next one.
+            words += &format!(", {}", next.replace(' ', "\u{a0}"));
         }
         (words, mood)
+    }
+
+    /// When somebody looks through it again, unless that is days ahead.
+    fn next(&self, clock: &Clock) -> Option<String> {
+        let at = self.next_look.as_ref()?;
+        let time = clock.read(at)?;
+        match time.timestamp_millis() - clock.now_ms() {
+            // Everybody knows in the evening which night that is.
+            0..HALF_A_DAY => Some(format!("next at {}", time.format("%H:%M"))),
+            HALF_A_DAY..TWO_DAYS => {
+                Some(format!("next {}", clock.say_next(at)))
+            }
+            _ => None,
+        }
     }
 
     /// How many streams may run at once, if there is a limit.

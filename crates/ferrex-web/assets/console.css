@@ -478,7 +478,7 @@ button.entry:hover, .setup-link:hover .entry { background: var(--hover); }
 
 /* The words take what the buttons leave. If that is too little they get a line of their own, and the buttons share the next one. */
 .changes { flex: none; display: flex; flex-wrap: wrap; align-items: stretch; overflow: hidden; min-height: 58px; background: var(--raised); border-top: 1px solid var(--lead); box-shadow: 0 -12px 26px rgb(0 0 0 / .4); position: relative; }
-.changes > div { flex: 1000 1 200px; min-width: 0; padding: 9px var(--edge); }
+.changes > div { flex: 1000 1 200px; align-self: center; min-width: 0; padding: 9px var(--edge); }
 .changes p { font-size: 13px; color: var(--soft); }
 .settings-footer > div { height: 58px; overflow-y: auto; overflow-wrap: anywhere; }
 .settings-footer.idle { color: var(--dim); border-color: var(--seam-strong); box-shadow: none; }
@@ -747,6 +747,7 @@ button.card:focus-visible { outline-offset: 2px; }
 .part > :last-child b { color: var(--text); }
 .part.none > b { color: var(--soft); font-weight: 400; }
 .meter .waits, .legend .waits { background: var(--attention); }
+.meter .soon, .legend .soon { background: var(--strong); }
 .meter .out { background: var(--dim); }
 .part .meter { display: flex; gap: 1px; height: 8px; }
 .under { padding: 10px var(--edge) 14px; margin: 0; border-top: 1px solid var(--seam); }
@@ -1276,9 +1277,10 @@ div.marker-frame { cursor: default; }
 }
 
 /* In a window as low as a phone held sideways, whatever is above the work
-   moves along with it. Only what decides about it stays in place. */
+   moves along with it. Only what decides about it stays in place, with its
+   words beside its buttons or above them. */
 @media (max-height: 519px) {
-  .work:is(.sources, .review) > main { overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 62px; }
+  .work:is(.sources, .review) > main { overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 126px; }
   .work:is(.sources, .review) > main > * { flex-shrink: 0; }
   .work:is(.sources, .review) > main > .scroll { flex: 1 0 auto; overflow: visible; }
   .work:is(.sources, .review) > main > .changes { position: sticky; bottom: 0; z-index: 2; }
@@ -1347,8 +1349,9 @@ div.marker-frame { cursor: default; }
   .statement .words { flex-basis: 200px; }
   .statement .group { flex: 1 1 100%; }
   .statement .group .action { flex: 1 1 auto; padding-inline: 8px; }
-  .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .tabs button { flex: none; padding: 0 14px; }
+  /* Those of a source have two lines instead, to be seen all at once. */
+  .tabs:not(.sources *) { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .tabs:not(.sources *) button { flex: none; padding: 0 14px; }
   /* The list first. Whatever is chosen in it takes the page, with a way
      back. */
   .work.sources > .list { max-height: none; flex: 1; border: 0; }

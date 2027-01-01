@@ -7,8 +7,8 @@ use axum::{
 };
 use axum_test::{TestResponse, TestServer};
 use ferrex_console::origins::{
-    self, Account, Decided, Language, Numbers, Offer, Origin, Preview, Section,
-    Standing, Trouble, Why,
+    self, Account, Decided, Language, Numbers, Offer, Origin, Overview,
+    Preview, Section, Standing, Trouble, Why,
 };
 use ferrex_core::database::repositories;
 use ferrex_server::infra::{
@@ -377,6 +377,76 @@ async fn a_provider_that_was_away_is_soon_back(pool: PgPool) -> Result<()> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_look_that_failed_is_made_up_for_once_it_is_back(
+    pool: PgPool,
+) -> Result<()> {
+    let house = Fixture::new(pool).await?;
+    let provider = Provider::start().await;
+    provider.films(&[(1, "Heat (1995)", 1, Some(949))]);
+    let id = house.connect(&provider).await?.id;
+    let stop = CancellationToken::new();
+    let _ends = stop.clone().drop_guard();
+    tokio::spawn(refresh::watch(house.state.clone(), stop));
+    let asked = async || -> Result<Origin> {
+        let all: Vec<Origin> = house
+            .ask(Method::GET, origins::ORIGINS, json!(null))
+            .await?;
+        all.into_iter().next().context("it is gone")
+    };
+    let over = async |is_complete: bool| {
+        until(async || {
+            let last = asked().await?.refresh;
+            let last = last.filter(|last| last.ended_at.is_some());
+            Ok(last.is_some_and(|last| last.is_complete == is_complete))
+        })
+        .await
+    };
+    over(true).await?;
+
+    // Its password is another one now. Nobody has to ask for the catalogue
+    // after they have entered that.
+    provider.takes("other-words");
+    let failed = house.refresh(id).await?;
+    let code = failed.trouble.context("no trouble")?.code;
+    assert_eq!(code, "source-sign-in");
+    provider.films(&[
+        (1, "Heat (1995)", 1, Some(949)),
+        (2, "Ronin (1998)", 1, None),
+    ]);
+    let login = wanted(&provider.address, "other-words");
+    let path = at(origins::ORIGIN, id);
+    let _: Value = house.ask(Method::PUT, &path, login).await?;
+    over(true).await?;
+    assert_eq!(asked().await?.titles.films, 2);
+
+    // This one signs people in, and what it lists always breaks off. Nobody
+    // asks it again and again for that.
+    provider.lists_nothing(true);
+    house.refresh(id).await?;
+    let lists = || {
+        let asked = provider.asked().into_iter();
+        asked.filter(|one| one == "get_vod_streams").count()
+    };
+    let before = lists();
+    let answers = async || {
+        let account = Default::default();
+        house.state.origins().note(id, Ok(&account)).await?;
+        house.state.origins().changed();
+        anyhow::Ok(())
+    };
+    answers().await?;
+    until(async || Ok(lists() > before)).await?;
+    over(false).await?;
+    for _ in 0..2 {
+        answers().await?;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        over(false).await?;
+    }
+    assert_eq!(lists(), before + 1, "once, and then after the usual pause");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn rules_and_people_decide_what_comes_in(pool: PgPool) -> Result<()> {
     let house = Fixture::new(pool).await?;
     let provider = Provider::start().await;
@@ -467,6 +537,7 @@ async fn rules_and_people_decide_what_comes_in(pool: PgPool) -> Result<()> {
         .ask(Method::GET, &at(origins::SECTIONS, id), nothing())
         .await?;
     assert_eq!((sections[0].taken, sections[0].unclear), (Some(0), 0));
+    assert_eq!(sections[0].soon, 2, "Heat and Ronin");
 
     // Somebody decides about two of them at once, and then about all.
     let before = house.rows("server_changes").await?;
@@ -488,9 +559,18 @@ async fn rules_and_people_decide_what_comes_in(pool: PgPool) -> Result<()> {
     let four = Numbers {
         all: 4,
         decided: 2,
+        soon: 4,
         ..Numbers::default()
     };
     assert_eq!(numbers("").await?, four);
+    let path = at(origins::OVERVIEW, id);
+    let overview: Overview = house.ask(Method::GET, &path, nothing()).await?;
+    assert_eq!(overview.films, Some(four));
+    let one = Numbers {
+        all: 1,
+        ..Numbers::default()
+    };
+    assert_eq!(overview.series, Some(one), "no rule is for series");
     let picked = read("?only=decided").await?;
     assert!(
         picked

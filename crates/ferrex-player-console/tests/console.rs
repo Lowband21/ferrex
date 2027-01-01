@@ -34,6 +34,7 @@ use ferrex_player_kit::{Kit, Panes, focus};
 use ferrex_settings::Value;
 use iced::{
     Event, Point, Size,
+    advanced::widget::Id,
     keyboard::{Key, Modifiers, key::Named},
     mouse,
     widget::image::Handle,
@@ -408,6 +409,9 @@ fn with_others(
     go(desk, Do::Open(Page::Sources));
     go(desk, Do::OpenSource(north, Tab::Sources));
     show("source", desk, &all);
+    go(desk, Do::ShowSeries(true));
+    show("source-series", desk, &[wide]);
+    go(desk, Do::ShowSeries(false));
     let mut off = origins();
     off[0].enabled = false;
     let mut resting = overview(north);
@@ -507,6 +511,9 @@ fn with_others(
     let [mira, theo, dana, ended] = [0, 1, 2, 3].map(|at| shares()[at].id);
     go(desk, Do::OpenShare(mira, Tab::Shared));
     show("share", desk, &all);
+    act(desk, Do::Ask(shares()[0].end()));
+    show("share-end", desk, &small);
+    act(desk, Do::No);
     go(desk, Do::OpenShare(mira, Tab::Given));
     show("share-given", desk, &all);
     go(desk, Do::EditShare(share::Edit::Height(None)));
@@ -1335,6 +1342,26 @@ fn whoever_is_led_to_a_setting_types_at_once() {
         *to == key && text == "7"
     });
     assert!(typed, "{said:?}");
+}
+
+#[test]
+fn what_came_of_a_try_can_be_seen_in_a_small_window() {
+    use draft::ANSWER;
+    let mut desk = desk();
+    act(&mut desk, Do::Open(Page::Sources));
+    act(&mut desk, Do::WriteSource(None));
+    let effects = act(&mut desk, Do::TrySource);
+    assert_eq!(effects, [desk::Effect::Reveal(ANSWER)]);
+    let kit = Kit::new(LARGE);
+    let seen = |stage: &mut Stage, desk: &Window| {
+        let answer = stage.find(desk.view(&kit), Id::new(ANSWER));
+        answer.map_or(0.0, |one| one.height)
+    };
+    let whole = seen(&mut Stage::new(900.0, 2000.0), &desk);
+    let mut stage = Stage::new(900.0, 640.0);
+    assert!(seen(&mut stage, &desk) < whole, "the fields take the room");
+    stage.operate(desk.view(&kit), focus::show::<()>(ANSWER));
+    assert_eq!(seen(&mut stage, &desk), whole);
 }
 
 #[test]

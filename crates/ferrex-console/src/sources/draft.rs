@@ -197,6 +197,9 @@ const STAYS: [(&str, &[&str]); 1] = [(
     &["Its rules, what you chose yourself, and what people have watched."],
 )];
 
+/// The place on the page that says what came of it, by its name there.
+pub const ANSWER: &str = "source:answer";
+
 /// Somebody forgot something.
 const MISSING: &str = "Something is missing";
 /// The server says why.
@@ -224,6 +227,8 @@ pub struct Draft {
     pub sending: bool,
     /// Tells the answer to what was sent last from all others.
     number: u64,
+    /// Whether nobody has been led yet to what is right or wrong with it.
+    is_news: bool,
     /// What this began with.
     began: BTreeMap<Blank, String>,
 }
@@ -260,6 +265,7 @@ impl Default for Draft {
             trying: false,
             sending: false,
             number: 0,
+            is_news: false,
             began: BTreeMap::new(),
         }
     }
@@ -460,11 +466,22 @@ impl Draft {
 
     /// Takes in what somebody typed. While it is being saved it takes
     /// nothing, because the form closes after that.
-    pub fn edit(&mut self, Edit(blank, text): Edit) {
+    pub fn edit(&mut self, Edit(blank, mut text): Edit) {
         if self.sending {
             return;
         }
         self.wrong = None;
+        // Whoever types a link by hand comes to its end first.
+        let is_pasted = added(self.text(blank), &text) > 1;
+        if blank == Blank::Address
+            && is_pasted
+            && let Some([user, password]) = login(&text)
+        {
+            // Nobody should read the password over a shoulder.
+            text = place(&text).to_owned();
+            self.texts.insert(Blank::User, user);
+            self.texts.insert(Blank::Password, password);
+        }
         if !matches!(blank, Blank::Name | Blank::Streams) {
             // That was about another login.
             self.trying = false;
@@ -528,6 +545,7 @@ impl Draft {
         };
         let missing = body.as_ref().err();
         self.wrong = missing.map(|why| (MISSING, (*why).to_owned()));
+        self.is_news = self.wrong.is_some();
         let body = body.ok()?.ok();
         self.number = number;
         Some(Request {
@@ -549,16 +567,26 @@ impl Draft {
             Ok(account) => {
                 self.trying = false;
                 self.works = Some(account);
+                self.is_news = true;
             }
             Err(trouble) => self.refused(trouble),
         }
     }
 
-    /// The server does not take it, and says why.
+    /// The server does not take it, and says why. That counts more than what
+    /// came of a try before.
     pub(crate) fn refused(&mut self, trouble: Trouble) {
         self.trying = false;
         self.sending = false;
+        self.works = None;
         self.wrong = Some((REFUSED, trouble.message));
+        self.is_news = true;
+    }
+
+    /// Whether it says something that nobody has been led to yet. That is
+    /// true once.
+    pub(crate) fn has_news(&mut self) -> bool {
+        std::mem::take(&mut self.is_news)
     }
 
     /// The user name or the password, as somebody typed it or as the link in
@@ -568,11 +596,7 @@ impl Draft {
         if !typed.is_empty() {
             return Some(typed.to_owned());
         }
-        let name = if blank == Blank::User {
-            "username"
-        } else {
-            "password"
-        };
+        let name = if blank == Blank::User { USER } else { PASSWORD };
         said(self.text(Blank::Address), name)
     }
 
@@ -639,6 +663,35 @@ fn host(address: &str) -> &str {
     place.split(':').next().unwrap_or_default()
 }
 
+/// How many letters somebody has put in between, where there were others.
+fn added(before: &str, now: &str) -> usize {
+    let same = |(one, other): &(char, char)| one == other;
+    let (long, was) = (now.chars().count(), before.chars().count());
+    let begins = before.chars().zip(now.chars()).take_while(same).count();
+    let ends = before.chars().rev().zip(now.chars().rev());
+    let ends = ends.take_while(same).count().min(long.min(was) - begins);
+    long - begins - ends
+}
+
+/// The name of a user in a link, and the one of their password.
+const USER: &str = "username";
+const PASSWORD: &str = "password";
+
+/// The user name and the password, if a link has both.
+fn login(link: &str) -> Option<[String; 2]> {
+    Some([said(link, USER)?, said(link, PASSWORD)?])
+}
+
+/// Where a link leads, without the page that it asks there and the words
+/// for that.
+fn place(link: &str) -> &str {
+    let place = link.trim().split(['?', '#']).next().unwrap_or_default();
+    let folder = place.rsplit_once('/');
+    let folder = folder.filter(|(_, page)| page.ends_with(".php"));
+    let place = folder.map_or(place, |(folder, _)| folder);
+    place.trim_end_matches('/')
+}
+
 /// What a link says after a name, as in `?username=anna`.
 fn said(link: &str, name: &str) -> Option<String> {
     let (_, words) = link.split_once('?')?;
@@ -699,6 +752,9 @@ mod tests {
         assert_eq!(draft.wrong.clone().unwrap().1, missing);
         typed(&mut draft, &[(Blank::Address, LINK)]);
         assert_eq!(draft.text(Blank::Name), "tv.example.org");
+        let words = [Blank::Address, Blank::User, Blank::Password];
+        let words = words.map(|blank| draft.text(blank).to_owned());
+        assert_eq!(words, ["http://tv.example.org:8080", "anna", "s e+c"]);
         let trial = draft.try_it(1).unwrap();
         assert_eq!((trial.method, &*trial.path), (Method::Post, TRY));
         let wanted = sent(&trial);
@@ -718,7 +774,11 @@ mod tests {
         assert_eq!(host(draft.text(Blank::Address)), "other");
         typed(
             &mut draft,
-            &[(Blank::Address, LINK), (Blank::Streams, "no")],
+            &[
+                (Blank::Address, LINK),
+                (Blank::Password, "secret"),
+                (Blank::Streams, "no"),
+            ],
         );
         assert_eq!(draft.save(2), None);
         typed(&mut draft, &[(Blank::Streams, "2")]);
@@ -730,6 +790,35 @@ mod tests {
         assert!(!format!("{draft:?}").contains("secret"));
         let edit = Edit(Blank::Password, "secret".into());
         assert!(!format!("{edit:?}").contains("secret"));
+    }
+
+    #[test]
+    fn a_link_is_taken_apart_once_it_is_all_there() {
+        let mut draft = Draft::default();
+        for (at, _) in LINK.char_indices().skip(1) {
+            typed(&mut draft, &[(Blank::Address, &LINK[..at])]);
+        }
+        typed(&mut draft, &[(Blank::Address, LINK)]);
+        assert_eq!(draft.text(Blank::Address), LINK, "somebody types it");
+        assert_eq!(draft.text(Blank::Password), "");
+        let wanted = sent(&draft.save(1).unwrap());
+        assert_eq!((&*wanted.user, &*wanted.password), ("anna", "s e+c"));
+
+        // What came last counts, and a link without both is an address.
+        let mut draft = Draft::default();
+        typed(&mut draft, &[(Blank::User, "bob"), (Blank::Password, "x")]);
+        let plain = "https://example.org/tv/get.php?username=anna";
+        typed(&mut draft, &[(Blank::Address, plain)]);
+        assert_eq!(draft.text(Blank::Address), plain);
+        assert_eq!(draft.text(Blank::User), "bob");
+        let whole = format!("{plain}&password=y#top");
+        typed(&mut draft, &[(Blank::Address, &whole)]);
+        assert_eq!(draft.text(Blank::Address), "https://example.org/tv");
+        let words = [Blank::User, Blank::Password];
+        assert_eq!(words.map(|blank| draft.text(blank)), ["anna", "y"]);
+        assert_eq!(added("abc", "abxc"), 1);
+        assert_eq!(added("aa", "aaaa"), 2);
+        assert_eq!(added("abc", ""), 0);
     }
 
     #[test]
@@ -808,7 +897,7 @@ mod tests {
         assert_eq!(draft.text(Blank::Name), "", "it has a name of its own");
         assert!(draft.unsaved().is_some(), "the address waits");
         draft.turn(false, "attic");
-        assert_eq!(draft.text(Blank::Address), LINK);
+        assert_eq!(draft.text(Blank::Address), "http://tv.example.org:8080");
         assert_eq!(draft.text(Blank::Name), "tv.example.org");
         typed(&mut draft, &[(Blank::Name, "Films")]);
         draft.turn(true, "attic");
@@ -821,6 +910,25 @@ mod tests {
         let works = sample::account();
         let all = works.films.unwrap() + works.series.unwrap();
         assert_eq!(sent(&draft.save(2).unwrap()).titles, Some(all));
+    }
+
+    #[test]
+    fn a_refusal_counts_more_than_a_try() {
+        let mut draft = Draft::default();
+        typed(&mut draft, &[(Blank::Address, LINK)]);
+        draft.try_it(1).unwrap();
+        assert!(!draft.has_news(), "nobody has answered yet");
+        draft.tried(Ok(sample::account()));
+        assert!(draft.has_news() && !draft.has_news(), "once is enough");
+        draft.save(2).unwrap();
+        draft.refused(Trouble {
+            status: Some(422),
+            message: "It is there already".into(),
+            body: String::new(),
+        });
+        assert_eq!(draft.works, None);
+        assert_eq!(draft.wrong.clone().unwrap().1, "It is there already");
+        assert!(draft.has_news());
     }
 
     #[test]

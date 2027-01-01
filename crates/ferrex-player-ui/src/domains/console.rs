@@ -330,6 +330,7 @@ fn carry_out(
         desk::Effect::Show(key) => {
             reach(focus::inside(format!("setting:{key}")))
         }
+        desk::Effect::Reveal(part) => reach(focus::show(part)),
         desk::Effect::Leave => {
             Task::done(DomainMessage::Ui(UiShellMessage::NavigateBack.into()))
         }

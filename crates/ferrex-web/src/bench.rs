@@ -182,6 +182,9 @@ impl Bench {
             Effect::Show(key) => {
                 spawn_forever(web::lead_into(settings::place(&key)));
             }
+            Effect::Reveal(part) => {
+                spawn_forever(web::reveal(part));
+            }
             // There is nothing else here that somebody could go back to.
             Effect::Leave => {
                 spawn_forever(self.leave());

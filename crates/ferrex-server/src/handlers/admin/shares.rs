@@ -102,7 +102,7 @@ async fn way_here(state: &AppState) -> AppResult<ConnectionDescriptor> {
 }
 
 fn shown(state: &AppState, share: shares::Share) -> Share {
-    let in_use = state.shares().in_use(share.id);
+    let (_, in_use) = state.shares().watching(share.id);
     Share {
         id: share.id,
         name: share.name,
@@ -442,7 +442,7 @@ pub async fn usage(
 
 /// What the other server plays from here at this moment.
 async fn playing(state: &AppState, id: Uuid) -> AppResult<Vec<Playing>> {
-    let watchers = state.shares().watching(id);
+    let (watchers, _) = state.shares().watching(id);
     if watchers.is_empty() {
         return Ok(Vec::new());
     }

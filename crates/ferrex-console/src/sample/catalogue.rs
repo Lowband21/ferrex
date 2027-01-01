@@ -177,6 +177,9 @@ pub fn account() -> Account {
     }
 }
 
+/// Series of two sections that come in while somebody looks.
+const SOON: [(&str, i64); 2] = [("Crime", 40), ("Kids", 14)];
+
 /// The parts of a catalogue.
 pub fn sections(source: Uuid) -> Vec<Section> {
     // Their names, with how much is in them, in a library and unclear.
@@ -222,6 +225,10 @@ pub fn sections(source: Uuid) -> Vec<Section> {
             titles: *titles,
             taken: Some(*taken),
             unclear: *unclear,
+            soon: SOON
+                .iter()
+                .find(|(soon, _)| series && soon == name)
+                .map_or(0, |(_, some)| *some),
         });
         all.collect::<Vec<_>>()
     };
@@ -580,6 +587,7 @@ pub fn numbers(source: Uuid, series: bool, section: Option<&str>) -> Numbers {
             taken: one.taken.unwrap_or_default(),
             unclear: one.unclear,
             decided: one.taken.unwrap_or_default().min(9),
+            soon: one.soon,
         });
     }
     let all = origins().into_iter().find(|one| one.id == source);
@@ -590,6 +598,10 @@ pub fn numbers(source: Uuid, series: bool, section: Option<&str>) -> Numbers {
         taken,
         unclear,
         decided: if unclear > 0 { 22 } else { 0 },
+        soon: match series && taken > 0 {
+            true => SOON.iter().map(|(_, some)| some).sum(),
+            false => 0,
+        },
     }
 }
 
@@ -770,6 +782,8 @@ pub fn overview(source: Uuid) -> Overview {
         ],
         unclear: unclear().into_iter().take(8).collect(),
         waits: None,
+        films: Some(numbers(source, false, None)),
+        series: Some(numbers(source, true, None)),
     }
 }
 

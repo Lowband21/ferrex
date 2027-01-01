@@ -425,10 +425,12 @@ async fn a_film_plays_from_anywhere_and_says_where_it_is(
     }
     let beyond = house.part(&house.ben, file, "bytes=300000-").await?;
     assert_eq!(beyond.status(), StatusCode::RANGE_NOT_SATISFIABLE);
-    // Nobody reads any more, so nothing of it is in use.
+    // Nothing is sent any more. Whoever has loaded that much still watches.
     house.rests().await;
     let origin = house.origin().await?;
-    assert_eq!((origin.streams_in_use, origin.now), (0, Vec::new()));
+    let now = origin.now.iter().map(|one| (&*one.name, &*one.title));
+    assert_eq!(now.collect::<Vec<_>>(), [("ben", "Heat")]);
+    assert_eq!(origin.streams_in_use, 1);
     Ok(())
 }
 

@@ -45,7 +45,8 @@ fn the_list_says_how_every_source_is() {
     let is = |(words, mood, aside, note): (&str, _, &str, &str)| {
         (words.to_owned(), mood, aside.to_owned(), note.to_owned())
     };
-    let note = "Provider, looked through 3 hours ago, next at 04:00";
+    let note = "Provider, looked through 3 hours ago, \
+                next\u{a0}at\u{a0}04:00";
     let north = ("23 to decide", Mood::Wrong, "699", note);
     let note = "Provider, connected just now";
     let new = ("Looking through it", Mood::Busy, "0", note);
@@ -59,6 +60,12 @@ fn the_list_says_how_every_source_is() {
     let so_far = "4,120 titles so far, about 2 minutes left";
     assert_eq!(look.so_far(&clock()), so_far);
     assert!((look.done().unwrap() - 0.62).abs() < 0.01);
+
+    // That time has passed today, but only just.
+    let mut later = sample::origins().remove(0);
+    later.next_look = Some("2026-12-26T18:03:00Z".into());
+    let note = later.note(&clock()).0;
+    assert!(note.ends_with(", next\u{a0}tomorrow\u{a0}at\u{a0}19:03"));
 }
 
 #[test]
@@ -96,7 +103,7 @@ fn a_source_says_what_it_brings() {
     assert_eq!(shares.len(), 10, "those with series are others");
     let overview = sources.overview.as_ref().unwrap();
     let watched = &overview.watched;
-    assert_eq!(watched.say(), "41 times in 30 days, by 3 people");
+    assert_eq!(sources.often(watched), "41 times in 30 days, by 3 people");
     assert_eq!(watched.axis(&clock()), ["26 November", "10 December"]);
     let doubts = overview.unclear.iter().filter_map(|one| {
         let doubt = one.doubt.as_ref()?;
@@ -139,6 +146,51 @@ fn a_source_says_what_it_brings() {
 }
 
 #[test]
+fn whoever_begins_to_watch_is_counted_soon() {
+    let mut desk = at(0, Tab::Sources);
+    let sources = &mut desk.console.sources;
+    let none = Watched {
+        days: vec![0; 30],
+        ..Watched::default()
+    };
+    assert_eq!(sources.often(&none), "Right now", "Ben watches");
+    let later = |ms| Clock::new(sample::NOW + ms, 60);
+    assert_eq!(sources.news(later(SOON)), []);
+    let mut all = sample::origins();
+    all[0].now.clear();
+    assert_eq!(sources.hear_all(all), []);
+    assert_eq!(sources.often(&none), "Not in the last 30 days");
+    let asks = sources.news(later(SOON));
+    assert!(asks.iter().any(|one| one.path.contains("/overview?")));
+}
+
+#[test]
+fn what_is_on_its_way_does_not_stay_out() {
+    let mut desk = at(0, Tab::Sources);
+    let fates = |desk: &Desk| {
+        let fates = desk.console.sources.fates().into_iter();
+        let said = fates.map(|(_, words, some)| format!("{words}: {some}"));
+        said.collect::<Vec<_>>()
+    };
+    let here = "In your libraries: 612";
+    let films = [here, "Need a decision: 23", "Stay out: 11,705"];
+    assert_eq!(fates(&desk), films);
+
+    goes_on(&mut desk, Message::ShowSeries(true));
+    let (here, unclear) = ("In your libraries: 87", "Need a decision: 0");
+    let soon = "On their way: 54";
+    assert_eq!(fates(&desk), [here, soon, unclear, "Stay out: 979"]);
+    let shares = desk.console.sources.shares();
+    let crime = shares.iter().find(|one| one.name == "Crime").unwrap();
+    assert_eq!((crime.has, crime.soon), (52.0 / 310.0, 40.0 / 310.0));
+
+    // An older server does not tell them apart.
+    let overview = desk.console.sources.overview.as_mut().unwrap();
+    (overview.films, overview.series) = (None, None);
+    assert_eq!(fates(&desk), [here, unclear, "Stay out: 1,033"]);
+}
+
+#[test]
 fn a_source_that_refuses_its_password_says_what_waits() {
     let desk = at(2, Tab::Sources);
     let sources = &desk.console.sources;
@@ -147,7 +199,14 @@ fn a_source_that_refuses_its_password_says_what_waits() {
     let fault = old.fault().unwrap();
     let title = "It refuses the user name and the password";
     assert_eq!(fault.title(), title);
-    assert!(fault.advice().ends_with("Enter them again."));
+    assert!(fault.advice(old.kind).ends_with("Enter them again."));
+    let ended = origins::Trouble {
+        code: "source-ended".into(),
+        ..fault.clone()
+    };
+    let (provider, friend) = (origins::Kind::Xtream, origins::Kind::Peer);
+    assert!(ended.advice(provider).starts_with("Renew it with your"));
+    assert!(ended.advice(friend).starts_with("Ask its owner for a new"));
     let waits = sources.overview.as_ref().unwrap().waits.as_ref().unwrap();
     let (until, some) = old.waiting(waits);
     assert_eq!(until, "Waits until then");
@@ -363,6 +422,29 @@ fn all_that_no_rule_takes_can_be_taken_together() {
 }
 
 #[test]
+fn whatever_somebody_decides_is_counted_at_once() {
+    let mut desk = at(0, Tab::Catalogue);
+    let [one, other, _] = some_offers(&desk);
+    let counts = |desk: &mut Desk, sent: &Request, answer| {
+        let answer = Message::Answered(sent.ask.clone(), answer);
+        let asked = asks(desk.update(answer));
+        asked.iter().any(|one| one.path.contains("/numbers?"))
+    };
+    let take = catalogue::Action::Decide(one, Some(true));
+    let sent = sends(&mut desk, take.clone()).remove(0);
+    let why = r#"{"error":{"message":"It is gone"}}"#.to_owned();
+    assert!(!counts(&mut desk, &sent, Ok((404, why))), "nothing is new");
+    let sent = sends(&mut desk, take).remove(0);
+    assert!(counts(&mut desk, &sent, Ok((204, String::new()))));
+
+    sends(&mut desk, catalogue::Action::Tick(other, true));
+    let out = catalogue::Action::Many(Some(false));
+    let sent = sends(&mut desk, out).remove(0);
+    let decided = Ok((200, sample::answer(&Decided { titles: 1 })));
+    assert!(counts(&mut desk, &sent, decided));
+}
+
+#[test]
 fn what_somebody_chooses_meanwhile_stays_chosen() {
     let mut desk = at(0, Tab::Catalogue);
     let [one, other, _] = some_offers(&desk);
@@ -429,6 +511,11 @@ fn a_title_says_why_it_is_there_and_what_plays_it() {
     let why = "Two films have this title. It stays out until you say which \
                one it is.";
     assert_eq!((&*one.stands, &*one.why), ("Which film is it?", why));
+
+    // It is not one of the series that somebody looks at next.
+    let series = catalogue::Action::Series(true);
+    goes_on(&mut desk, Message::Catalogue(series));
+    assert_eq!(desk.console.sources.looked().map(|one| one.line), None);
 }
 
 #[test]

@@ -107,6 +107,16 @@ pub fn path_of(
     (root, path)
 }
 
+/// What people read in the place of such a path, which leads nowhere: the
+/// origin, and a name such as `Heat (1995)` or `The Wire S01E02`.
+pub fn named(path: &str) -> Option<(Uuid, &str)> {
+    let path = path.strip_prefix(REMOTE)?.strip_prefix('/')?;
+    let (origin, rest) = path.split_once('/')?;
+    let name = rest.rsplit('/').next()?;
+    let name = name.rsplit_once(" [").map_or(name, |(name, _)| name);
+    Some((origin.parse().ok()?, name))
+}
+
 /// Offers by their ids, in no order.
 pub async fn offered(pool: &PgPool, ids: &[Uuid]) -> Result<Vec<Offered>> {
     let rows = sqlx::query!(
@@ -719,8 +729,12 @@ mod tests {
         assert_eq!(root, format!("{REMOTE}/{origin}/Heat (1995)"));
         assert!(path.starts_with(&format!("{root}/Heat (1995) [")));
         assert!(path.ends_with(&format!("[{}].mkv", Uuid::from_u128(7))));
+        assert_eq!(named(&path), Some((origin, "Heat (1995)")));
+        assert_eq!(named(&root), Some((origin, "Heat (1995)")));
         let (_, path) = path_of(origin, "The Wire", None, &offer(Some((1, 2))));
         assert!(path.contains("/Season 01/The Wire S01E02 ["));
+        assert_eq!(named(&path), Some((origin, "The Wire S01E02")));
+        assert_eq!(named("/media/Films/Heat (1995) [x]/Heat.mkv"), None);
         let mut odd = offer(None);
         for kind in ["../x", "", "MKV", "far too long"] {
             odd.release.container = Some(kind.into());

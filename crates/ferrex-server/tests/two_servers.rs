@@ -449,7 +449,8 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
         ("Dune", false, ann.films)
     );
 
-    // Ann sees that somebody has watched, and not who.
+    // Ann sees that somebody watches, and not who. The player has all that it
+    // asked for, and nobody knows yet whether it wants more.
     let path = at(shares::USE, share.id);
     let mut used = Use::default();
     for _ in 0..100 {
@@ -470,9 +471,9 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
     let often = often.map(|one| (&*one.title.title, one.times));
     assert_eq!(often.collect::<Vec<_>>(), [("Dune", 1)]);
     let who = used.viewers.iter().map(|one| (one.plays, one.now));
-    assert_eq!(who.collect::<Vec<_>>(), [(1, false)]);
+    assert_eq!(who.collect::<Vec<_>>(), [(1, true)]);
     assert_eq!((used.films, used.series), (Some(1), Some(0)));
-    assert!(used.now.is_empty(), "{:?}", used.now);
+    assert_eq!(used.now.len(), 1, "{:?}", used.now);
     let shown = serde_json::to_string(&used)?;
     assert!(!shown.contains("dora"));
     assert!(!shown.contains(&ben.viewer.0.to_string()));
@@ -520,16 +521,17 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
     assert_eq!(used.now[0].alias, used.viewers[0].alias);
     assert!(used.viewers[0].now);
     drop(playing);
+
+    // Dora is in the middle of it when Ann ends the share. Her stream from
+    // before takes a moment to end.
+    let mut playing = ben.part(file, "bytes=0-").await?;
+    playing.chunk().await?.context("nothing arrives")?;
     for _ in 0..100 {
-        if ann.share().await?.streams_in_use == 0 {
+        if ann.share().await?.streams_in_use == 1 {
             break;
         }
         sleep(Duration::from_millis(50)).await;
     }
-
-    // Dora is in the middle of it when Ann ends the share.
-    let mut playing = ben.part(file, "bytes=0-").await?;
-    playing.chunk().await?.context("nothing arrives")?;
     assert_eq!(ann.share().await?.streams_in_use, 1);
     let path = at(shares::SHARE, share.id);
     let _: Vec<Share> = ann.ask(Method::DELETE, &path, json!(null)).await?;
@@ -542,6 +544,18 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
     };
     let rest = timeout(Duration::from_secs(30), rest).await?;
     assert!(rest < 29_000_000, "{rest} bytes after the end");
+    // Nobody can watch it any more, so nobody counts as if they did.
+    let path = at(shares::USE, share.id);
+    let mut now = used.now;
+    for _ in 0..100 {
+        let used: Use = ann.ask(Method::GET, &path, json!(null)).await?;
+        now = used.now;
+        if now.is_empty() {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert!(now.is_empty(), "{now:?}");
     // Her app asks again, and is not told first that it plays.
     let refused = ben.plan(file).await;
     assert_eq!(refused.status_code(), StatusCode::UNPROCESSABLE_ENTITY);

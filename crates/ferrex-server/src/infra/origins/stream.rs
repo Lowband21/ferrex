@@ -20,9 +20,10 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-/// Parts of a body that wait for a slow player. They have some ten kilobytes
-/// each.
+/// Parts of a body that wait for a slow player, and how large one is at most.
+/// What is in memory still plays after the origin has ended the stream.
 const AHEAD: usize = 64;
+const PIECE: usize = 64 * 1024;
 /// How often to go on after a break without a single byte in between.
 const TRIES: u32 = 3;
 /// An origin can take a moment to notice that a stream has ended.
@@ -224,19 +225,18 @@ impl Pump {
         loop {
             let broken = loop {
                 match body.next().await {
-                    Some(Ok(bytes)) => {
+                    Some(Ok(mut bytes)) => {
                         // More than was asked for is not part of the answer.
                         let left = end.map_or(u64::MAX, |end| end - at);
-                        let length = bytes
-                            .len()
-                            .min(usize::try_from(left).unwrap_or(usize::MAX));
-                        at += length as u64;
+                        let left = usize::try_from(left);
+                        bytes.truncate(left.unwrap_or(usize::MAX));
+                        at += bytes.len() as u64;
                         tries = 0;
-                        let bytes = bytes.slice(..length);
-                        if !bytes.is_empty()
-                            && self.parts.send(Ok(bytes)).await.is_err()
-                        {
-                            return Ok(());
+                        while !bytes.is_empty() {
+                            let piece = bytes.split_to(bytes.len().min(PIECE));
+                            if self.parts.send(Ok(piece)).await.is_err() {
+                                return Ok(());
+                            }
                         }
                         if is_done(at) {
                             return Ok(());

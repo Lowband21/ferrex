@@ -33,7 +33,10 @@ use crate::{
     review::{Group, Verdict},
     shares::{self, Pause},
     sharing::{self, draft::Draft as Sharing},
-    sources::{self, About, draft::Draft as Source},
+    sources::{
+        self, About,
+        draft::{ANSWER, Draft as Source},
+    },
 };
 use ferrex_api_types::api::{
     routes::v1::admin::playback, types::playback::WatchingKey,
@@ -444,6 +447,9 @@ pub enum Effect {
     /// Bring the row of this setting into view, and the keyboard to its
     /// control. The page that has it is open.
     Show(String),
+    /// Bring the part of the page with this name into view. The keyboard
+    /// stays where it is.
+    Reveal(&'static str),
     /// Show what was open before, or sign out if there is nothing else.
     Leave,
 }
@@ -1254,6 +1260,11 @@ impl Desk {
         // The first time, the page has no rows before the server answers.
         if self.console.settings.view().is_some() {
             effects.extend(self.wanted.take().map(Effect::Show));
+        }
+        // In a low window, what came of a try lies below the fields.
+        let drafts = [&mut self.source, &mut self.login];
+        if drafts.into_iter().flatten().any(Source::has_news) {
+            effects.push(Effect::Reveal(ANSWER));
         }
         effects
     }

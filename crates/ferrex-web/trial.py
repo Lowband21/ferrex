@@ -55,7 +55,7 @@ OUT_OF_REACH = """() => {
 }"""
 # Whatever is wider than its place although nothing says that it goes on there.
 TOO_WIDE = """() => {
-    const meant = ".rail, .tabs, .tiles, .states, .across, .groups .scroll";
+    const meant = ".rail, .tabs:not(.sources *), .tiles, .states, .across, .groups .scroll";
     const all = [...document.querySelectorAll("body *")].filter(one => !one.matches(meant));
     const moves = one => ["auto", "scroll"].includes(getComputedStyle(one).overflowX);
     const wide = all.filter(one => one.scrollWidth > one.clientWidth + 1 && moves(one));
@@ -128,6 +128,12 @@ SEEN = """one => {
     }
     return null;
 }"""
+# Whether all of something can be seen at the moment, down to its last line.
+WHOLE = f"""one => {{
+    const seen = ({SEEN})(one);
+    const {{ left, bottom, height }} = one.getBoundingClientRect();
+    return seen && seen[3] > height - 1 && one.contains(document.elementFromPoint(left + 24, bottom - 3));
+}}"""
 # What Tab has to lead to, in this order, by its names. That is not what the details cover, and
 # as in the console an edge that they leave does not count. The page keeps the list, what has
 # the keyboard, and how far everything is scrolled.
@@ -1181,6 +1187,10 @@ def sources(page, server, pictures, engine):
     album.keep_all("sources")
     rows.get_by_role("button", name="North TV").click()
     album.keep_all("source")
+    main.get_by_role("radio", name="Series 1,120").click()
+    main.get_by_text("On their way").scroll_into_view_if_needed()
+    album.keep("source-series")
+    main.get_by_role("radio", name="Films 12,340").click()
     main.get_by_role("button", name="Look again", exact=True).click()
     changed(page, server, "POST", "/refresh")
     turn = main.get_by_role("switch", name="North TV")
@@ -1307,12 +1317,33 @@ def sources(page, server, pictures, engine):
     # The link that a provider hands out is enough for a new one.
     link = "http://films.example.org:8080/get.php?username=anna&password=secret"
     choose(page, "Add")
+    # Where the fields take all the room, what is wrong with them comes into view by itself.
+    answer = page.locator("[id='source:answer']")
+    for name, area in [("phone", PHONE), ("low", LOW)]:
+        page.set_viewport_size(area)
+        choose(page, "Try it")
+        expect(answer).to_have_text("Something is missing. Enter its address.")
+        page.wait_for_function(WHOLE, arg=answer.element_handle())
+        album.keep(f"source-missing-{name}")
+    page.set_viewport_size(USUAL)
     write(page, "Address", link)
     expect(main.get_by_label("Name", exact=True)).to_have_value("films.example.org")
     choose(page, "Try it")
     expect(main.get_by_text("It works. 6,210 films, 435 series, 2 streams at once")).to_be_visible()
     method, path, body = server.changes[-1]
     assert (method, path, body["address"]) == ("POST", f"{SOURCES}/try", link), path
+    # Whoever pastes it sees the password go where nobody can read it.
+    address = main.get_by_label("Address", exact=True)
+    address.fill("")
+    address.fill(link)
+    expect(address).to_have_value("http://films.example.org:8080")
+    expect(main.get_by_label("User name", exact=True)).to_have_value("anna")
+    expect(main.get_by_label("Password", exact=True)).to_have_value("secret")
+    choose(page, "Try it")
+    expect(main.get_by_text("It works. 6,210 films, 435 series, 2 streams at once")).to_be_visible()
+    method, path, body = server.changes[-1]
+    words = [body[name] for name in ("address", "user", "password")]
+    assert words == ["http://films.example.org:8080", "anna", "secret"], words
     album.keep_all("source-new")
     choose(page, "Connect")
     heard(page, "Film shelf is connected")

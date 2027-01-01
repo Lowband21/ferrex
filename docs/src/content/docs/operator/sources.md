@@ -20,7 +20,7 @@ Players talk to your server alone. It signs in to the source, fetches the video 
 ## Connect a provider
 
 1. Open the [console](/operator/console/) and choose **Sources → Add**.
-2. Enter the **Address**, the **User name** and the **Password**. You can also paste the whole link that your provider gave you.
+2. Enter the **Address**, the **User name** and the **Password**. If your provider gave you one long link, paste it as the address. Ferrex takes the other two out of it.
 3. Choose **Try it**. Ferrex signs in and says what the provider has and how many streams the login allows at once.
 4. Check its **Name** and choose **Connect**. People see this name when something plays from there.
 
@@ -80,7 +80,7 @@ If their server gets another address later, ask for a new invitation and use it 
 - Only files on your own server can be shared, and never from a private library. What comes from another source or was recorded from television is not yours to pass on.
 - You see what was watched and when, by names that the other server made up. It never tells you who they are, and your friend never learns where your files are.
 - If as many people have watched as you allow, choose **Free** beside one of them to make room for another.
-- Switch a share off to stop it for a while. **End it** is for good: running films stop at once, and your titles leave the other server's libraries. To share again later, choose **Invite again**. It goes on with the choices that your friend had made.
+- Switch a share off to stop it for a while. **End it** is for good: nothing more leaves your server, and your titles leave the other server's libraries. A film that is running stops once its player has used up what it has loaded. To share again later, choose **Invite again**. It goes on with the choices that your friend had made.
 
 ## What viewers notice
 
@@ -98,7 +98,7 @@ Two things need the whole file on your server and are left out for titles from e
 
 | What it says | What to do |
 | --- | --- |
-| It does not answer | Check the address and whether the other system is running. Ferrex tries again by itself. If a friend's server has moved, ask for a new invitation. |
+| It does not answer | Check the address and whether the other system is running. Ferrex asks again every few minutes, and catches up with the catalogue once it is back. If a friend's server has moved, ask for a new invitation. |
 | It refuses the user name and the password | Enter the new password there and choose **Try and save**. This also happens after you restore a backup on another machine, because [backups](/operator/backups/) hold no key for these logins. |
 | Every stream is in use | Wait until somebody stops, or ask the provider for more streams. |
 | The access has ended | Renew the login with the provider, or ask your friend for a new invitation. |

@@ -478,6 +478,16 @@ fn show(control: &Element) {
     control.scroll_into_view_with_scroll_into_view_options(&way);
 }
 
+/// Brings a part of the page into view, which may not be drawn yet. Until then
+/// there may still be the one that it takes the place of.
+pub async fn reveal(part: &str) {
+    sleep(25).await;
+    until(|| find(part).is_some()).await;
+    if let Some(part) = find(part) {
+        show(&part);
+    }
+}
+
 /// Brings all of a button into view that somebody pressed on the part of it
 /// that was there.
 pub fn show_pressed(event: &dioxus::events::MouseEvent) {

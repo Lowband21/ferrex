@@ -1274,6 +1274,7 @@ mod tests {
                     | Effect::Copy(_)
                     | Effect::Browse(_)
                     | Effect::Show(_)
+                    | Effect::Reveal(_)
                     | Effect::Leave => continue,
                 };
                 assert!(

@@ -346,6 +346,8 @@ pub struct Numbers {
     pub unclear: i64,
     /// Decided one by one.
     pub decided: i64,
+    /// On the way into a library.
+    pub soon: i64,
 }
 
 /// Counts what [`page`] would show, and all of its states.
@@ -363,7 +365,10 @@ pub async fn numbers(
                count(*) FILTER (
                    WHERE seen.unclear AND seen.library IS NULL) AS "unclear!",
                count(*) FILTER (
-                   WHERE (seen.offer).verdict IS NOT NULL) AS "decided!"
+                   WHERE (seen.offer).verdict IS NOT NULL) AS "decided!",
+               count(*) FILTER (
+                   WHERE seen.wanted AND NOT seen.unclear
+                     AND seen.library IS NULL) AS "soon!"
         FROM ferrex.origin_standing($1, $2) seen
         WHERE (seen.offer).kind = CASE WHEN $3 THEN 'series' ELSE 'film' END
           AND ($4::text IS NULL OR (seen.offer).title ILIKE $4)
@@ -377,6 +382,42 @@ pub async fn numbers(
     )
     .fetch_one(pool)
     .await?)
+}
+
+/// The same for all films at once, and for all series.
+pub async fn numbers_of_all(
+    pool: &PgPool,
+    origin: Uuid,
+    rules: &[Rule],
+) -> Result<[Numbers; 2]> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT (seen.offer).kind = 'series' AS "is_series!", count(*) AS "all!",
+               count(*) FILTER (WHERE seen.library IS NOT NULL) AS "taken!",
+               count(*) FILTER (
+                   WHERE seen.unclear AND seen.library IS NULL) AS "unclear!",
+               count(*) FILTER (
+                   WHERE (seen.offer).verdict IS NOT NULL) AS "decided!",
+               count(*) FILTER (
+                   WHERE seen.wanted AND NOT seen.unclear
+                     AND seen.library IS NULL) AS "soon!"
+        FROM ferrex.origin_standing($1, $2) seen
+        GROUP BY 1
+        "#,
+        origin,
+        told(rules),
+    );
+    let mut all = [Numbers::default(); 2];
+    for row in rows.fetch_all(pool).await? {
+        all[usize::from(row.is_series)] = Numbers {
+            all: row.all,
+            taken: row.taken,
+            unclear: row.unclear,
+            decided: row.decided,
+            soon: row.soon,
+        };
+    }
+    Ok(all)
 }
 
 /// Every title that a question is about, for a decision about all of them.
@@ -423,6 +464,8 @@ pub struct Counted {
     pub taken: i64,
     /// Waiting for somebody to say which title it is.
     pub unclear: i64,
+    /// On the way into a library.
+    pub soon: i64,
 }
 
 /// The sections of an origin, in its own order.
@@ -438,7 +481,10 @@ pub async fn sections(
                    count(*) AS many,
                    count(*) FILTER (WHERE seen.library IS NOT NULL) AS taken,
                    count(*) FILTER (
-                       WHERE seen.unclear AND seen.library IS NULL) AS unclear
+                       WHERE seen.unclear AND seen.library IS NULL) AS unclear,
+                   count(*) FILTER (
+                       WHERE seen.wanted AND NOT seen.unclear
+                         AND seen.library IS NULL) AS soon
             FROM ferrex.origin_standing($1, $2) seen
             CROSS JOIN LATERAL unnest((seen.offer).sections) AS listed(under)
             GROUP BY 1, 2
@@ -446,7 +492,8 @@ pub async fn sections(
         SELECT section.key, section.holds, section.name,
                coalesce(titles.many, 0) AS "many!",
                coalesce(titles.taken, 0) AS "taken!",
-               coalesce(titles.unclear, 0) AS "unclear!"
+               coalesce(titles.unclear, 0) AS "unclear!",
+               coalesce(titles.soon, 0) AS "soon!"
         FROM ferrex.origin_sections section
         LEFT JOIN titles ON titles.key = section.key
          AND titles.kind = CASE section.holds WHEN 'films' THEN 'film'
@@ -471,6 +518,7 @@ pub async fn sections(
             titles: row.many,
             taken: row.taken,
             unclear: row.unclear,
+            soon: row.soon,
         })
         .collect())
 }

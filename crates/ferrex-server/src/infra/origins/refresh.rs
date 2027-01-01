@@ -4,7 +4,7 @@
 //! This only changes what administrators see of a catalogue. A look that does
 //! not get to its end withdraws nothing, unless a friend has ended the share.
 
-use super::{GetError, Origins, lock, take};
+use super::{GetError, Origins, TROUBLE, lock, take};
 use crate::infra::app_state::AppState;
 use chrono::{DateTime, TimeDelta, Utc};
 use ferrex_core::{
@@ -109,6 +109,7 @@ impl Origins {
         }
         all.insert(id, running.clone());
         drop(all);
+        lock(&self.0.early).remove(&id);
         let origins = self.clone();
         tokio::spawn(async move {
             // Even a panic must not leave it running for ever.
@@ -120,15 +121,42 @@ impl Origins {
         true
     }
 
+    /// Looks through a catalogue if it is time for that. One that is back
+    /// gets its turn right away, but only once: if what it lists still breaks
+    /// off, the next time comes as after every look that failed.
+    async fn look_in_time(
+        &self,
+        origin: &Origin,
+        stop: &CancellationToken,
+    ) -> Result<bool, MediaError> {
+        let id = origin.id;
+        let last = refreshes::newest(self.pool(), id, 1).await?.pop();
+        let is_due = |last| next_look(origin, last) <= Utc::now();
+        if last.as_ref().is_none_or(is_due) {
+            self.refresh(id, stop);
+            return Ok(true);
+        }
+        let is_back = last.is_some_and(|last| is_back(origin, &last));
+        let looks = is_back && !lock(&self.0.early).contains(&id);
+        if looks && self.refresh(id, stop) {
+            lock(&self.0.early).insert(id);
+        }
+        Ok(looks)
+    }
+
     /// Asks an origin that did not answer whether it is there again. That is a
-    /// single request, which leaves its catalogue as it is.
+    /// single request. Its catalogue gets a look only if the last one failed.
     async fn ask_again(&self, id: Uuid) -> Result<(), MediaError> {
         let asked = async {
             let connection = self.get(id).await?;
             Ok::<_, GetError>(connection.provider().account().await?)
         };
         match asked.await {
-            Ok(account) => self.note(id, Ok(&account)).await,
+            Ok(account) => {
+                self.note(id, Ok(&account)).await?;
+                self.changed();
+                Ok(())
+            }
             Err(GetError::Source(error)) => self.note(id, Err(&error)).await,
             Err(GetError::Store(error)) => Err(error),
             Err(error) => {
@@ -298,10 +326,7 @@ async fn look_after(
         if !origin.enabled {
             continue;
         }
-        let looks = is_due(pool, &origin).await?;
-        if looks {
-            origins.refresh(origin.id, stop);
-        }
+        let looks = origins.look_in_time(&origin, stop).await?;
         let asks = !looks && is_away(&origin) && !origins.rests(origin.id);
         // A slow origin keeps nobody else waiting.
         let (state, stop) = (state.clone(), stop.clone());
@@ -325,12 +350,12 @@ fn is_away(origin: &Origin) -> bool {
     trouble.is_some_and(|(code, _)| code == SourceError::Unreachable.code())
 }
 
-async fn is_due(
-    pool: &sqlx::PgPool,
-    origin: &Origin,
-) -> Result<bool, MediaError> {
-    let last = refreshes::newest(pool, origin.id, 1).await?.pop();
-    Ok(last.is_none_or(|last| next_look(origin, &last) <= Utc::now()))
+/// Whether an origin has answered since it kept the `last` look from its end.
+fn is_back(origin: &Origin, last: &Refresh) -> bool {
+    let Some(Ended::Failed(why)) = &last.result else {
+        return false;
+    };
+    origin.trouble.is_none() && TROUBLE.iter().any(|one| one.code() == why)
 }
 
 /// When somebody looks through an origin again after the `last` time, unless

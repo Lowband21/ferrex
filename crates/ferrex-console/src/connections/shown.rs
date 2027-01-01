@@ -759,7 +759,7 @@ mod tests {
         ];
         assert_eq!(said(Part::Program), programs);
         assert_eq!(said(Part::Target)[1].1, Mood::Wrong);
-        assert_eq!(said(Part::Key)[0], quiet("Homepage", "Now"));
+        assert_eq!(said(Part::Key)[0], quiet("Homepage", "Just now"));
         for key in &all.keys {
             assert_eq!(key.trouble().is_some(), key.problem.is_some());
         }
