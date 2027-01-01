@@ -19,7 +19,7 @@ Players talk to your server alone. It signs in to the source, fetches the video 
 
 ## Connect a provider
 
-1. Open the [console](/operator/console/) and choose **Sources → Add**.
+1. Open the [console](/operator/console/), choose **Sources** and then **Connect it** under **A provider**. If there are sources or shares already, choose **Add** instead.
 2. Enter the **Address**, the **User name** and the **Password**. If your provider gave you one long link, paste it as the address. Ferrex takes the other two out of it.
 3. Choose **Try it**. Ferrex signs in and says what the provider has and how many streams the login allows at once.
 4. Check its **Name** and choose **Connect**. People see this name when something plays from there.
@@ -68,12 +68,12 @@ Your friend looks after their own server, and you after yours. You decide what t
 
 Before you begin, turn on [direct remote access](/operator/direct-remote-access/) and check that your server can be reached from outside.
 
-1. Choose **Sources → Share**. Enter who it is for and choose libraries, collections or single titles. You can also leave out single titles of a library. The page shows what your friend will see.
+1. Choose **Sources** and then **Share with a friend**. If there are sources or shares already, choose **Share** beside **Shared with** instead. Enter who it is for and choose libraries, collections or single titles. You can also leave out single titles of a library. The page shows what your friend will see.
 2. Set the limits: how many streams at once, how many different people, the largest picture and the last day.
 3. Choose **Make the invitation** and send the link to your friend privately. It works once, within a week, and nobody can see it again.
 4. When they have used it, both of you see six digits. Compare them on the phone. Only if they are the same is nobody in between, so let your friend in then and not before.
 
-If you have got an invitation, choose **Sources → Add → Friend's server** and paste it. After your friend has let you in, the server is a source like any other: nothing gets into your libraries before you choose it. With **Change** you can give it another name, or use fewer streams than your friend allows.
+If you have got an invitation, choose **Sources → Use the invitation** and paste it. If there are sources or shares already, choose **Add → Friend's server** instead. After your friend has let you in, the server is a source like any other: nothing gets into your libraries before you choose it. With **Change** you can give it another name, or use fewer streams than your friend allows.
 
 If their server gets another address later, ask for a new invitation and use it in the same way. It renews the connection, and everything that you have chosen stays.
 
