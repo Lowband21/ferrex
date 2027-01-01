@@ -28,7 +28,7 @@ use ferrex_sources::{
 use sqlx::PgPool;
 use std::time::{Duration, Instant};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -82,8 +82,11 @@ struct Inner {
     early: Mutex<HashSet<Uuid>>,
     /// Titles that somebody counted before the first look through an origin.
     counted: Mutex<HashMap<Uuid, i64>>,
-    /// Origins whose titles somebody takes in now.
-    taking: Mutex<HashSet<Uuid>>,
+    /// Origins whose titles somebody takes in now, and whether something has
+    /// changed since that began.
+    taking: Mutex<HashMap<Uuid, bool>>,
+    /// Titles of an origin that somebody has decided about one by one.
+    picked: Mutex<HashMap<Uuid, VecDeque<Uuid>>>,
     /// Whoever finds out where a title belongs has a turn until it is there.
     storing: tokio::sync::Mutex<()>,
     /// When something last went wrong with an origin as a whole.
@@ -182,6 +185,7 @@ impl Origins {
             early: Mutex::default(),
             counted: Mutex::default(),
             taking: Mutex::default(),
+            picked: Mutex::default(),
             storing: tokio::sync::Mutex::default(),
             failed: Mutex::default(),
             changed: Notify::new(),
@@ -197,9 +201,21 @@ impl Origins {
         &self.0.pool
     }
 
-    /// Lets the background see to what somebody has just changed.
+    /// Lets the background see to what somebody has just changed. If titles
+    /// come in now, that ends after the current one, and begins again with
+    /// what counts from now on.
     pub fn changed(&self) {
+        for has_changed in lock(&self.0.taking).values_mut() {
+            *has_changed = true;
+        }
         self.0.changed.notify_one();
+    }
+
+    /// The same after somebody has decided about single titles of an origin.
+    /// They wait for these, so these come before all others.
+    pub fn picked(&self, id: Uuid, offers: &[Uuid]) {
+        lock(&self.0.picked).entry(id).or_default().extend(offers);
+        self.changed();
     }
 
     /// The connection for somebody who wants a stream, if they may have one.

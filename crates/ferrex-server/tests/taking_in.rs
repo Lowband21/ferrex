@@ -1,7 +1,7 @@
 //! Titles of a provider come into the library, join what is there, and leave
 //! again without taking anybody's history along.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use axum::http::Method;
 use ferrex_console::{
     libraries::{How, Kind, LIBRARIES, LIBRARY, Libraries, Library},
@@ -22,7 +22,10 @@ use ferrex_core::{
     database::catalog_projection::{publish, stage_next},
 };
 use ferrex_model::{MediaID, SeriesID};
-use ferrex_server::infra::origins::take::{Taken, round};
+use ferrex_server::infra::origins::{
+    refresh::watch,
+    take::{Taken, round},
+};
 use provider::{PASSWORD, Provider, USER};
 use scanned::{Scanned, film};
 use serde::de::DeserializeOwned;
@@ -1206,5 +1209,102 @@ async fn a_library_can_do_without_a_folder(pool: PgPool) -> Result<()> {
     let _: Value = house.send(Method::PUT, &path, rules).await?;
     assert_eq!(house.take(origin).await?.added, 1);
     assert_eq!(house.id_of(DUNE).await?, film);
+    Ok(())
+}
+
+/// Waits until something is so. If it never is, `what` tells what that was.
+async fn until(what: &str, so: impl AsyncFn() -> Result<bool>) -> Result<()> {
+    for _ in 0..1200 {
+        if so().await? {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    bail!("not even after a minute: {what}")
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn what_somebody_decides_comes_before_all_the_rest(
+    pool: PgPool,
+) -> Result<()> {
+    let house = Scanned::open(
+        &pool,
+        &[(Kind::Films, &["1917 (2019)/1917 (2019).mkv"])],
+    )
+    .await?;
+    house.rest().await?;
+    let provider = Provider::start().await;
+    let film = |key: u32, name: &'static str, section: u32, tmdb: i64| {
+        (key, name, section, Some(tmdb as u64))
+    };
+    let mut films = vec![
+        film(1, "Dune (1984)", 1, DUNE),
+        film(2, "Blade Runner (1982)", 1, BLADE_RUNNER),
+        film(3, "Arrival (2016)", 1, ARRIVAL),
+        film(4, "Rocky (1976)", 2, ROCKY),
+    ];
+    provider.films(&films);
+    let origin = house.connect(&provider).await?;
+    assert_eq!(house.take(origin).await?, Taken::default(), "no rules yet");
+    let offer: Uuid = sqlx::query_scalar(
+        "SELECT id FROM ferrex.origin_offers WHERE key = '4'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let put = async |path: &str, what: Value| -> Result<()> {
+        let path = path.replace("{id}", &origin.to_string());
+        let path = path.replace("{offer}", &offer.to_string());
+        let _: Value = house.send(Method::PUT, &path, what).await?;
+        Ok(())
+    };
+    let asked = |film: i64| {
+        let all = house.tmdb.asked.lock().unwrap();
+        all.iter().position(|one| *one == format!("/movie/{film}"))
+    };
+    let stop = CancellationToken::new();
+    let _ends = stop.clone().drop_guard();
+    tokio::spawn(watch(house.console.state.clone(), stop.clone()));
+
+    // A rule takes three films. Nobody has answered about the first one yet
+    // when somebody picks another film.
+    let silence = house.tmdb.silence.lock().await;
+    let rule = json!({
+        "series": false, "library": house.libraries[0], "sections": ["1"],
+    });
+    put(origins::RULES, json!([rule])).await?;
+    until("somebody asks about the first film", async || {
+        Ok(asked(DUNE).is_some())
+    })
+    .await?;
+    put(origins::OFFER, json!({ "take": true })).await?;
+    drop(silence);
+    let all = [BLADE_RUNNER, DUNE, ROCKY, ARRIVAL].map(|film| (film, false));
+    let all = [&all[..], &[(NINETEEN, true)]].concat();
+    until("all films are there", async || {
+        Ok(house.films().await? == all)
+    })
+    .await?;
+    assert!(asked(DUNE) < asked(ROCKY), "it was on its way already");
+    assert!(asked(ROCKY) < asked(BLADE_RUNNER), "somebody waits for it");
+
+    // The rule brings in two more. Then nobody wants any of them, and the
+    // second one does not come first and go again.
+    films.push(film(5, "The Fall (2006)", 1, THE_FALL));
+    films.push(film(6, "Blade Runner 2049 (2017)", 1, BLADE_RUNNER_2049));
+    provider.films(&films);
+    let silence = house.tmdb.silence.lock().await;
+    house.console.state.origins().refresh(origin, &stop);
+    until("somebody asks about the next film", async || {
+        Ok(asked(THE_FALL).is_some())
+    })
+    .await?;
+    put(origins::RULES, json!([])).await?;
+    drop(silence);
+    let picked = [(ROCKY, false), (NINETEEN, true)];
+    until("the others are gone", async || {
+        Ok(house.films().await? == picked)
+    })
+    .await?;
+    assert_eq!(asked(BLADE_RUNNER_2049), None);
     Ok(())
 }

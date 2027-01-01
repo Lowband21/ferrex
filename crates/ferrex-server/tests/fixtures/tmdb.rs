@@ -80,6 +80,8 @@ pub struct Tmdb {
     pub extra: Mutex<HashMap<String, Value>>,
     /// The only key that it accepts.
     pub key: Mutex<&'static str>,
+    /// Whoever holds this keeps all others waiting for their answers.
+    pub silence: tokio::sync::Mutex<()>,
 }
 
 type Here = State<Arc<Tmdb>>;
@@ -90,6 +92,7 @@ pub async fn open(provider: &TmdbApiProvider) -> Result<Arc<Tmdb>> {
         asked: Mutex::default(),
         extra: Mutex::default(),
         key: Mutex::new(KEY),
+        silence: tokio::sync::Mutex::default(),
     });
     let router = Router::new()
         .route("/search/{kind}", get(search))
@@ -128,7 +131,9 @@ async fn key(
 ) -> Response {
     let accepted = *tmdb.key.lock().unwrap();
     if query.get("api_key").is_some_and(|key| key == accepted) {
-        return next.run(request).await;
+        let answer = next.run(request).await;
+        drop(tmdb.silence.lock().await);
+        return answer;
     }
     let what = format!("refused {}", request.uri().path());
     tmdb.asked.lock().unwrap().push(what);

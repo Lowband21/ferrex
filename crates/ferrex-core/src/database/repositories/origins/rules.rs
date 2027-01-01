@@ -177,12 +177,21 @@ pub struct Take {
     pub library: LibraryId,
 }
 
+/// Which of the titles that belong in the library somebody asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Titles {
+    All,
+    /// Those that still need something: films without a file or with one under
+    /// another title, and series of which there is no episode or whose
+    /// episodes nobody has read since the origin changed them. What waits for
+    /// somebody to say who it is needs nothing.
+    Open,
+    /// This one, if it still needs something.
+    Only(Uuid),
+}
+
 /// Films or series that belong in the library: what somebody picked, and what
-/// a rule takes. `after` is the last one of the page before. With `open` only
-/// those that still need something: films without a file or with one under
-/// another title, and series of which there is no episode or whose episodes
-/// nobody has read since the origin changed them. What waits for somebody to
-/// say who it is needs nothing.
+/// a rule takes. `after` is the last one of the page before.
 ///
 /// What was picked without any rule goes where the first rule for its kind
 /// would put it.
@@ -190,7 +199,7 @@ pub async fn taken(
     pool: &PgPool,
     origin: Uuid,
     which: Which,
-    open: bool,
+    titles: Titles,
     after: Option<Uuid>,
     limit: i64,
 ) -> Result<Vec<Take>> {
@@ -198,6 +207,11 @@ pub async fn taken(
         Which::Films => ("film", "films"),
         Which::Series => ("series", "series"),
         Which::EpisodesOf(_) => return Ok(Vec::new()),
+    };
+    let open = titles != Titles::All;
+    let only = match titles {
+        Titles::Only(offer) => Some(offer),
+        Titles::All | Titles::Open => None,
     };
     let rows = sqlx::query!(
         r#"
@@ -217,6 +231,7 @@ pub async fn taken(
           AND offer.withdrawn_at IS NULL
           AND offer.verdict IS DISTINCT FROM 'leave'
           AND ($4::uuid IS NULL OR offer.id > $4)
+          AND ($7::uuid IS NULL OR offer.id = $7)
           AND (NOT $6 OR offer.matched IN ('open', 'renamed') OR (
               offer.matched IN ('found', 'chosen') AND CASE $2
               WHEN 'film' THEN NOT EXISTS (
@@ -244,6 +259,7 @@ pub async fn taken(
         after,
         limit,
         open,
+        only,
     );
     let rows = rows.fetch_all(pool).await?.into_iter();
     Ok(rows

@@ -171,7 +171,10 @@ struct Done(Origins, Uuid);
 
 impl Drop for Done {
     fn drop(&mut self) {
-        lock(&self.0.0.refreshing).remove(&self.1);
+        let mut refreshing = lock(&self.0.0.refreshing);
+        refreshing.remove(&self.1);
+        // Before anybody can see that it is over, so that this does not end
+        // what they begin then.
         self.0.changed();
     }
 }

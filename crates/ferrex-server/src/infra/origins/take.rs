@@ -10,7 +10,7 @@ use ferrex_core::{
     database::repositories::origins::{
         self, Kind, doubts,
         offers::{self, Which},
-        rules::{self, Take},
+        rules::{self, Take, Titles},
         taken::{self, Offered},
     },
     domain::scan::{
@@ -29,7 +29,10 @@ use ferrex_sources::{
     offer::{Claims, SectionOf},
     provider::Details,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::Arc,
+};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -67,20 +70,27 @@ enum Failure {
     Source(#[from] SourceError),
     #[error(transparent)]
     Store(#[from] MediaError),
+    #[error(transparent)]
+    Outdated(#[from] Outdated),
 }
 
+/// What a round goes by no longer counts. The next one begins at once.
+#[derive(Debug, thiserror::Error)]
+#[error("something has changed")]
+struct Outdated;
+
 /// Takes in what is wanted of an origin and takes out what is not. Only one
-/// round for each origin goes on at a time.
+/// round for each origin goes on at a time. It ends early if something changes
+/// meanwhile, and the background begins the next one at once.
 pub async fn round(
     state: &AppState,
     origin: Uuid,
     stop: &CancellationToken,
 ) -> Result<Taken, MediaError> {
     let origins = state.origins();
-    if !lock(&origins.0.taking).insert(origin) {
+    let Some(turn) = Turn::begin(origins, origin) else {
         return Ok(Taken::default());
-    }
-    let done = Done(origins.clone(), origin);
+    };
     let known = origins::find(origins.pool(), origin).await?;
     let round = Round {
         origins,
@@ -99,7 +109,7 @@ pub async fn round(
             biased;
             () = stop.cancelled() => {}
             done = round.take(&mut all) => match done {
-                Ok(()) => {}
+                Ok(()) | Err(Failure::Outdated(_)) => {}
                 Err(Failure::Store(error)) => return Err(error),
                 Err(Failure::Source(error)) => {
                     origins.note(origin, Err(&error)).await?;
@@ -113,9 +123,9 @@ pub async fn round(
     if all != Taken::default() {
         info!(%origin, ?all, "took titles from a source");
     }
-    drop(done);
+    drop(turn);
     if all.settled > 0 {
-        origins.changed();
+        origins.0.changed.notify_one();
     }
     Ok(all)
 }
@@ -127,7 +137,7 @@ pub async fn look_at(state: &AppState, offer: &Offered) -> Option<Evidence> {
     match closer(state.origins(), &titles, offer).await {
         Ok(Some(evidence)) => Some(evidence),
         Ok(None) => {
-            state.origins().changed();
+            state.origins().picked(offer.origin, &[offer.id]);
             None
         }
         Err(error) => {
@@ -182,11 +192,27 @@ pub fn numbers(claims: &Claims) -> Vec<ProviderId> {
     tmdb.into_iter().chain(imdb).collect()
 }
 
-struct Done(Origins, Uuid);
+/// As long as somebody has this, nobody else takes in titles of the origin.
+struct Turn(Origins, Uuid);
 
-impl Drop for Done {
+impl Turn {
+    fn begin(origins: &Origins, origin: Uuid) -> Option<Self> {
+        let mut taking = lock(&origins.0.taking);
+        if taking.contains_key(&origin) {
+            return None;
+        }
+        taking.insert(origin, false);
+        Some(Self(origins.clone(), origin))
+    }
+}
+
+impl Drop for Turn {
     fn drop(&mut self) {
-        lock(&self.0.0.taking).remove(&self.1);
+        let origins = &self.0.0;
+        // Nobody has seen to what has changed meanwhile.
+        if lock(&origins.taking).remove(&self.1) == Some(true) {
+            origins.changed.notify_one();
+        }
     }
 }
 
@@ -202,20 +228,64 @@ struct Round<'a> {
 
 impl Round<'_> {
     async fn take(&self, all: &mut Taken) -> Result<(), Failure> {
+        self.take_picked(all).await?;
         self.reunite(all).await?;
+        let (pool, origin) = (self.origins.pool(), self.origin);
         for which in [Which::Films, Which::Series] {
             let mut after = None;
             loop {
-                let pool = self.origins.pool();
-                let page =
-                    rules::taken(pool, self.origin, which, true, after, PAGE);
+                let open = Titles::Open;
+                let page = rules::taken(pool, origin, which, open, after, PAGE);
                 let page = page.await?;
                 let Some(last) = page.last() else { break };
                 after = Some(last.offer);
-                self.take_page(which, &page, all).await?;
+                let ids: Vec<Uuid> = page.iter().map(|one| one.offer).collect();
+                let offered = taken::offered(pool, &ids).await?;
+                for take in &page {
+                    self.goes_on()?;
+                    let offer = offered.iter().find(|one| one.id == take.offer);
+                    let Some(offer) = offer else { continue };
+                    self.take_one(offer, take, all).await?;
+                }
             }
         }
         self.look_closer(all).await
+    }
+
+    /// Sees to what somebody has decided about one by one. There can be
+    /// thousands of other titles, and somebody waits for these. Each has its
+    /// turn once, and is like all others after that.
+    async fn take_picked(&self, all: &mut Taken) -> Result<(), Failure> {
+        let (pool, origin) = (self.origins.pool(), self.origin);
+        loop {
+            self.goes_on()?;
+            let picked = {
+                let mut picked = lock(&self.origins.0.picked);
+                picked.get_mut(&origin).and_then(VecDeque::pop_front)
+            };
+            let Some(picked) = picked else { return Ok(()) };
+            let Some(offer) = taken::offered(pool, &[picked]).await?.pop()
+            else {
+                continue;
+            };
+            let which = match offer.is_series {
+                true => Which::Series,
+                false => Which::Films,
+            };
+            let only = Titles::Only(picked);
+            let take = rules::taken(pool, origin, which, only, None, 1);
+            if let Some(take) = take.await?.pop() {
+                self.take_one(&offer, &take, all).await?;
+            }
+        }
+    }
+
+    /// Ends this round if something has changed since it began.
+    fn goes_on(&self) -> Result<(), Outdated> {
+        match lock(&self.origins.0.taking).get(&self.origin) {
+            Some(true) => Err(Outdated),
+            _ => Ok(()),
+        }
     }
 
     /// Finds out more about titles that nobody can be sure about, so that
@@ -225,6 +295,7 @@ impl Round<'_> {
         let rules = rules::all(pool, self.origin).await?;
         let open = doubts::open(pool, self.origin, &rules, CLOSER).await?;
         for offer in taken::offered(pool, &open).await? {
+            self.goes_on()?;
             match closer(self.origins, &self.titles, &offer).await {
                 Ok(Some(_)) => {}
                 Ok(None) => all.settled += 1,
@@ -249,6 +320,7 @@ impl Round<'_> {
         let offered = taken::offered(pool, &ids).await?;
         let known = |id: Uuid| offered.iter().find(|one| one.id == id);
         for one in &astray {
+            self.goes_on()?;
             let Some(offer) = known(one.offer) else {
                 continue;
             };
@@ -341,35 +413,30 @@ impl Round<'_> {
         Ok((root, new))
     }
 
-    async fn take_page(
+    /// Takes a film or a series in.
+    async fn take_one(
         &self,
-        which: Which,
-        page: &[Take],
+        offer: &Offered,
+        take: &Take,
         all: &mut Taken,
     ) -> Result<(), Failure> {
-        let ids: Vec<Uuid> = page.iter().map(|take| take.offer).collect();
-        let offered = taken::offered(self.origins.pool(), &ids).await?;
-        for take in page {
-            let offer = offered.iter().find(|one| one.id == take.offer);
-            let Some(offer) = offer else { continue };
-            let done = match which {
-                Which::Series => self.series(offer, take, all).await,
-                _ => self.film(offer, take, all).await,
-            };
-            match done {
-                Ok(()) => {}
-                // The origin is the matter, and not this title.
-                Err(Failure::Source(error)) if error != SourceError::Gone => {
-                    return Err(error.into());
-                }
-                Err(Failure::Get(error)) => return Err(error.into()),
-                Err(error) => {
-                    all.failed += 1;
-                    warn!(offer = %offer.id, %error, "a title was not taken in");
-                }
+        let done = match offer.is_series {
+            true => self.series(offer, take, all).await,
+            false => self.film(offer, take, all).await,
+        };
+        match done {
+            Ok(()) => Ok(()),
+            // The origin is the matter, and not this title.
+            Err(Failure::Source(error)) if error != SourceError::Gone => {
+                Err(error.into())
+            }
+            Err(Failure::Get(error)) => Err(error.into()),
+            Err(error) => {
+                all.failed += 1;
+                warn!(offer = %offer.id, %error, "a title was not taken in");
+                Ok(())
             }
         }
-        Ok(())
     }
 
     /// Who an offer is. Nobody is asked about it twice.

@@ -11,7 +11,7 @@ use ferrex_core::database::repositories::{
         doubts,
         offers::{self, Kept, Which, Withdrawn},
         overview,
-        rules::{self, Rule},
+        rules::{self, Rule, Titles},
         taken, titles, viewers,
     },
     playbacks::Viewer,
@@ -349,7 +349,8 @@ async fn rules_take_what_they_say_and_no_more(pool: PgPool) -> Result<()> {
 
     let taken = async || -> Result<Vec<String>> {
         let all =
-            rules::taken(&pool, origin, Which::Films, false, None, 100).await?;
+            rules::taken(&pool, origin, Which::Films, Titles::All, None, 100)
+                .await?;
         let ids: Vec<Uuid> = all.iter().map(|one| one.offer).collect();
         assert!(all.iter().all(|one| one.library == LibraryId(FILMS)));
         Ok(sqlx::query_scalar(
@@ -1155,7 +1156,8 @@ async fn a_catalogue_of_100000_films(pool: PgPool) -> Result<()> {
     say("the sections");
     catalogue::languages(&pool, origin).await?;
     say("the languages");
-    let some = rules::taken(&pool, origin, Which::Films, false, None, 100);
+    let some =
+        rules::taken(&pool, origin, Which::Films, Titles::All, None, 100);
     assert_eq!(some.await?.len(), 100);
     say("the next 100 titles to take in");
     let mut asked = Asked::default();

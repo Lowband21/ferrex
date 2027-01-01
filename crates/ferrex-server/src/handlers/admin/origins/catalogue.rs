@@ -518,7 +518,7 @@ pub async fn decide(
         return Err(gone());
     }
     both.commit().await?;
-    state.origins().changed();
+    state.origins().picked(id, &[offer]);
     answer(())
 }
 
@@ -562,7 +562,11 @@ pub async fn decide_many(
         .after(json!({ "titles": titles, "take": take, "search": all }));
     author.record(&mut *both, change).await?;
     both.commit().await?;
-    state.origins().changed();
+    match all {
+        // That can be thousands, and nobody has looked at each of them.
+        Some(_) => state.origins().changed(),
+        None => state.origins().picked(id, &offers),
+    }
     let titles = i64::try_from(titles).unwrap_or(i64::MAX);
     answer(Decided { titles })
 }
