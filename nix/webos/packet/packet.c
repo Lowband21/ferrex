@@ -7,6 +7,9 @@
 #include <libavcodec/avcodec.h>
 #include <libavcodec/bsf.h>
 #include <libavutil/buffer.h>
+#include <libavutil/dovi_meta.h>
+#include <libavutil/mastering_display_metadata.h>
+#include <libplacebo/utils/libav.h>
 
 #include "packet.h"
 #include "osdep/timer.h"
@@ -30,7 +33,8 @@
 int mpv_set_packet_sink(mpv_handle *ctx, size_t size,
                         const struct mpv_packet_sink *sink)
 {
-    if (!ctx || !sink || size != sizeof(*sink) || !sink->configure ||
+    if (!ctx || !sink || size != sizeof(*sink) ||
+        sink->format_size != sizeof(struct packet_format) || !sink->configure ||
         !sink->submit || !sink->event || !sink->clock || !sink->overlay)
         return MPV_ERROR_INVALID_PARAMETER;
     struct mpv_global *g = mp_client_get_global(ctx);
@@ -268,6 +272,73 @@ static const struct mp_filter_info packet_filter = {
     .destroy = destroy_decoder,
 };
 
+// Keep the CPU demux path in control. The native Matroska demuxer puts
+// colour in mp_codec_params, while lavf exports it in AVCodecParameters.
+// No decoded surface exists from which to infer these values later.
+static uint32_t scaled(double value, unsigned factor, unsigned largest)
+{
+    return isfinite(value) && value > 0 && value <= largest
+        ? (uint32_t)llround(value * factor) : 0;
+}
+
+static void video_color(struct packet_format *f, const struct mp_codec_params *c,
+                        const AVCodecParameters *par)
+{
+    if (par->color_trc == AVCOL_TRC_UNSPECIFIED)
+        f->transfer = pl_transfer_to_av(c->color.transfer);
+    if (par->color_primaries == AVCOL_PRI_UNSPECIFIED)
+        f->primaries = pl_primaries_to_av(c->color.primaries);
+    if (par->color_space == AVCOL_SPC_UNSPECIFIED)
+        f->matrix = pl_system_to_av(c->repr.sys);
+    f->full_range = par->color_range == AVCOL_RANGE_JPEG ||
+        (par->color_range == AVCOL_RANGE_UNSPECIFIED && c->repr.levels == PL_COLOR_LEVELS_FULL);
+
+    struct packet_mastering *m = &f->mastering;
+    const struct pl_hdr_metadata *hdr = &c->color.hdr;
+    const struct pl_cie_xy points[3] = {hdr->prim.red, hdr->prim.green, hdr->prim.blue};
+    for (int i = 0; i < 3; i++) {
+        m->rgb[i][0] = scaled(points[i].x, 50000, 1);
+        m->rgb[i][1] = scaled(points[i].y, 50000, 1);
+    }
+    m->white[0] = scaled(hdr->prim.white.x, 50000, 1);
+    m->white[1] = scaled(hdr->prim.white.y, 50000, 1);
+    m->luminance[0] = scaled(hdr->min_luma, 10000, 10000);
+    m->luminance[1] = scaled(hdr->max_luma, 10000, 10000);
+    m->light[0] = scaled(hdr->max_cll, 1, 65535);
+    m->light[1] = scaled(hdr->max_fall, 1, 65535);
+
+    const AVPacketSideData *side = av_packet_side_data_get(
+        par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_MASTERING_DISPLAY_METADATA);
+    if (side && side->size >= sizeof(AVMasteringDisplayMetadata)) {
+        const AVMasteringDisplayMetadata *md = (const void *)side->data;
+        if (md->has_primaries) {
+            for (int j = 0; j < 2; j++) {
+                for (int i = 0; i < 3; i++)
+                    m->rgb[i][j] = scaled(av_q2d(md->display_primaries[i][j]), 50000, 1);
+                m->white[j] = scaled(av_q2d(md->white_point[j]), 50000, 1);
+            }
+        }
+        if (md->has_luminance) {
+            m->luminance[0] = scaled(av_q2d(md->min_luminance), 10000, 10000);
+            m->luminance[1] = scaled(av_q2d(md->max_luminance), 10000, 10000);
+        }
+    }
+    side = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data,
+                                   AV_PKT_DATA_CONTENT_LIGHT_LEVEL);
+    if (side && side->size >= sizeof(AVContentLightMetadata)) {
+        const AVContentLightMetadata *light = (const void *)side->data;
+        m->light[0] = scaled(light->MaxCLL, 1, 65535);
+        m->light[1] = scaled(light->MaxFALL, 1, 65535);
+    }
+    side = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data,
+                                   AV_PKT_DATA_DOVI_CONF);
+    if (side && side->size >= sizeof(AVDOVIDecoderConfigurationRecord)) {
+        const AVDOVIDecoderConfigurationRecord *dv = (const void *)side->data;
+        f->dv_profile = dv->dv_profile;
+        f->dv_level = dv->dv_level;
+    }
+}
+
 static bool video_init(struct decoder *d, const AVCodecParameters *par)
 {
     int w = par->width, h = par->height;
@@ -344,6 +415,8 @@ static struct mp_decoder *create_decoder(struct mp_filter *parent,
         .dv_level = codec->dv_level,
         .fps = codec->fps,
     };
+    if (d->stream == PACKET_VIDEO)
+        video_color(&format, codec, par);
     if (s->configure(s->user, d->stream, &format))
         goto failed;
     d->sink = s;

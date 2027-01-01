@@ -6,6 +6,8 @@
 mod display;
 mod events;
 mod ffi;
+mod hdr;
+mod sequence;
 mod wire;
 mod worker;
 
@@ -67,6 +69,8 @@ pub struct Status {
     pub retries: u64,
     /// Picture metadata reported on the current load.
     pub picture_seen: bool,
+    /// Signal declared for the current load. This cannot confirm panel mode.
+    pub signal: Option<&'static str>,
     /// Sound metadata reported on the current load.
     pub sound_seen: bool,
     /// Hardware acknowledged end of stream.
@@ -206,6 +210,7 @@ impl Queue {
         self.status.position = None;
         self.status.playing = false;
         self.status.picture_seen = false;
+        self.status.signal = None;
         self.status.sound_seen = false;
     }
 
@@ -226,13 +231,19 @@ impl Queue {
         }
         let bytes = match stream {
             Stream::Video => {
-                self.picture.ok_or(Error::Format)?;
-                packet.data.to_vec()
+                let picture = self.picture.as_mut().ok_or(Error::Format)?;
+                if packet.key {
+                    picture.inspect(packet.data);
+                }
+                picture.signal.picture(packet.data)?
             }
             Stream::Audio => {
                 self.sound.ok_or(Error::Format)?.frame(packet.data)?
             }
         };
+        if bytes.len() > MAX_UNIT || self.used() + bytes.len() > MAX_BYTES {
+            return Err(Error::Capacity);
+        }
         let t = self.track(stream);
         let pts = packet
             .pts
@@ -416,6 +427,8 @@ mod tests {
                     transfer: 2,
                     matrix: 2,
                     vision: (0, 0),
+                    full_range: false,
+                    mastering: Default::default(),
                 })
                 .unwrap(),
             ),

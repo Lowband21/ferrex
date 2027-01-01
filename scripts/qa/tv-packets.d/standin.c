@@ -14,6 +14,7 @@ struct player {
     callback report;
     void *key;
     int tries, has_video, has_audio, started, playing, eos, frequency, ddp;
+    int hdr, profile;
     int64_t run_at, offset, end;
 };
 static void *previous;
@@ -58,6 +59,19 @@ int fx_load(struct player *p, const char *payload, callback report, void *key) {
         assert(strstr(payload, "\"audio\":\"AAC\""));
         assert(strstr(payload, "\"format\":\"adts\""));
     }
+    if (mode("dv5") || mode("dv7") || mode("dv8") ||
+        (!getenv("TV_TEST") && strstr(payload, "\"DolbyHdrInfo\""))) {
+        int is_five = mode("dv5") || (!getenv("TV_TEST") && strstr(payload, "\"profileId\":5"));
+        assert(strstr(payload, "\"DolbyHdrInfo\":"));
+        assert(strstr(payload, is_five ? "\"profileId\":5" : "\"profileId\":8"));
+        assert(strstr(payload, "\"trackType\":\"single\""));
+        assert(strstr(payload, "\"encryptionType\":\"clear\""));
+        assert(p->ddp);
+        p->profile = is_five ? 5 : 8;
+        printf("SIGNAL Dolby Vision %d, DD+\n", p->profile);
+    } else {
+        assert(!strstr(payload, "\"DolbyHdrInfo\""));
+    }
     if (mode("refused"))
         return 0;
     p->key = key;
@@ -83,12 +97,30 @@ int64_t fx_position(struct player *p) {
     p->report(0, elapsed, NULL, p->key);
     return elapsed;
 }
+int fx_hdr(struct player *p, const char *metadata) {
+    assert(p->key && !p->hdr && !p->started && !p->profile);
+    int hlg = mode("hlg") || (!getenv("TV_TEST") && strstr(metadata, "\"hdrType\":\"HLG\""));
+    assert(!getenv("TV_TEST") || hlg || mode("hdr") || mode("hdr-error"));
+    assert(strstr(metadata, hlg ? "\"hdrType\":\"HLG\"" : "\"hdrType\":\"HDR10\""));
+    assert(strstr(metadata, hlg ? "\"transferCharacteristics\":18" : "\"transferCharacteristics\":16"));
+    assert(strstr(metadata, "\"colorPrimaries\":9"));
+    assert(strstr(metadata, "\"matrixCoeffs\":9"));
+    if (!hlg) {
+        assert(strstr(metadata, "\"maxDisplayMasteringLuminance\":10000000"));
+        assert(strstr(metadata, "\"displayPrimariesX0\":34000"));
+        assert(strstr(metadata, "\"maxContentLightLevel\":1000"));
+    }
+    printf("SIGNAL %s\n", metadata);
+    p->hdr = 1;
+    return !mode("hdr-error");
+}
 int fx_control(struct player *p, int op) {
     assert(p->key);
     switch (op) {
     case 1: break;
     case 2:
         assert(p->has_video && p->has_audio && !p->playing);
+        assert(!getenv("TV_TEST") || p->hdr == (mode("hdr") || mode("hlg")));
         p->started = 1;
         p->playing = 1;
         p->run_at = ticks();
@@ -143,6 +175,18 @@ int fx_feed(struct player *p, const char *message, char *reply, size_t cap) {
     if (kind == 1) {
         assert(bytes[0] == 0 && bytes[1] == 0 &&
                (bytes[2] == 1 || (bytes[2] == 0 && bytes[3] == 1)));
+        if (p->profile) {
+            // An RPU in every generated access unit. Profile 7 input
+            // also has a type-63 unit, which must be gone after conversion.
+            int rpus = 0;
+            for (size_t i = 3; i + 2 < len; i++) {
+                if (bytes[i - 3] || bytes[i - 2] || bytes[i - 1] != 1)
+                    continue;
+                assert((bytes[i] >> 1) != 63);
+                rpus += (bytes[i] >> 1) == 62;
+            }
+            assert(rpus == 1);
+        }
         if (!p->has_video++)
             p->report(4, 0, NULL, p->key);
     } else {

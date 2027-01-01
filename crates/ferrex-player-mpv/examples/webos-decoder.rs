@@ -16,15 +16,43 @@ mod check {
     fn expected(mode: &str) -> Option<Error> {
         match mode {
             "full" | "missing" | "no-release" => Some(Error::Timeout),
-            "refused" => Some(Error::Load),
+            "refused" | "hdr-error" => Some(Error::Load),
             "lost" => Some(Error::Interrupted),
             "error" => Some(Error::Feed),
             _ => None,
         }
     }
 
+    // Only the QA executable writes metadata files. Build isolated, static
+    // examples using the crate's generator, including an actual MEL RPU.
+    fn patterns(root: &str) -> Result<(), Box<dyn StdError>> {
+        use dolby_vision::rpu::dovi_rpu::DoviRpu;
+        let dir = std::path::Path::new(root);
+        let config = Default::default();
+        let five = DoviRpu::profile5_config(&config)?;
+        let mut base = DoviRpu::profile81_config(&config)?;
+        let encode =
+            |rpu: &DoviRpu, profile: u8| -> Result<(), Box<dyn StdError>> {
+                let nal = rpu.write_hevc_unspec62_nalu()?;
+                let check = DoviRpu::parse_unspec62_nalu(&nal)?;
+                assert_eq!(check.dovi_profile, profile);
+                std::fs::write(dir.join(format!("profile{profile}.bin")), nal)?;
+                Ok(())
+            };
+        encode(&five, 5)?;
+        encode(&base, 8)?;
+        base.convert_with_mode(1u8)?;
+        encode(&base, 7)?;
+        Ok(())
+    }
+
     pub fn run() -> Result<(), Box<dyn StdError>> {
         let file = std::env::args().nth(1).ok_or("missing fixture")?;
+        if file == "--metadata" {
+            return patterns(
+                &std::env::args().nth(2).ok_or("metadata directory")?,
+            );
+        }
         let mode = std::env::var("TV_TEST").unwrap_or_default();
         let exercise = mode == "seek";
         let display = Display::open()?;

@@ -3771,6 +3771,7 @@ name = "ferrex-player-mpv"
 version = "0.1.2-alpha"
 dependencies = [
  "ash",
+ "dolby_vision",
  "libloading",
  "libmpv2-sys",
  "pkg-config",

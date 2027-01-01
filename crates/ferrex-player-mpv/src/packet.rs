@@ -47,6 +47,21 @@ pub enum Event {
     Error,
 }
 
+/// HDR mastering data in the integer units used for HEVC static metadata.
+/// Absent container fields are zero. In-band SEI is retained in the stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Mastering {
+    /// Red, green and blue xy pairs in steps of 1/50000.
+    pub rgb: [[u32; 2]; 3],
+    /// White point xy in the same units.
+    pub white: [u32; 2],
+    /// Minimum and maximum luminance in 1/10000 cd/m².
+    pub luminance: [u32; 2],
+    /// Maximum content light level and maximum frame average, in cd/m².
+    pub light: [u32; 2],
+}
+
 /// Container and codec metadata before the first packet.
 #[derive(Debug, Clone, Copy)]
 pub struct Format<'a> {
@@ -70,6 +85,10 @@ pub struct Format<'a> {
     pub matrix: i32,
     /// Dolby Vision profile and level. Zero denotes absent metadata.
     pub vision: (u8, u8),
+    /// Full-range video coding, as opposed to limited range.
+    pub full_range: bool,
+    /// Optional static metadata from the selected video track.
+    pub mastering: Mastering,
 }
 
 /// Data supplied in decode order, with seconds on the media timeline.
@@ -150,6 +169,8 @@ struct Description {
     dv_profile: c_int,
     dv_level: c_int,
     fps: f64,
+    full_range: c_int,
+    mastering: Mastering,
 }
 
 #[repr(C)]
@@ -178,6 +199,7 @@ pub(crate) struct Callbacks {
         c_int,
         c_int,
     ),
+    format_size: usize,
 }
 pub(crate) type Register =
     unsafe extern "C" fn(*mut c_void, usize, *const Callbacks) -> c_int;
@@ -211,6 +233,7 @@ impl Registration {
             event,
             clock,
             overlay,
+            format_size: size_of::<Description>(),
         });
         // SAFETY: ABI fields match packet.h. Both boxes have stable addresses
         // and move into the handle's owner on success. Failure borrows neither.
@@ -277,6 +300,8 @@ unsafe extern "C" fn configure(
                 primaries: d.primaries,
                 transfer: d.transfer,
                 matrix: d.matrix,
+                full_range: d.full_range != 0,
+                mastering: d.mastering,
                 vision: (
                     d.dv_profile.try_into().ok()?,
                     d.dv_level.try_into().ok()?,

@@ -45,6 +45,14 @@ EXPORT int fx_load(Player *p, const char *payload, Report report, void *key) noe
     }
 }
 
+EXPORT int fx_hdr(Player *p, const char *metadata) noexcept {
+    try {
+        return p->setHdrInfo(metadata) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
 EXPORT int fx_control(Player *p, int command) noexcept {
     try {
         switch (command) {

@@ -137,6 +137,7 @@ impl Decoder {
             q.status.loads += 1;
             if q.epoch == start.epoch {
                 q.plane = start.video.map(|v| (lease.key, v.size));
+                q.status.signal = start.video.map(|v| v.signal.name());
                 q.status.position = Some(start.anchor);
             }
         }
@@ -332,6 +333,7 @@ impl Decoder {
 
     fn pump(&mut self, shared: &Shared) -> Result<(), Error> {
         self.control(Control::Foreground)?;
+        let mut metadata = self.start.video.and_then(|v| v.signal.metadata());
         loop {
             let pause = {
                 let mut q = shared.get();
@@ -367,7 +369,13 @@ impl Decoder {
                 self.feed(shared)?;
                 let playable = (self.accepted[0] || self.start.video.is_none())
                     && (self.accepted[1] || self.start.audio.is_none());
-                if playable && !self.playing {
+                if self.lease.signals.loaded.load(Acquire)
+                    && let Some(message) = metadata.take()
+                    && !self.player.hdr(&message)
+                {
+                    return Err(Error::Load);
+                }
+                if playable && !self.playing && metadata.is_none() {
                     self.control(Control::Play)?;
                     self.playing = true;
                     self.started = true;

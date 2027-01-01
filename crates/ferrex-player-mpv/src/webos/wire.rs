@@ -10,6 +10,8 @@ pub(super) struct Picture {
     pub codec: &'static str,
     pub size: (u32, u32),
     fps: (u32, u32),
+    pub signal: super::hdr::Signal,
+    inspect: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +103,22 @@ impl Picture {
         } else {
             ((rate * 1001.).round() as u32, 1001)
         };
-        Ok(Self { codec, size, fps })
+        Ok(Self {
+            codec,
+            size,
+            fps,
+            signal: super::hdr::Signal::from(f)?,
+            inspect: codec == "H265"
+                && f.vision.0 == 0
+                && matches!(f.transfer, 0 | 2 | 16 | 18),
+        })
+    }
+
+    pub fn inspect(&mut self, unit: &[u8]) {
+        if self.inspect {
+            self.signal = self.signal.with_headers(unit);
+            self.inspect = false;
+        }
     }
 }
 
@@ -156,6 +173,7 @@ pub(super) fn load(
     let mut contents = json!({"provider":"Ferrex","format":"RAW","codec":{},
         "esInfo":{"seperatedPTS":true,"adaptiveResolution":true,"pauseAtDecodeTime":false,"ptsToDecode":0}});
     if let Some(v) = video {
+        v.signal.declare(&mut contents);
         contents["codec"]["video"] = json!(v.codec);
         let es = &mut contents["esInfo"];
         es["videoWidth"] = json!(v.size.0);
@@ -241,6 +259,8 @@ mod tests {
             transfer: 2,
             matrix: 2,
             vision: (0, 0),
+            full_range: false,
+            mastering: Default::default(),
         }
     }
     #[test]

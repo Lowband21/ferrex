@@ -28,6 +28,7 @@ pub(super) struct Api {
         Report,
         *mut c_void,
     ) -> c_int,
+    hdr: unsafe extern "C" fn(Handle, *const c_char) -> c_int,
     control: unsafe extern "C" fn(Handle, c_int) -> c_int,
     feed: unsafe extern "C" fn(Handle, *const c_char, *mut u8, usize) -> c_int,
     position: unsafe extern "C" fn(Handle) -> i64,
@@ -60,6 +61,7 @@ impl Api {
                 close: *image.get(b"fx_close\0")?,
                 create: *image.get(b"fx_new\0")?,
                 load: *image.get(b"fx_load\0")?,
+                hdr: *image.get(b"fx_hdr\0")?,
                 control: *image.get(b"fx_control\0")?,
                 feed: *image.get(b"fx_feed\0")?,
                 position: *image.get(b"fx_position\0")?,
@@ -105,6 +107,11 @@ impl Player {
                 std::ptr::without_provenance_mut(key),
             ) == 1
         }
+    }
+    pub fn hdr(&mut self, metadata: &CStr) -> bool {
+        // SAFETY: just like Load, the synchronous call borrows a terminated
+        // JSON string. Only the decoder's owner can invoke it.
+        unsafe { (self.api.hdr)(self.handle, metadata.as_ptr()) == 1 }
     }
     pub fn control(&mut self, command: Control) -> bool {
         // SAFETY: all access to the live handle is serialized by its owner.

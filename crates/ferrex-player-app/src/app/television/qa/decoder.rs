@@ -23,9 +23,17 @@ use std::{
 pub(super) fn run(screen: &mut Screen, root: &Path) -> Result<()> {
     let _window = VideoWindow::open("org.ferrexmedia.c6.decoder")?;
     let mut played = 0;
-    for (index, (name, jump)) in [("avc.mp4", true), ("hevc.mkv", false)]
-        .into_iter()
-        .enumerate()
+    for (index, (name, jump)) in [
+        ("avc.mp4", true),
+        ("hevc.mkv", false),
+        ("hdr.mkv", false),
+        ("hlg.mp4", false),
+        ("dv5.mp4", false),
+        ("dv7.mkv", false),
+        ("dv8.mp4", false),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let path = root.join(name);
         ensure!(path.is_file(), "Missing generated test file");
@@ -213,6 +221,23 @@ impl Driver<State> for Trial {
         let snapshot = session.snapshot();
         let status = session.tv_status();
         let pos = status.position.unwrap_or(-1.);
+        if status.error.is_some()
+            || snapshot.last_error.is_some()
+            || self.started.elapsed() >= Duration::from_secs(18)
+        {
+            println!(
+                "FAULT stage={} loads={} releases={} video={} audio={} drains={} retries={} clock_ms={:.0} error={:?}",
+                self.step,
+                status.loads,
+                status.releases,
+                status.video,
+                status.audio,
+                status.drains,
+                status.retries,
+                pos * 1000.,
+                status.error
+            );
+        }
         ensure!(
             self.started.elapsed() < Duration::from_secs(18),
             "Decoder deadline at {} with {:?}, {:?}, {:?}",
@@ -228,7 +253,16 @@ impl Driver<State> for Trial {
             bail!("Playback error: {e}");
         }
         if self.load != status.loads {
-            println!("DECODER load={}", status.loads);
+            let signal = status.signal.unwrap_or("none");
+            println!("DECODER load={} signal={signal}", status.loads);
+            let expected = match self.name {
+                "hdr.mkv" => "HDR10",
+                "hlg.mp4" => "HLG",
+                "dv5.mp4" => "DV5",
+                "dv7.mkv" | "dv8.mp4" => "DV8",
+                _ => "SDR",
+            };
+            ensure!(signal == expected, "Unexpected HDR declaration");
             self.load = status.loads;
             self.video = false;
             self.audio = false;

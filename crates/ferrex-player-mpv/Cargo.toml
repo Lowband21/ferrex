@@ -23,7 +23,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = []
 # Only the separately built packet library exposes the TV output ABI.
 packet-output = ["linked"]
-webos = ["packet-output", "dep:libloading", "dep:serde_json"]
+webos = ["packet-output", "dep:dolby_vision", "dep:libloading", "dep:serde_json"]
 # Link the production function table to the libmpv shared library. Keeping this
 # optional preserves backend-disabled builds and display-free unit tests.
 linked = ["dep:libmpv2-sys"]
@@ -33,6 +33,7 @@ linked = ["dep:libmpv2-sys"]
 vulkan-render = ["dep:ash"]
 
 [dependencies]
+dolby_vision = { version = "3.5.0", optional = true, default-features = false }
 libloading = { version = "0.8.9", optional = true }
 serde_json = { workspace = true, optional = true }
 ash = { version = "0.38", default-features = false, features = ["debug"], optional = true }

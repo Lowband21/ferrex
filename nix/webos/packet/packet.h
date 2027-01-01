@@ -15,6 +15,12 @@ enum packet_event {
     PACKET_ERROR,
 };
 
+struct packet_mastering {
+    uint32_t rgb[3][2], white[2]; // CIE xy, units of 1/50000
+    uint32_t luminance[2];        // min, max in 1/10000 cd/m²
+    uint32_t light[2];            // MaxCLL, MaxFALL in cd/m²
+};
+
 struct packet_format {
     const char *codec;
     const uint8_t *extra;
@@ -24,6 +30,8 @@ struct packet_format {
     int transfer, primaries, matrix;
     int dv_profile, dv_level;
     double fps;
+    int full_range;
+    struct packet_mastering mastering;
 };
 
 // Callbacks may be made concurrently. Pointers are borrowed only for the
@@ -40,6 +48,7 @@ struct mpv_packet_sink {
     // Premultiplied BGRA, positioned in a 1920x1080 plane. NULL clears it.
     void (*overlay)(void *, const uint8_t *, int stride,
                     int x, int y, int width, int height);
+    size_t format_size; // reject a mismatched packet_format before binding
 };
 
 // Call once on a newly-created handle before mpv_initialize. Keep the

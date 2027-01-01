@@ -45,6 +45,7 @@ pub(super) struct Signals {
     pub video: AtomicBool,
     pub audio: AtomicBool,
     pub ready: AtomicBool,
+    pub loaded: AtomicBool,
     pub playing: AtomicBool,
     pub ended: AtomicBool,
     pub released: AtomicBool,
@@ -60,6 +61,7 @@ impl Signals {
             video: false.into(),
             audio: false.into(),
             ready: false.into(),
+            loaded: false.into(),
             playing: false.into(),
             ended: false.into(),
             released: false.into(),
@@ -88,7 +90,11 @@ pub(super) extern "C" fn report(
         4 => s.video.store(true, Release),
         7 => s.audio.store(true, Release),
         0x12 | 0x13 => s.error.store(true, Release),
-        0x16 | 0x26 | 0x2c | 0x2e => s.ready.store(true, Release),
+        0x16 => {
+            s.loaded.store(true, Release);
+            s.ready.store(true, Release);
+        }
+        0x26 | 0x2c | 0x2e => s.ready.store(true, Release),
         0x17 => s.released.store(true, Release),
         0x1a => s.playing.store(true, Release),
         0x1b => s.playing.store(false, Release),

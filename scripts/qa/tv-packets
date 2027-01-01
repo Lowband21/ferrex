@@ -12,7 +12,7 @@ assets=$(cd "$(dirname "$0")/tv-packets.d" && pwd)
 pin=github:NixOS/nixpkgs/9ae611a455b90cf061d8f332b977e387bda8e1ca
 linux=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.webos.packetLinux)
 tv=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.webos.packetTV)
-codec=$(nix build --no-link --print-out-paths "$pin#ffmpeg-full")
+codec=$(nix build --no-link --print-out-paths "$pin#ffmpeg-full^bin")
 export PATH="$codec/bin:$PATH"
 for lib in "$linux" "$tv"; do
     arm-webos-linux-gnueabi-nm -D "$lib/lib/libmpv.so" >"$work/exports"
