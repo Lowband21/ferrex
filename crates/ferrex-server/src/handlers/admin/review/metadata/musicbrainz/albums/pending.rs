@@ -13,6 +13,10 @@ pub(super) struct Search {
     pub ids: Vec<Uuid>,
     pub complete: bool,
     started: i64,
+    // Consecutive refusals since the last successful search or edition.
+    // Older rows used only the cumulative album count.
+    #[serde(default)]
+    misses: u8,
 }
 
 impl Search {
@@ -21,6 +25,7 @@ impl Search {
             ids,
             complete,
             started: chrono::Utc::now().timestamp(),
+            misses: 0,
         }
     }
 
@@ -80,7 +85,24 @@ impl Search {
         Some(search)
     }
 
-    pub fn save(&self, comparison: &mut Comparison) {
+    /// Independent of prior failures before this search succeeded. An old
+    /// album may be on a 24h delay, as long as this checkpoint lives. Allow
+    /// room for each remaining edition while respecting a longer Retry-After.
+    pub fn save(
+        mut self,
+        comparison: &mut Comparison,
+        completed: usize,
+        refused: bool,
+    ) -> i32 {
+        if comparison.album.candidates.len() > completed {
+            self.misses = 0;
+        }
+        let delay = (RETRY << self.misses.min(11))
+            .min(VALID_FOR as i32 / (LIMIT as i32 + 1));
+        if refused {
+            self.misses = self.misses.saturating_add(1);
+        }
         comparison.choices["_search_v1"] = json!(self);
+        delay
     }
 }

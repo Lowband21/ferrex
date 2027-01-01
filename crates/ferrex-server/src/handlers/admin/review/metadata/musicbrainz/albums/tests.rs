@@ -61,6 +61,7 @@ struct Fixture {
     count: u64,
     failed: bool,
     stop_after: Option<usize>,
+    retry_after: i32,
 }
 
 impl Fixture {
@@ -71,6 +72,7 @@ impl Fixture {
             count: ids.len() as u64,
             failed: false,
             stop_after: None,
+            retry_after: 420,
         }
     }
 }
@@ -105,7 +107,11 @@ impl Source for Fixture {
             || self.calls.lock().await.len()
                 > self.stop_after.unwrap_or(usize::MAX)
         {
-            return Err(Failure::Failed(Status::Http, Some(503), Some(420)));
+            return Err(Failure::Failed(
+                Status::Http,
+                Some(503),
+                Some(self.retry_after),
+            ));
         }
         let id = self.ids.iter().find(|id| url == release_url(**id)).unwrap();
         Ok(release(*id))
@@ -592,12 +598,29 @@ async fn musicbrainz_retry_resumes_only_missing_editions_and_preserves_ambiguity
     scanner.full(&source).await?;
     let ids = [Uuid::new_v4(), Uuid::new_v4()];
     let mut service = Fixture::new(&ids);
-    service.stop_after = Some(2);
+    // A search from a previous version saved the IDs, but no editions.
+    service.failed = true;
+    let first = repo.next_music_lookup().await?.unwrap();
+    let failed = lookup(&service, &first).await.unwrap();
+    repo.save_music_lookup(&first, Some(failed)).await?;
+    sqlx::query(
+        "UPDATE catalog_music_matches SET retry_at=now(), failures=12,
+        choices=choices #- '{_search_v1,misses}'",
+    )
+    .execute(&pool)
+    .await?;
     let work = repo.next_music_lookup().await?.unwrap();
+    let mut service = Fixture::new(&ids);
+    service.stop_after = Some(1);
+    service.retry_after = RETRY;
     let interrupted = lookup(&service, &work).await.unwrap();
+    assert_eq!(
+        service.calls.lock().await.as_slice(),
+        [release_url(ids[0]), release_url(ids[1])]
+    );
+    assert_eq!(interrupted.retry_seconds, Some(RETRY));
     assert_eq!(interrupted.album.candidates.len(), 1);
     assert!(interrupted.album.chosen.is_none());
-    assert!(interrupted.retry_seconds.is_some());
     repo.save_music_lookup(&work, Some(interrupted)).await?;
     sqlx::query("UPDATE catalog_music_matches SET retry_at=now()")
         .execute(&pool)
@@ -646,8 +669,10 @@ async fn musicbrainz_search_survives_a_busy_release_endpoint(
     let id = Uuid::new_v4();
     let mut service = Fixture::new(&[id]);
     service.failed = true;
-    let first = repo.next_music_lookup().await?.unwrap();
+    let mut first = repo.next_music_lookup().await?.unwrap();
+    first.failures = 12;
     let result = lookup(&service, &first).await.unwrap();
+    assert_eq!(result.retry_seconds, Some(420));
     assert!(result.choices.get("_search_v1").is_some());
     assert!(result.album.chosen.is_none());
     repo.save_music_lookup(&first, Some(result)).await?;
@@ -655,6 +680,24 @@ async fn musicbrainz_search_survives_a_busy_release_endpoint(
         .execute(&pool)
         .await?;
     let retry = repo.next_music_lookup().await?.unwrap();
+    let mut busy = Fixture::new(&[id]);
+    busy.failed = true;
+    busy.retry_after = RETRY;
+    let response = lookup(&busy, &retry).await.unwrap();
+    assert_eq!(response.retry_seconds, Some(2 * RETRY));
+    assert_eq!(busy.calls.lock().await.as_slice(), [release_url(id)]);
+    busy.retry_after = 100_000;
+    assert_eq!(
+        lookup(&busy, &retry).await.unwrap().retry_seconds,
+        Some(100_000)
+    );
+    sqlx::query("UPDATE catalog_music_matches SET choices=jsonb_set(choices,'{_search_v1,misses}','255')")
+        .execute(&pool).await?;
+    let stuck = repo.next_music_lookup().await?.unwrap();
+    busy.retry_after = RETRY;
+    let deferred = lookup(&busy, &stuck).await.unwrap();
+    assert_eq!(deferred.retry_seconds, Some(4 * 60 * 60));
+    assert_eq!(deferred.choices["_search_v1"]["misses"], 255);
     let good = Fixture::new(&[id]);
     let recovered = lookup(&good, &retry).await.unwrap();
     assert_eq!(good.calls.lock().await.as_slice(), [release_url(id)]);

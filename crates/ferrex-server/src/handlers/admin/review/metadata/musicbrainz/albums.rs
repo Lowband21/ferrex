@@ -165,6 +165,7 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
     } else {
         None
     };
+    let completed = result.album.candidates.len();
     let replies = async {
         let current = match &search {
             Some(checkpoint) => checkpoint,
@@ -206,6 +207,7 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
         incomplete.map_or(Ok(current.complete), Err)
     }
     .await;
+    let mut backoff = (RETRY << work.failures.clamp(0, 11)).min(86400);
     if let Some(search) = search.filter(|_| searched) {
         result.album.candidates.sort_by_key(|candidate| {
             search.ids.iter().position(|id| *id == candidate.id)
@@ -214,7 +216,11 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
             replies,
             Err(Failure::Paused(..) | Failure::Failed(_, _, Some(_)))
         ) {
-            search.save(&mut result);
+            backoff = search.save(
+                &mut result,
+                completed,
+                matches!(replies, Err(Failure::Failed(..))),
+            );
         }
     }
     let album = &mut result.album;
@@ -237,10 +243,7 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
                 // Review reads the actual committed deadline from the DB.
                 diagnostic.retry_at = None;
             }
-            result.retry_seconds = delay.map(|after| {
-                let backoff = (RETRY << work.failures.clamp(0, 11)).min(86400);
-                after.max(backoff)
-            });
+            result.retry_seconds = delay.map(|after| after.max(backoff));
             album.reason = match status {
                 Status::LocalEvidence => "The embedded names cannot be safely searched. Check the album and artist tags.",
                 Status::Dns => "The server could not resolve musicbrainz.org. Check server DNS.",
