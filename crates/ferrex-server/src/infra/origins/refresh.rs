@@ -1,4 +1,5 @@
-//! Looks through the catalogues of origins, once a day and when somebody asks.
+//! Looks through the catalogues of origins, once a day and when somebody asks,
+//! and notices when one that was away is back.
 //!
 //! This only changes what administrators see of a catalogue. A look that does
 //! not get to its end withdraws nothing, unless a friend has ended the share.
@@ -117,6 +118,24 @@ impl Origins {
             }
         });
         true
+    }
+
+    /// Asks an origin that did not answer whether it is there again. That is a
+    /// single request, which leaves its catalogue as it is.
+    async fn ask_again(&self, id: Uuid) -> Result<(), MediaError> {
+        let asked = async {
+            let connection = self.get(id).await?;
+            Ok::<_, GetError>(connection.provider().account().await?)
+        };
+        match asked.await {
+            Ok(account) => self.note(id, Ok(&account)).await,
+            Err(GetError::Source(error)) => self.note(id, Err(&error)).await,
+            Err(GetError::Store(error)) => Err(error),
+            Err(error) => {
+                info!(origin = %id, %error, "a source cannot be asked");
+                Ok(())
+            }
+        }
     }
 }
 
@@ -279,19 +298,31 @@ async fn look_after(
         if !origin.enabled {
             continue;
         }
-        if is_due(pool, &origin).await? {
+        let looks = is_due(pool, &origin).await?;
+        if looks {
             origins.refresh(origin.id, stop);
         }
+        let asks = !looks && is_away(&origin) && !origins.rests(origin.id);
         // A slow origin keeps nobody else waiting.
         let (state, stop) = (state.clone(), stop.clone());
         tokio::spawn(async move {
             let id = origin.id;
+            if asks && let Err(error) = state.origins().ask_again(id).await {
+                warn!(origin = %id, %error, "cannot ask a source again");
+            }
             if let Err(error) = take::round(&state, id, &stop).await {
                 warn!(origin = %id, %error, "cannot take titles in");
             }
         });
     }
     Ok(())
+}
+
+/// Whether an origin did not answer the last time. That was perhaps only one
+/// film that broke off, and until it answers, people read that it is away.
+fn is_away(origin: &Origin) -> bool {
+    let trouble = origin.trouble.as_ref();
+    trouble.is_some_and(|(code, _)| code == SourceError::Unreachable.code())
 }
 
 async fn is_due(

@@ -8,14 +8,19 @@ use axum::{
 use axum_test::{TestResponse, TestServer};
 use ferrex_console::origins::{
     self, Account, Decided, Language, Numbers, Offer, Origin, Preview, Section,
-    Standing, Why,
+    Standing, Trouble, Why,
 };
-use ferrex_server::infra::{app_state::AppState, startup::NoopStartupHooks};
+use ferrex_core::database::repositories;
+use ferrex_server::infra::{
+    app_state::AppState, origins::refresh, startup::NoopStartupHooks,
+};
+use ferrex_sources::SourceError;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{net::SocketAddr, time::Duration};
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod common;
@@ -130,6 +135,17 @@ impl Fixture {
         let count = format!("SELECT count(*) FROM ferrex.{table}");
         Ok(sqlx::query_scalar(&count).fetch_one(&self.pool).await?)
     }
+}
+
+/// Waits until something is so.
+async fn until(so: impl AsyncFn() -> Result<bool>) -> Result<()> {
+    for _ in 0..200 {
+        if so().await? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    anyhow::bail!("it never came to that")
 }
 
 fn wanted(address: &str, password: &str) -> Value {
@@ -317,6 +333,46 @@ async fn a_catalogue_stays_apart_from_the_library(pool: PgPool) -> Result<()> {
     assert!(!refresh.is_complete && refresh.why.is_some());
     assert_eq!(one.titles.films, 3);
     assert_eq!(one.trouble.context("no trouble")?.code, "source-offline");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_provider_that_was_away_is_soon_back(pool: PgPool) -> Result<()> {
+    let house = Fixture::new(pool).await?;
+    let provider = Provider::start().await;
+    let id = house.connect(&provider).await?.id;
+    house.refresh(id).await?;
+    let trouble = async || -> Result<Option<Trouble>> {
+        let all: Vec<Origin> = house
+            .ask(Method::GET, origins::ORIGINS, json!(null))
+            .await?;
+        Ok(all.into_iter().next().context("it is gone")?.trouble)
+    };
+    // One film broke off some time ago, and nobody has watched any since.
+    let breaks = async || {
+        let why = SourceError::Unreachable;
+        repositories::origins::failed(&house.pool, id, &why).await
+    };
+    breaks().await?;
+    let code = trouble().await?.context("no trouble")?.code;
+    assert_eq!(code, "source-offline");
+
+    let before = provider.asked().len();
+    let stop = CancellationToken::new();
+    let _ends = stop.clone().drop_guard();
+    tokio::spawn(refresh::watch(house.state.clone(), stop));
+    house.state.origins().changed();
+    until(async || Ok(trouble().await?.is_none())).await?;
+    assert_eq!(provider.asked()[before..], ["sign-in"], "that is enough");
+
+    // While it is away, people read since when.
+    provider.go_down(true);
+    breaks().await?;
+    let since = trouble().await?.context("no trouble")?.since;
+    house.state.origins().changed();
+    until(async || Ok(house.state.origins().rests(id))).await?;
+    let now = trouble().await?.context("it does not answer")?;
+    assert_eq!((&*now.code, now.since), ("source-offline", since));
     Ok(())
 }
 
