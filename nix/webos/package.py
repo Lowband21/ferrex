@@ -13,6 +13,9 @@ import tarfile
 APP_ID = "org.ferrexmedia.player"
 FILE = "ferrex-player-webos-arm.ipk"
 ENTRY = "ferrex-player"
+TEST_ID = "org.ferrexmedia.c6.decoder"
+TEST_ENTRY = "ferrex-tv-check"
+MOVIES = ("avc.mp4", "hevc.mkv", "hdr.mkv", "hlg.mp4", "dv5.mp4", "dv7.mkv", "dv8.mp4", "tracks.mkv")
 SITE = "https://github.com/Lowband21/ferrex"
 PAYLOAD = {
     ENTRY,
@@ -49,7 +52,12 @@ def member(name, payload):
     return header.encode() + payload + b"\n" * (len(payload) % 2)
 
 
-def build(folder, version, revision):
+def build(folder, version, revision, *, device_test=False):
+    app_id, entry, title = APP_ID, ENTRY, "Ferrex"
+    required = PAYLOAD
+    if device_test:
+        app_id, entry, title = TEST_ID, TEST_ENTRY, "Ferrex test"
+        required = (PAYLOAD - {ENTRY}) | {entry} | {"fixtures/" + name for name in MOVIES}
     if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", version):
         raise ValueError("expected a three-part webOS version")
     files = {}
@@ -59,28 +67,28 @@ def build(folder, version, revision):
             raise ValueError(f"symlink in app: {path}")
         if item.is_dir():
             continue
-        if not item.is_file() or (path not in PAYLOAD and not path.startswith("licenses/")):
+        if not item.is_file() or (path not in required and not path.startswith("licenses/")):
             raise ValueError(f"unexpected item in app: {path}")
         files[path] = item.read_bytes()
-    if not PAYLOAD.issubset(files):
-        raise ValueError(f"missing app files: {PAYLOAD - files.keys()}")
+    if not required.issubset(files):
+        raise ValueError(f"missing app files: {required - files.keys()}")
     files["appinfo.json"] = encode({
-        "id": APP_ID, "title": "Ferrex", "vendor": "Ferrex", "version": version,
-        "main": ENTRY, "type": "native", "icon": "icon.png", "largeIcon": "large.png",
+        "id": app_id, "title": title, "vendor": "Ferrex", "version": version,
+        "main": entry, "type": "native", "icon": "icon.png", "largeIcon": "large.png",
         "resolution": "1920x1080", "transparent": True, "disableBackHistoryAPI": True,
         # No direct Luna calls or in-app services. The C6H supplies SDL and playback.
         "requiredACG": [],
     })
     files["build-info.json"] = encode({"version": version, "revision": revision})
     control = (
-        f"Package: {APP_ID}\nVersion: {version}\nArchitecture: arm\n"
+        f"Package: {app_id}\nVersion: {version}\nArchitecture: arm\n"
         "Section: misc\nPriority: optional\nMaintainer: Ferrex\n"
         f"Installed-Size: {(sum(map(len, files.values())) + 1023) // 1024}\n"
         "Description: Ferrex Player for LG webOS TV\n"
     ).encode()
-    root = f"usr/palm/applications/{APP_ID}/"
+    root = f"usr/palm/applications/{app_id}/"
     data = archive(
-        (root + name, 0o755 if name == ENTRY else 0o644, content)
+        (root + name, 0o755 if name == entry else 0o644, content)
         for name, content in files.items()
     )
     return b"".join([

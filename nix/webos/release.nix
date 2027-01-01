@@ -71,7 +71,20 @@ runCommand "ferrex-player-webos-${version}"
       imagemagick
       binutils
     ];
-    passthru = { inherit player deps sources; };
+    passthru = {
+      inherit player deps sources;
+      device = callPackage ./exercise.nix {
+        inherit
+          craneLib
+          common
+          deps
+          toolchain
+          packetTV
+          bridge
+          icon
+          ;
+      };
+    };
   }
   ''
     set -euo pipefail

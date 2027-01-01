@@ -9,8 +9,8 @@ if [[ ${1:-} == --webos ]]; then
 fi
 case ${1:-all} in
     --pages|--service|all) ;;
-    --decoder) test -n "${FERREX_TV_EXPECT_WEBOS:-}" ;;
-    *) echo "usage: $0 [--webos] [--pages|--service|--decoder]" >&2; exit 2 ;;
+    --decoder|--device) test -n "${FERREX_TV_EXPECT_WEBOS:-}" ;;
+    *) echo "usage: $0 [--webos] [--pages|--service|--decoder|--device]" >&2; exit 2 ;;
 esac
 # Native profiles require persistent storage and explicitly reject /tmp.
 work=$(mktemp -d "$PWD"/.tv-exercise.XXXXXXXX)
@@ -24,7 +24,7 @@ finish() {
 }
 trap finish EXIT
 export SQLX_OFFLINE=true RUST_TEST_THREADS=1 TOKIO_WORKER_THREADS=3 RUST_MIN_STACK=33554432
-if [[ ${1:-} == --decoder ]]; then
+if [[ ${1:-} == --decoder || ${1:-} == --device ]]; then
     lib=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.webos.packetLinux)
     export PKG_CONFIG_PATH="$lib/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 fi
@@ -47,7 +47,7 @@ export XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/runtime"
 frames="$XDG_DATA_HOME/tv-exercise"
 mkdir -m 700 -p "$XDG_CONFIG_HOME" "$frames" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
 
-if [[ ${1:-} == --decoder ]]; then
+if [[ ${1:-} == --decoder || ${1:-} == --device ]]; then
     mkdir -p "$work/lib"
     cc -std=c11 -O2 -fPIC -shared -Wall -Wextra -Werror \
         scripts/qa/tv-packets.d/standin.c -o "$work/lib/libferrex-webos.so"
@@ -72,6 +72,32 @@ if [[ ${1:-} == --decoder ]]; then
     }
     generate avc.mp4 aac -c:v libx264 -bf 2 -sc_threshold 0
     generate hevc.mkv eac3 -c:v libx265 -x265-params 'pools=none:frame-threads=1:bframes=2:log-level=error:scenecut=0'
+    if [[ $1 == --device ]]; then
+        mkdir "$work/fixtures"
+        mv "$frames"/*.mp4 "$frames"/*.mkv "$work/fixtures/"
+        FERREX_TV_QA_STANDBY=1 FERREX_TV_QA=device FERREX_TV_QA_OUTPUT="$frames" FERREX_SERVER_URL=http://127.0.0.1:9 \
+          LD_LIBRARY_PATH="$lib/lib:$LD_LIBRARY_PATH" RUST_LOG=error \
+          timeout -k 5s 195s "$work/player" --10ft 2>&1 | tee "$work/device.log"
+        if grep -Eq 'panicked at|Failed to wake image loader' "$work/device.log"; then exit 1; fi
+        # Rehearse the controller's actual event and image checks, including
+        # the transparent video plane. Only the TV can attest jail cleanup.
+        python=$(nix build --no-link --impure --print-out-paths --expr \
+          "(builtins.getFlake \"$pin\").legacyPackages.x86_64-linux.python3.withPackages (ps: [ ps.pillow ])")
+        PYTHONPATH="$PWD/nix/webos:$PWD/scripts/qa/webos" \
+          "$python/bin/python3" -Bs - "$work/device.log" "$frames" <<'PY'
+from pathlib import Path
+import sys
+import device
+rows = iter(device.measurements(Path(sys.argv[1]).read_bytes()))
+device.assess_scenes(rows)
+device.require(next(rows, None) is None, "Unexpected event after the exercise")
+for name in device.FRAMES:
+    frame = Path(sys.argv[2], f"{name}.png")
+    device.screenshot(frame.read_bytes(), name in device.MOVIES)
+print("Checked the scene log and", len(device.FRAMES), "images with the TV controller")
+PY
+        exit 0
+    fi
     FERREX_TV_QA_STANDBY=1 FERREX_TV_QA=decoder FERREX_TV_QA_OUTPUT="$frames" FERREX_SERVER_URL=http://127.0.0.1:9 \
       LD_LIBRARY_PATH="$lib/lib:$LD_LIBRARY_PATH" RUST_LOG=warn,ferrex_player_playback=debug \
       python3 -B scripts/qa/tv-packets.d/reconnect.py "$frames/hdr.mkv" \

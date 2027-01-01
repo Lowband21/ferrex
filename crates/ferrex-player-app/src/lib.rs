@@ -28,6 +28,9 @@ pub mod view;
 #[cfg(all(feature = "webos", target_os = "linux"))]
 pub use ferrex_player_auth::webos::initialize as initialize_webos;
 
+#[cfg(all(feature = "webos", feature = "tv-shell-qa", target_os = "linux"))]
+pub mod webos_check;
+
 pub use app::{
     AppConfig, application, application_with_presets, init_runtime_hooks, run,
     run_with_config,

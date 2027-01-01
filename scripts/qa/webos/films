@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Four seconds of bars in motion and a quiet 700 Hz tone. Closed GOPs
+# and B frames exercise a jump with reordering on the actual system player.
+generate() {
+    local name=$1 audio=$2
+    shift 2
+    ffmpeg -nostdin -loglevel error \
+        -f lavfi -i testsrc2=size=1280x720:rate=24 \
+        -f lavfi -i sine=frequency=700:sample_rate=48000 \
+        -af 'volume=-18dB' -t 4 -threads:v 2 -pix_fmt yuv420p -g 24 \
+        -ac 2 -c:a "$audio" -b:a 128k "$@" "fixtures/$name"
+}
+generate avc.mp4 aac -c:v libx264 -bf 2 -sc_threshold 0
+generate hevc.mkv eac3 -c:v libx265 -x265-params 'pools=none:frame-threads=2:bframes=2:log-level=error:scenecut=0:open-gop=0'
+

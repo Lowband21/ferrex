@@ -62,10 +62,15 @@ pub(super) fn run(program: Television) -> Result<()> {
         not(feature = "mpv-vulkan-composited")
     ))]
     if case == "decoder" {
-        return decoder::run(&mut screen, &root);
+        return decoder::run(&mut screen, &root, None);
     }
+    let device = case == "device";
     let single = [case.as_str()];
-    let cases = if case == "gallery" { PAGES } else { &single };
+    let cases = if device || case == "gallery" {
+        PAGES
+    } else {
+        &single
+    };
     for case in cases {
         let target = match *case {
             "Account" => Some(HeaderTarget::Account),
@@ -87,6 +92,7 @@ pub(super) fn run(program: Television) -> Result<()> {
         };
         let mut exercise = Exercise {
             root: root.clone(),
+            device,
             target,
             scenario,
             step: 0,
@@ -103,10 +109,23 @@ pub(super) fn run(program: Television) -> Result<()> {
             "Player closed during the remote exercise"
         );
     }
+    #[cfg(all(
+        feature = "webos",
+        target_os = "linux",
+        not(feature = "mpv-vulkan-composited")
+    ))]
+    if device {
+        let fixtures = env::current_exe()?
+            .parent()
+            .context("App directory")?
+            .join("fixtures");
+        decoder::run(&mut screen, &fixtures, Some(&root))?;
+    }
     Ok(())
 }
 
 struct Exercise {
+    device: bool,
     root: PathBuf,
     target: Option<HeaderTarget>,
     scenario: Option<PlayerScenario>,
@@ -325,11 +344,13 @@ impl Driver<State> for Exercise {
             })
             .count();
         ensure!(lit > 1000, "Blank TV capture for {}", self.label);
-        if cfg!(target_arch = "arm") && self.scenario.is_some() {
-            // On the appliance, report only measurements of the generated
-            // fixtures. Never write screen images to the set's flash.
+        if self.device || (cfg!(target_arch = "arm") && self.scenario.is_some())
+        {
+            // The test IPK captures generated scenes in the jail’s tmpfs.
             println!("FRAME page={} bright={lit}", self.label);
-            return Ok(());
+            if !self.device {
+                return Ok(());
+            }
         }
         let next = self.root.join("frame.tmp");
         crate::screenshot::write_png(&next, &frame)?;

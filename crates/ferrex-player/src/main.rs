@@ -11,6 +11,18 @@
     not(feature = "desktop-integration")
 ))]
 fn main() -> ferrex_player_app::Result {
+    #[cfg(feature = "tv-shell-qa")]
+    return ferrex_player_app::webos_check::launch(webos_main);
+    #[cfg(not(feature = "tv-shell-qa"))]
+    webos_main()
+}
+
+#[cfg(all(
+    feature = "webos",
+    target_os = "linux",
+    not(feature = "desktop-integration")
+))]
+fn webos_main() -> ferrex_player_app::Result {
     use ferrex_player_app::{AppConfig, init_runtime_hooks, run_with_config};
     let home = match ferrex_player_app::initialize_webos() {
         Ok(path) => path,

@@ -22,7 +22,11 @@ use std::{
 
 mod tracks;
 
-pub(super) fn run(screen: &mut Screen, root: &Path) -> Result<()> {
+pub(super) fn run(
+    screen: &mut Screen,
+    root: &Path,
+    frames: Option<&Path>,
+) -> Result<()> {
     let _window = VideoWindow::open("org.ferrexmedia.c6.decoder")?;
     let mut played = 0;
     for (index, (name, jump)) in [
@@ -54,6 +58,7 @@ pub(super) fn run(screen: &mut Screen, root: &Path) -> Result<()> {
             generation: index as u64 + 1,
         };
         let mut test = Trial {
+            overlay: frames.map(|dir| dir.join(format!("{name}.png"))),
             started: Instant::now(),
             name,
             jump,
@@ -206,6 +211,7 @@ impl Program for Film {
 }
 
 struct Trial {
+    overlay: Option<std::path::PathBuf>,
     name: &'static str,
     jump: bool,
     standby: bool,
@@ -242,6 +248,9 @@ impl Driver<State> for Trial {
             clear > 1_600_000 && controls > 150,
             "TV overlay covers video or has no controls"
         );
+        if let Some(path) = self.overlay.take() {
+            crate::screenshot::write_png(&path, &frame)?;
+        }
         self.captured = true;
         Ok(())
     }
