@@ -149,7 +149,12 @@ pub(super) fn redirect(url: &str, release: Uuid) -> Option<&str> {
         _ => return None,
     };
     let file = path.strip_prefix(&format!("mbid-{release}/mbid-{release}-"))?;
-    let image_id = file.strip_suffix("-500.jpg")?;
+    // CAA advertises the -500.jpg endpoint. Internet Archive can
+    // redirect that derivative to its stored _thumb500.jpg name.
+    // Both paths must still resolve to the same numeric image ID.
+    let image_id = file
+        .strip_suffix("_thumb500.jpg")
+        .or_else(|| file.strip_suffix("-500.jpg"))?;
     (image_id.len() <= 20 && digits(image_id)).then_some(image_id)
 }
 

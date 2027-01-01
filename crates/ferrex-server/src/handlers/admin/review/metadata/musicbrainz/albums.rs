@@ -10,6 +10,9 @@ use music_review::{Diagnostic, Stage, Status};
 use reqwest::Url;
 use serde_json::json;
 
+mod pending;
+use pending::Search;
+
 const LIMIT: usize = 5;
 
 fn literal(value: &str) -> Option<String> {
@@ -156,11 +159,26 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
         Input::Release(_) => Stage::Release,
         Input::Search(..) => Stage::Search,
     };
+    let searched = matches!(input, Input::Search(..));
+    let mut search = if searched {
+        Search::resume(work, &mut result)
+    } else {
+        None
+    };
     let replies = async {
-        let (ids, complete) = releases(source, work, input).await?;
+        let current = match &search {
+            Some(checkpoint) => checkpoint,
+            None => {
+                let (ids, complete) = releases(source, work, input).await?;
+                search.insert(Search::new(ids, complete))
+            }
+        };
         stage = Stage::Release;
         let mut incomplete = None;
-        for id in ids {
+        for &id in &current.ids {
+            if result.album.candidates.iter().any(|entry| entry.id == id) {
+                continue;
+            }
             let answer = source.get(work, release_url(id)).await;
             let (candidate, patches) = match answer {
                 Ok(value) => match compare::candidate(work, id, &value) {
@@ -185,9 +203,20 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
             }
             result.album.candidates.push(candidate);
         }
-        incomplete.map_or(Ok(complete), Err)
+        incomplete.map_or(Ok(current.complete), Err)
     }
     .await;
+    if let Some(search) = search.filter(|_| searched) {
+        result.album.candidates.sort_by_key(|candidate| {
+            search.ids.iter().position(|id| *id == candidate.id)
+        });
+        if matches!(
+            replies,
+            Err(Failure::Paused(..) | Failure::Failed(_, _, Some(_)))
+        ) {
+            search.save(&mut result);
+        }
+    }
     let album = &mut result.album;
     let complete = match replies {
         Ok(all) => all,

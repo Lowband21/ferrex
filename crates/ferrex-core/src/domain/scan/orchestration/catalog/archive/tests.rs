@@ -41,10 +41,26 @@ async fn only_archive_thumbnails_for_the_requested_release() {
         "https://ia801205.us.archive.org/17/items/",
         "https://dn710120.ca.archive.org/0/items/",
     ] {
-        assert_eq!(
-            protocol::redirect(&format!("{base}{path}"), release),
-            Some("123")
-        );
+        for suffix in ["123-500.jpg", "123_thumb500.jpg"] {
+            let target =
+                format!("{base}mbid-{release}/mbid-{release}-{suffix}");
+            assert_eq!(protocol::redirect(&target, release), Some("123"));
+        }
+        for invalid in [
+            "123_thumb250.jpg",
+            "123_thumb1200.jpg",
+            "_thumb500.jpg",
+            "123.jpg",
+            "123_thumb500.jpg?x",
+            "123_thumb500.jpg/x",
+            "123-500_thumb500.jpg",
+            "123_Thumb500.jpg",
+            "123%5fthumb500.jpg",
+        ] {
+            let target =
+                format!("{base}mbid-{release}/mbid-{release}-{invalid}");
+            assert_eq!(protocol::redirect(&target, release), None);
+        }
     }
     for base in [
         "http://archive.org/download/",
@@ -114,6 +130,11 @@ impl Transport for Arc<Fixture> {
         if self.redirect && url.starts_with("https://coverartarchive.org/") {
             return Ok(Reply::Redirect(format!(
                 "https://archive.org/download/mbid-{RELEASE}/mbid-{RELEASE}-123-500.jpg"
+            )));
+        }
+        if self.redirect && url.starts_with("https://archive.org/download/") {
+            return Ok(Reply::Redirect(format!(
+                "https://dn710604.ca.archive.org/0/items/mbid-{RELEASE}/mbid-{RELEASE}-123_thumb500.jpg"
             )));
         }
         Ok(Reply::Jpeg(jpeg(24)))
@@ -263,6 +284,9 @@ async fn archive_recovery_local_priority_and_restore(pool: PgPool) {
             format!("https://coverartarchive.org/release/{RELEASE}/front-500"),
             format!(
                 "https://archive.org/download/mbid-{RELEASE}/mbid-{RELEASE}-123-500.jpg"
+            ),
+            format!(
+                "https://dn710604.ca.archive.org/0/items/mbid-{RELEASE}/mbid-{RELEASE}-123_thumb500.jpg"
             )
         ]
     );
@@ -326,7 +350,7 @@ async fn archive_recovery_local_priority_and_restore(pool: PgPool) {
     assert_eq!(published(&pool).await.2, "musicbrainz:front");
     scan.full(&source).await.unwrap();
     assert_eq!(count(&pool).await, 3);
-    assert_eq!(fixture.urls.lock().await.len(), 2);
+    assert_eq!(fixture.urls.lock().await.len(), 3);
     sqlx::query("UPDATE account_content_policies SET all_libraries=false,revision=revision+1 WHERE account_id=$1")
         .bind(listener).execute(&pool).await.unwrap();
     assert!(

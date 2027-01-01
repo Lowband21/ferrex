@@ -37,6 +37,17 @@ pub struct Work {
     evidence: Vec<u8>,
     fence: Vec<u8>,
     previous: Option<Uuid>,
+    /// An unfinished automatic comparison on exactly this set of local
+    /// tracks. Review actions and any change of evidence invalidate it.
+    partial: Option<(Album, Value)>,
+}
+
+impl Work {
+    pub fn partial(&self) -> Option<(&Album, &Value)> {
+        self.partial
+            .as_ref()
+            .map(|(album, choices)| (album, choices))
+    }
 }
 
 #[derive(Debug)]
@@ -123,6 +134,10 @@ impl PostgresCatalogRepository {
                ferrex.catalog_music_evidence(w.library_id,w.album_id,false) AS "evidence!",
                ferrex.catalog_music_evidence(w.library_id,w.album_id,true) AS "fence!",
                m.evidence AS "previous?",m.chosen AS "chosen?",m.failures AS "failures?",m.reviewed AS "reviewed?",
+               CASE WHEN m.retry_at<=now() AND m.choices ? '_search_v1'
+                    THEN m.comparison END AS "partial?",
+               CASE WHEN m.retry_at<=now() AND m.choices ? '_search_v1'
+                    THEN m.choices END AS "choices?",
                (w.retry_at IS NULL OR w.retry_at>now()) AS "reusable!"
           FROM job w LEFT JOIN ferrex.catalog_music_matches m
             ON m.library_id=w.library_id AND m.album_id=w.album_id"#,prefer_retry)
@@ -166,7 +181,20 @@ impl PostgresCatalogRepository {
             });
         }
         tx.commit().await?;
+        let partial = row
+            .partial
+            .zip(row.choices)
+            .filter(|_| unchanged && !cached)
+            .and_then(|(value, choices)| {
+                let album = serde_json::from_value::<Album>(value).ok()?;
+                (album.album == row.album
+                    && album.diagnostic.is_some()
+                    && album.chosen.is_none()
+                    && !album.skipped)
+                    .then_some((album, choices))
+            });
         Ok(Some(Work {
+            partial,
             library: row.library,
             album: row.album,
             generation: row.generation,

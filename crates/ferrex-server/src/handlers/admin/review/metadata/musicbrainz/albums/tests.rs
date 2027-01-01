@@ -60,6 +60,7 @@ struct Fixture {
     calls: Mutex<Vec<Url>>,
     count: u64,
     failed: bool,
+    stop_after: Option<usize>,
 }
 
 impl Fixture {
@@ -69,6 +70,7 @@ impl Fixture {
             calls: Mutex::default(),
             count: ids.len() as u64,
             failed: false,
+            stop_after: None,
         }
     }
 }
@@ -99,7 +101,10 @@ impl Source for Fixture {
                 .collect::<Vec<_>>();
             return Ok(json!({"count":self.count,"offset":0,"releases":rows}));
         }
-        if self.failed {
+        if self.failed
+            || self.calls.lock().await.len()
+                > self.stop_after.unwrap_or(usize::MAX)
+        {
             return Err(Failure::Failed(Status::Http, Some(503), Some(420)));
         }
         let id = self.ids.iter().find(|id| url == release_url(**id)).unwrap();
@@ -573,5 +578,90 @@ async fn musicbrainz_due_retries_cannot_starve_unvisited_albums(
     )
     .await?;
     assert_eq!(repo.music_job(false).await?.unwrap().album, first.album);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn musicbrainz_retry_resumes_only_missing_editions_and_preserves_ambiguity(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (repo, scanner, source, _) =
+        library(&pool, &temp.path().canonicalize()?, None).await?;
+    enable(&pool, true).await?;
+    scanner.full(&source).await?;
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    let mut service = Fixture::new(&ids);
+    service.stop_after = Some(2);
+    let work = repo.next_music_lookup().await?.unwrap();
+    let interrupted = lookup(&service, &work).await.unwrap();
+    assert_eq!(interrupted.album.candidates.len(), 1);
+    assert!(interrupted.album.chosen.is_none());
+    assert!(interrupted.retry_seconds.is_some());
+    repo.save_music_lookup(&work, Some(interrupted)).await?;
+    sqlx::query("UPDATE catalog_music_matches SET retry_at=now()")
+        .execute(&pool)
+        .await?;
+    let retry = repo.next_music_lookup().await?.unwrap();
+    let fresh = Fixture::new(&ids);
+    let comparison = lookup(&fresh, &retry).await.unwrap();
+    assert_eq!(fresh.calls.lock().await.as_slice(), [release_url(ids[1])]);
+    assert_eq!(
+        comparison
+            .album
+            .candidates
+            .iter()
+            .map(|v| v.id)
+            .collect::<Vec<_>>(),
+        ids
+    );
+    assert!(comparison.album.chosen.is_none());
+    assert_eq!(
+        comparison.album.diagnostic.unwrap().status,
+        Status::Uncertain
+    );
+    assert_eq!(comparison.choices.as_object().unwrap().len(), 2);
+    assert!(comparison.choices.get("_search_v1").is_none());
+
+    // A stale or incomplete cache must lead to an ordinary full comparison.
+    sqlx::query("UPDATE catalog_music_matches SET choices=jsonb_set(choices,'{_search_v1,started}','0')")
+        .execute(&pool).await?;
+    let expired = repo.next_music_lookup().await?.unwrap();
+    let fresh = Fixture::new(&ids);
+    let comparison = lookup(&fresh, &expired).await.unwrap();
+    assert_eq!(fresh.calls.lock().await.len(), 3);
+    assert!(comparison.album.chosen.is_none());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn musicbrainz_search_survives_a_busy_release_endpoint(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (repo, scanner, source, _) =
+        library(&pool, &temp.path().canonicalize()?, None).await?;
+    enable(&pool, true).await?;
+    scanner.full(&source).await?;
+    let id = Uuid::new_v4();
+    let mut service = Fixture::new(&[id]);
+    service.failed = true;
+    let first = repo.next_music_lookup().await?.unwrap();
+    let result = lookup(&service, &first).await.unwrap();
+    assert!(result.choices.get("_search_v1").is_some());
+    assert!(result.album.chosen.is_none());
+    repo.save_music_lookup(&first, Some(result)).await?;
+    sqlx::query("UPDATE catalog_music_matches SET retry_at=now()")
+        .execute(&pool)
+        .await?;
+    let retry = repo.next_music_lookup().await?.unwrap();
+    let good = Fixture::new(&[id]);
+    let recovered = lookup(&good, &retry).await.unwrap();
+    assert_eq!(good.calls.lock().await.as_slice(), [release_url(id)]);
+    assert_eq!(recovered.album.chosen, Some(id));
+    assert!(recovered.retry_seconds.is_none());
+    assert!(recovered.choices.get("_search_v1").is_none());
+    repo.save_music_lookup(&retry, Some(recovered)).await?;
+    assert!(repo.next_music_lookup().await?.is_none());
     Ok(())
 }
