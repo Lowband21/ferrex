@@ -264,6 +264,9 @@ pub struct Title {
     #[serde(default)]
     pub series: bool,
     pub title: String,
+    /// What its source calls it, where that is another name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<i32>,
     /// Where its poster is, below the server's address.

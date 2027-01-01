@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT part.library_id FROM ferrex.share_libraries part\n         JOIN ferrex.libraries library ON library.id = part.library_id\n         WHERE part.share_id = $1 AND library.private_owner_id IS NULL\n         ORDER BY part.library_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c718021ef9825319ba94e17e921bdfa48da57a0e7c696c1e46bce99a8916f67f"
+}

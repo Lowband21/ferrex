@@ -291,16 +291,20 @@ pub async fn fill(
     Ok(())
 }
 
-/// What is in a share.
+/// What is in a share. A library or a collection that somebody has made private
+/// since is not in it any more, and [`fill`] would refuse it.
 pub async fn content(pool: &PgPool, id: Uuid) -> Result<Content> {
     let libraries = sqlx::query_scalar!(
-        "SELECT library_id FROM ferrex.share_libraries WHERE share_id = $1
-         ORDER BY library_id",
+        "SELECT part.library_id FROM ferrex.share_libraries part
+         JOIN ferrex.libraries library ON library.id = part.library_id
+         WHERE part.share_id = $1 AND library.private_owner_id IS NULL
+         ORDER BY part.library_id",
         id,
     );
     let collections = sqlx::query_scalar!(
-        "SELECT collection_id FROM ferrex.share_collections
-         WHERE share_id = $1 ORDER BY collection_id",
+        "SELECT part.collection_id FROM ferrex.share_collections part
+         JOIN ferrex.open_collections kept ON kept.id = part.collection_id
+         WHERE part.share_id = $1 ORDER BY part.collection_id",
         id,
     );
     let titles = sqlx::query!(
@@ -338,7 +342,8 @@ pub struct Halves<'a> {
 }
 
 /// Another server uses an invitation. It works once, and only for a server
-/// that has no other share here. `None` if there is no such invitation.
+/// that has no other share here, unless the last day of that one is over.
+/// `None` if there is no such invitation.
 pub async fn ask(
     pool: &PgPool,
     invitation: &[u8],
@@ -347,6 +352,23 @@ pub async fn ask(
     halves: Halves<'_>,
 ) -> Result<Option<Share>> {
     let name: String = name.trim().chars().take(80).collect();
+    let mut both = pool.begin().await?;
+    // Nobody ends a share by hand that is over already, so its key would be
+    // taken for good.
+    sqlx::query!(
+        "UPDATE ferrex.shares SET
+             ended_at = ends_at, caller = NULL, caller_seal = NULL,
+             half = NULL, code = NULL
+         WHERE caller = $2 AND ended_at IS NULL AND ends_at <= now()
+           AND EXISTS (SELECT FROM ferrex.shares new
+                       WHERE new.invitation = $1
+                         AND new.invitation_ends > now()
+                         AND new.ended_at IS NULL)",
+        invitation,
+        caller,
+    )
+    .execute(&mut *both)
+    .await?;
     let id = sqlx::query_scalar!(
         "UPDATE ferrex.shares SET
              invitation = NULL, invitation_ends = NULL, caller = $2,
@@ -361,7 +383,7 @@ pub async fn ask(
         halves.seal,
         halves.own,
     );
-    let id = id.fetch_optional(pool).await.map_err(|error| {
+    let id = id.fetch_optional(&mut *both).await.map_err(|error| {
         let database = error.as_database_error();
         let taken = Some("shares_caller_key");
         if database.is_some_and(|one| one.constraint() == taken) {
@@ -370,6 +392,7 @@ pub async fn ask(
             error.into()
         }
     })?;
+    both.commit().await?;
     match id {
         Some(id) => find(pool, id).await,
         None => Ok(None),

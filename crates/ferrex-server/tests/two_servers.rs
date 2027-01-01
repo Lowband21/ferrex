@@ -624,6 +624,28 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
     assert_eq!(round(&ben.state, origin.id, &stop).await?.added, 1);
     assert_eq!(films().await?, [(file, true)], "the same file as before");
 
+    // A collection that Ann keeps to herself from now on is no longer in it,
+    // so she can still change the rest.
+    let path = at(shares::USE, invited.share.id);
+    let holds = async || -> Result<Vec<Uuid>> {
+        let used: Use = ann.ask(Method::GET, &path, json!(null)).await?;
+        Ok(used.content.collections)
+    };
+    assert_eq!(holds().await?, [deserts]);
+    let keep = async |visibility: &str| {
+        sqlx::query(
+            "UPDATE ferrex.collection_definitions SET visibility = $2
+             WHERE id = $1",
+        )
+        .bind(deserts)
+        .bind(visibility)
+        .execute(&ann.pool)
+        .await
+    };
+    keep("private").await?;
+    assert!(holds().await?.is_empty());
+    keep("shared").await?;
+
     // Its last day ends what runs, however slowly somebody reads. All that is
     // between the two keeps some of a film, so this one has to be longer.
     let longer = fs::File::options().write(true).open(ann.path_of("Dune"))?;
@@ -632,7 +654,8 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
     let ends = chrono::Utc::now() + chrono::TimeDelta::seconds(3);
     wanted["limits"]["ends_at"] = json!(ends.to_rfc3339());
     let path = at(shares::SHARE, invited.share.id);
-    let _: Vec<Share> = ann.ask(Method::PUT, &path, wanted).await?;
+    let changed = ann.ask(Method::PUT, &path, wanted.clone());
+    let _: Vec<Share> = changed.await?;
     let mut playing = ben.part(file, "bytes=0-").await?;
     let first = playing.chunk().await?.context("nothing arrives")?;
     sleep(Duration::from_secs(4)).await;
@@ -643,6 +666,20 @@ async fn a_film_goes_from_one_house_to_the_other_and_back(
         length += part.len();
     }
     assert!(length < 200_000_000, "{length} bytes, with some on the way");
+
+    // What is over does not stand in the way of another invitation.
+    wanted["limits"] = json!({ "streams": 2 });
+    let next: Invited = ann.ask(Method::POST, shares::SHARES, wanted).await?;
+    let accepted = json!({ "link": next.link, "own_name": "Ben's house" });
+    let asking: Asking =
+        ben.ask(Method::POST, shares::ACCEPT, accepted).await?;
+    assert_eq!(asking.origin, origin.id);
+    assert!(!asking.code.is_empty(), "Ann has to agree again");
+    let all: Vec<Share> =
+        ann.ask(Method::GET, shares::SHARES, json!(null)).await?;
+    let stage = |id| all.iter().find(|one| one.id == id).map(|one| one.stage);
+    assert_eq!(stage(next.share.id), Some(Stage::Asked));
+    assert_eq!(stage(invited.share.id), Some(Stage::Ended));
     listener.close().await;
     Ok(())
 }

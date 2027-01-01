@@ -382,6 +382,15 @@ async fn rules_take_what_they_say_and_no_more(pool: PgPool) -> Result<()> {
     );
     assert_eq!(taken().await?, ["1"]);
 
+    // The first one that takes a title decides, so they keep their order.
+    let many = (1..=40).map(|size| Rule {
+        min_height: Some(2160 - size),
+        ..rule.clone()
+    });
+    let many: Vec<Rule> = many.collect();
+    put(&mut connection, &many).await?;
+    assert_eq!(rules::all(&pool, origin).await?, many);
+
     let unsure = Rule {
         unsure: true,
         ..rule.clone()
@@ -890,6 +899,16 @@ async fn an_overview_says_what_an_origin_brings(pool: PgPool) -> Result<()> {
     let ids: Vec<_> = newest.iter().map(|one| one.id).collect();
     assert_eq!(ids, [Some(ronin), Some(heat)]);
     assert_eq!(newest[1].name, "Heat");
+    // What plays from this server alone has no other name.
+    let (lonely, _) =
+        title(&pool, 1, "/fixture/library/a/lonely.mkv", None).await?;
+    let all = [heat, ronin, lonely];
+    let names = overview::listed(&pool, origin, &all).await?;
+    let name = |id| names.get(&id).map(String::as_str);
+    assert_eq!(
+        [name(heat), name(ronin), name(lonely)],
+        [Some("Heat"), Some("Ronin"), None]
+    );
     let hour = TimeDelta::hours(1);
     let came = async |since| overview::came_since(&pool, origin, since).await;
     assert_eq!(came(Utc::now() - hour).await?, 2);

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT title.id AS \"id!\", offer.title AS \"title!\"\n        FROM unnest($2::uuid[]) AS title(id)\n        CROSS JOIN LATERAL (\n            SELECT coalesce(whole.title, part.title) AS title\n            FROM ferrex.media_files file\n            JOIN ferrex.origin_offers part ON part.id = file.offer_id\n            LEFT JOIN ferrex.origin_offers whole ON whole.id = part.series_id\n            WHERE file.origin_id = $1 AND file.media_id IN (\n                SELECT title.id\n                UNION ALL\n                SELECT episode.id FROM ferrex.episode_references episode\n                WHERE episode.series_id = title.id)\n            ORDER BY file.is_available DESC, file.id\n            LIMIT 1\n        ) offer\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "d7da1017b22151ec209f37aa225b6ac290b1b25c5bd6a7cf9991b1fb05e40a3d"
+}

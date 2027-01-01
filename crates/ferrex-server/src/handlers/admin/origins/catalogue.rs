@@ -124,6 +124,17 @@ pub async fn overview(
         waits,
     )?;
     unclear.truncate(GLANCE);
+    let titles = |all: Vec<overview::Title>| all.into_iter().map(title);
+    let mut newest: Vec<Title> = titles(newest).collect();
+    let mut watched = watched(seen);
+    let often = watched.titles.iter_mut().map(|one| &mut one.title);
+    let mut both: Vec<_> = newest.iter_mut().chain(often).collect();
+    let ids: Vec<Uuid> = both.iter().filter_map(|one| one.id).collect();
+    let listed = overview::listed(pool, id, &ids).await?;
+    for one in &mut both {
+        let name = one.id.and_then(|id| listed.get(&id));
+        one.listed = name.filter(|name| **name != one.title).cloned();
+    }
     let now = state.origins().watching(id);
     let now: HashSet<Uuid> = now.into_iter().map(|(user, _)| user).collect();
     let people = people.into_iter().map(|one| Person {
@@ -133,11 +144,10 @@ pub async fn overview(
         may: one.may,
         last_at: one.last_at.map(said),
     });
-    let titles = |all: Vec<overview::Title>| all.into_iter().map(title);
     answer(Overview {
-        newest: titles(newest).collect(),
+        newest,
         came_today,
-        watched: watched(seen),
+        watched,
         people: people.collect(),
         unclear: shown(pool, unclear).await?,
         waits: waits.map(|waits| Waits {
@@ -155,6 +165,7 @@ pub(in crate::handlers::admin) fn title(one: overview::Title) -> Title {
         series: one.is_series,
         poster: poster.and_then(|at| art::address(art::SMALL, at)),
         title: one.name,
+        listed: None,
         year: one.year,
     }
 }
@@ -636,15 +647,18 @@ pub async fn compare(
         section.of == of && one.sections.contains(&section.key)
     });
     let sections = listed.map(|section| section.name).collect();
-    // What fits its length is what people should look at first.
-    if let Some(likely) = &known.likely {
-        if !found.iter().any(|one| one.tmdb == likely.tmdb_id) {
-            let number = format!("tmdb {}", likely.tmdb_id);
+    // What it counts as now is what people should look at first. As long as
+    // nobody can be sure, that is what fits its length.
+    let now = one.tmdb_id.and_then(|number| u64::try_from(number).ok());
+    let likely = known.likely.as_ref().map(|likely| likely.tmdb_id);
+    if let Some(first) = now.or(likely) {
+        if !found.iter().any(|one| one.tmdb == first) {
+            let number = format!("tmdb {first}");
             let missing =
                 candidates(&state, user.id, is_series, &number, &said).await?;
             found.extend(missing);
         }
-        found.sort_by_key(|one| one.tmdb != likely.tmdb_id);
+        found.sort_by_key(|one| one.tmdb != first);
     }
     let claim = take::numbers(&offered.claims).into_iter().next();
     let claim = claim.map(|number| match number {

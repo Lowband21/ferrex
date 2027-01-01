@@ -92,7 +92,8 @@ pub async fn check(pool: &PgPool, rules: &[Rule]) -> Result<()> {
     Ok(())
 }
 
-/// Puts these rules in place of those that an origin has.
+/// Puts these rules in place of those that an origin has. The first one that
+/// takes a title decides where it goes, so they stay in this order.
 pub async fn replace(
     connection: &mut PgConnection,
     origin: Uuid,
@@ -104,14 +105,15 @@ pub async fn replace(
     )
     .execute(&mut *connection)
     .await?;
-    for rule in rules {
+    for (place, rule) in (0_i32..).zip(rules) {
         let (holds, kind) = kind(rule);
         let added = sqlx::query!(
             "INSERT INTO ferrex.origin_rules (
                  origin_id, holds, library_id, sections, languages, min_height,
-                 adult, unsure
+                 adult, unsure, created_at
              )
-             SELECT $1, $2, library.id, $4, $5, $6, $7, $8
+             SELECT $1, $2, library.id, $4, $5, $6, $7, $8,
+                    now() + $10::integer * interval '1 microsecond'
              FROM ferrex.libraries library
              WHERE library.id = $3 AND library.library_type = $9
                AND NOT EXISTS (SELECT FROM ferrex.broadcast_roots recording
@@ -125,6 +127,7 @@ pub async fn replace(
             rule.adult,
             rule.unsure,
             kind,
+            place,
         );
         if added.execute(&mut *connection).await?.rows_affected() == 0 {
             return Err(unfit(holds));

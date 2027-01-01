@@ -7,6 +7,7 @@
 use crate::error::Result;
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// A film or a series of the library.
@@ -63,6 +64,38 @@ pub async fn newest(
     )
     .fetch_all(pool)
     .await?)
+}
+
+/// What an origin calls these films and series of the library, as far as it
+/// plays them. That can be another name than the one that they have here.
+pub async fn listed(
+    pool: &PgPool,
+    origin: Uuid,
+    titles: &[Uuid],
+) -> Result<HashMap<Uuid, String>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT title.id AS "id!", offer.title AS "title!"
+        FROM unnest($2::uuid[]) AS title(id)
+        CROSS JOIN LATERAL (
+            SELECT coalesce(whole.title, part.title) AS title
+            FROM ferrex.media_files file
+            JOIN ferrex.origin_offers part ON part.id = file.offer_id
+            LEFT JOIN ferrex.origin_offers whole ON whole.id = part.series_id
+            WHERE file.origin_id = $1 AND file.media_id IN (
+                SELECT title.id
+                UNION ALL
+                SELECT episode.id FROM ferrex.episode_references episode
+                WHERE episode.series_id = title.id)
+            ORDER BY file.is_available DESC, file.id
+            LIMIT 1
+        ) offer
+        "#,
+        origin,
+        titles,
+    );
+    let rows = rows.fetch_all(pool).await?.into_iter();
+    Ok(rows.map(|row| (row.id, row.title)).collect())
 }
 
 /// How many titles an origin has brought since then.

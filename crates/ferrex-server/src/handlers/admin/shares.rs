@@ -41,7 +41,7 @@ use ferrex_core::{
 };
 use ferrex_sources::{
     SourceError,
-    peer::{Join, Peer},
+    peer::{self, Join, Peer},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -587,9 +587,14 @@ pub async fn accept(
     };
     let joined = async {
         let peer = Peer::through(bridge.base_url())?;
-        // Without a half, this server was let in earlier.
-        let Some(theirs) = peer.join(&join).await?.half else {
-            return Ok(None);
+        let joined = peer.join(&join).await?;
+        // Without a half, this server was let in earlier, or another share
+        // stands in the way that is over.
+        let Some(theirs) = joined.half else {
+            return match joined.state {
+                peer::State::Ended => Err(SourceError::Ended),
+                _ => Ok(None),
+            };
         };
         peer.confirm(&own).await?;
         let keys = [&*server.endpoint_key, &*caller];
