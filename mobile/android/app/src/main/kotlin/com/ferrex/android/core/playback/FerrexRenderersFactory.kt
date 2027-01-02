@@ -46,6 +46,9 @@ internal class FerrexRenderersFactory(
         private set
     @Volatile private var softwareMime: String? = null
 
+    /** Keeps the sound of this player in step with a screen beside it. */
+    val pace = FinePace()
+
     init {
         // Explicitly add only the audio extension. No experimental FFmpeg video renderer.
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_OFF)
@@ -80,7 +83,7 @@ internal class FerrexRenderersFactory(
     fun resetForMediaItem() { softwareMime = null }
 
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-        soundOutput(context, enableFloatOutput, enableAudioTrackPlaybackParams).let { meter?.observe(it) ?: it }
+        soundOutput(context, enableFloatOutput, enableAudioTrackPlaybackParams, pace).let { meter?.observe(it) ?: it }
 
     override fun buildVideoRenderers(
         context: Context,

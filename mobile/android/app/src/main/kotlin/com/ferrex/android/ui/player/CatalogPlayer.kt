@@ -67,8 +67,9 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
+    val factory = remember(stream, music) { if (music == null) renderers(context) else null }
     val player = remember(stream, music) {
-        music?.player ?: ExoPlayer.Builder(context, renderers(context)).build().apply {
+        if (factory == null) music!!.player else ExoPlayer.Builder(context, factory).build().apply {
             setAudioAttributes(AudioAttributes.DEFAULT, true)
             setHandleAudioBecomingNoisy(true)
             if (!stream.playback.video) {
@@ -194,6 +195,7 @@ internal fun CatalogPlayer(stream: CatalogInput, title: String, remote: RemoteRu
             revoke = ::invalidate, target = partyTarget, ticket = (stream as? CatalogStream)?.partyVisit,
             speed = { player.setPlaybackSpeed(it.coerceIn(0.5f, 2f)) },
             muted = { acquiring = it; player.volume = if (acquiring) 0f else outputVolume * trim },
+            pace = { (factory as? FerrexRenderersFactory)?.pace?.ppm = it },
             finishVideo = { finish() })
         val available = remote?.attachCatalog(output) != false
         hasOutput = available

@@ -43,6 +43,14 @@ The party goes on. Each screen plays what it has loaded and takes its seat back 
 
 If a party can't go on, each screen says so and keeps playing on its own.
 
+## Two screens in one room
+
+Screens that can be heard together stay closer in step. That goes for screens on your own account and for guests on the same home network. Once they have caught up with the party, they close what is left by playing up to a thousandth faster or slower. You don't hear or see that, and after about a minute most of the echo between them is gone. Everybody else's screen is left alone.
+
+The desktop and Android apps do this. An iPhone, an [LG TV](/start/lg-tv/) and surround sound that a receiver decodes stay as close as they do in any party.
+
+A TV, soundbar or Bluetooth speaker can hold the sound back on its own, and Ferrex can't see by how much. If an echo remains, turn all but one or two screens down.
+
 ## If a screen falls behind
 
 A buffering screen can catch up without pausing everyone else. *Best effort* means Ferrex can't confirm a close match to the party clock. Try **Resync here**. If a disconnected screen loses its place in the party after the 30-second grace period, rejoin with the code.

@@ -1276,6 +1276,9 @@ internal class PlaybackSessionHost(
         actual.volume = userLevel() * outputGain
     }
 
+    /** Keeps the film in step with a screen beside this one. Its speed stays what it is for everybody who asks. */
+    fun setPace(ppm: Int) { live?.player?.pace(ppm) }
+
     /** The user's volume for reporting, independent of acquisition gain. */
     fun reportedVolume(fallback: Float): Float = if (deviceVolumeKnown) userLevel() else fallback
 

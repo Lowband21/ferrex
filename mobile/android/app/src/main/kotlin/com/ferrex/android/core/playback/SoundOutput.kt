@@ -14,8 +14,12 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink.AudioTrackBufferSizeProv
  * A TV or receiver can get surround sound as it is. Android then takes a new speed, says that the sound runs that fast,
  * and leaves it as it was. The picture runs ahead and is set back, all through a film that is kept in step with others.
  * So a TV gets its speed from Media3, which reaches the speakers after what is on its way.
+ *
+ * [pace] is the little that keeps this screen in step with one beside it. No output has to know of it.
  */
-internal fun soundOutput(context: Context, floats: Boolean, platformSpeed: Boolean): AudioSink = DefaultAudioSink.Builder(context)
+internal fun soundOutput(context: Context, floats: Boolean, platformSpeed: Boolean,
+    pace: FinePace = FinePace()): AudioSink = DefaultAudioSink.Builder(context)
+    .setAudioProcessorChain(PacedSound(pace))
     .setEnableFloatOutput(floats)
     .setEnableAudioTrackPlaybackParams(platformSpeed && AndroidAudioOutput(context).mixesSurround())
     .setAudioTrackBufferSizeProvider(SoundBuffers)

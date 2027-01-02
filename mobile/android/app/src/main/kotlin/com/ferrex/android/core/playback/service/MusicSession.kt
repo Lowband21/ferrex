@@ -161,7 +161,8 @@ internal class MusicSession(
     override val expanded = MutableStateFlow(true)
     override val art = MusicArtwork()
     override val meter = PlayingSpectrum()
-    override val player = ExoPlayer.Builder(context, FerrexRenderersFactory(context, meter)).build().apply {
+    private val sound = FerrexRenderersFactory(context, meter)
+    override val player = ExoPlayer.Builder(context, sound).build().apply {
         setAudioAttributes(AudioAttributes.DEFAULT, true)
         setHandleAudioBecomingNoisy(true)
         setWakeMode(C.WAKE_MODE_NETWORK)
@@ -345,6 +346,7 @@ internal class MusicSession(
         val artist = detail.media?.artists?.joinToString(" · ").orEmpty()
         generation = MusicOutput.nextSerial()
         stream = next
+        sound.pace.ppm = 0
         art.select(scope, { stream === next && current() }) {
             browser.cover(screen.visit, detail.summary)
         }
@@ -381,6 +383,7 @@ internal class MusicSession(
                 acquiring = it
                 player.volume = if (it) 0f else outputVolume * trim
             } },
+            pace = { if (stream === next) sound.pace.ppm = it },
             finishVideo = { if (stream === next) finish() })
         if (remote?.attachCatalog(route) == false) return false
         output = route

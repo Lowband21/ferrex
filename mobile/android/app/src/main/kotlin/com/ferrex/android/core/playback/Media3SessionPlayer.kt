@@ -56,6 +56,8 @@ internal interface SessionPlayer {
     val connectionSpeed: Long? get() = null
     /** This device is on another network now. */
     fun moved() {}
+    /** Plays this many parts in a million faster, which nobody hears or sees. */
+    fun pace(ppm: Int) {}
     /** The soundtrack that plays, by its index in the file. */
     val soundtrack: UInt? get() = null
     /** Loads a little of the original while the film plays. [done] gets the bytes and the milliseconds they took. */
@@ -239,6 +241,7 @@ internal class Media3SessionPlayer(
             }
     }
     override val positionMs get() = media3.currentPosition.coerceAtLeast(0)
+    override fun pace(ppm: Int) { renderers.pace.ppm = ppm }
     override val durationMs get() = media3.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0
     override val playing get() = media3.isPlaying
     override val pictureSize get() = media3.videoSize.takeIf { it.width > 0 && it.height > 0 }?.let { it.width to it.height }
@@ -475,7 +478,8 @@ internal class Media3SessionPlayer(
         val still = StandstillPolicy.reduce(standstill, now, media3.isPlaying && !recoveringAudio, positionMs, telemetry.sample(now).failure)
         standstill = still.state
         still.failure?.let(::deliverFailure)
-        stalls.soundClock(now, media3.currentPosition, media3.isPlaying && media3.playbackParameters.speed == 1f)
+        stalls.soundClock(now, media3.currentPosition, media3.isPlaying && media3.playbackParameters.speed == 1f &&
+            renderers.pace.ppm == 0)
         if (now - lastDiagnosticMs >= 1_000) {
             lastDiagnosticMs = now
             val sample = signals(now)

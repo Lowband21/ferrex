@@ -78,6 +78,30 @@ class SoundOutputTest {
         assertEquals(24_000.0, framesOfASecondAtTwiceTheSpeed().toDouble(), 1_500.0)
     }
 
+    /** Ten seconds of a film at a thousandth faster are 9.99 seconds of sound, and the player knows where it is. */
+    @Test fun aPaceReachesTheSpeakers() {
+        var bytes = 0
+        val listener = ShadowAudioTrack.OnAudioDataWrittenListener { _, data, _ -> bytes += data.size }
+        ShadowAudioTrack.addAudioDataListener(listener)
+        val pace = FinePace()
+        val sink = soundOutput(RuntimeEnvironment.getApplication(), floats = false, platformSpeed = false, pace)
+        try {
+            sink.configure(surround, 0, null)
+            pace.ppm = 1_000
+            sink.play()
+            val film = ByteBuffer.allocateDirect(480_000 * 12).order(ByteOrder.LITTLE_ENDIAN)
+            repeat(20_000) { if (film.hasRemaining()) sink.handleBuffer(film, 0, 1) }
+            repeat(1_000) { sink.playToEndOfStream() }
+            assertFalse(film.hasRemaining())
+            assertEquals(PlaybackParameters.DEFAULT, sink.playbackParameters)
+        } finally {
+            ShadowAudioTrack.removeAudioDataListener(listener)
+            sink.reset()
+            sink.release()
+        }
+        assertEquals(479_520.0, bytes / 12.0, 2.0)
+    }
+
     @Test fun thePlayersOwnOutputDoesNotGrowWithTheSpeedItAllows() {
         val opened = mutableListOf<AudioSink.AudioTrackConfig>()
         val sink = soundOutput(RuntimeEnvironment.getApplication(), floats = false, platformSpeed = true)

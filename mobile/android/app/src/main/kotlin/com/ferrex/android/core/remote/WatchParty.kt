@@ -472,7 +472,7 @@ internal class WatchParty(
         val room = current ?: return
         if (mutable.value.reconnecting) return
         release(pause = false, keep = true)
-        follower = adapter.newPartyFollower(room.timeline)
+        follower = adapter.newPartyFollower(room)
         waitingSince = nowUs()
     }
 
@@ -697,11 +697,13 @@ internal class WatchParty(
             }
             previous.reconnecting -> {
                 if (!matches(room)) { browse(); return }
-                follower = adapter.newPartyFollower(room.timeline)
+                follower = adapter.newPartyFollower(room)
                 waitingSince = nowUs()
             }
             old.revision != room.revision -> follower?.retarget(room.timeline)
         }
+        // Somebody in the same room came, left or went back to browsing.
+        if (old != null && old.near != room.near) follower?.near(room.near)
         if (room.timeline.ratePpm == 0 && (old?.revision != room.revision || previous.reconnecting) && matches(room)) {
             val video = watchingVideo
             if (video != null) video.follow(listOf(Act.Pause)) { matches(room) }
@@ -774,7 +776,7 @@ internal class WatchParty(
         generation = null // Only bind the installed decoder on a fresh observation.
         speed = host.partySpeed()
         waitingSince = nowUs()
-        follower = adapter.newPartyFollower(room.timeline)
+        follower = adapter.newPartyFollower(room)
     }
 
     private fun prepare(room: PartySnapshot) {

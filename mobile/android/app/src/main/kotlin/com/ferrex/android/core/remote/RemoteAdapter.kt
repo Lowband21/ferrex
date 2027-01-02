@@ -40,9 +40,10 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
      *  Seeded from a current phone, where a Media3 start lands 446-478 ms after the request. */
     private var lead=Lead(460_000u,460_000u,1_000_000u,1_000_000u,false,false,false)
     internal var party: WatchParty? = null
-    fun newPartyFollower(timeline: PlaybackTimeline) = PartyFollowerHandle(timeline, lead, true)
+    fun newPartyFollower(room: PartySnapshot) =
+        PartyFollowerHandle(room.timeline, lead, true).also { it.near(room.near) }
     fun applyPartyActions(actions: List<Act>, current: () -> Boolean) { apply(actions, current) }
-    fun restorePartyOutput() = restoreOutput()
+    fun restorePartyOutput() { restoreOutput(); host.setPace(0) }
     private var fadeStart: Long?=null
     /** A finished acquisition stays with its follower so a re-sent Follow does not re-acquire. */
     private var aligned: Follower?=null
@@ -647,7 +648,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 Act.Play -> host.dispatchControl(PlaybackControl.SetPlaying(true),origin=PlaybackInputOrigin.Receiver)
                 Act.Pause -> host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
                 is Act.Rate -> host.setOrdinaryRate(act.ppm/1_000_000f)
-                is Act.Pace -> Unit // Only for a screen that was told of another one near it.
+                is Act.Pace -> host.setPace(act.ppm)
                 is Act.Done -> done=true
             }
         }
