@@ -17,6 +17,72 @@ private func broadcastSample() throws -> [String: Any] {
 
 final class BroadcastTests: XCTestCase {
     @MainActor
+    func testChannelsOnlyOffersAuthorisedBroadcastDestinations() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let features = fixture.data.features
+        let memory = features.channelGuide
+        let service = BroadcastService(features: features, session: try XCTUnwrap(features.session))
+        let path = "api/v1/live/guide"
+        let sample = try broadcastSample()
+        func answer(_ data: [String: Any]) throws -> NativeResponse {
+            let body = try JSONSerialization.data(withJSONObject: ["status": "success", "data": data])
+            return NativeResponse(status: 200, body: body)
+        }
+        var disabled = try XCTUnwrap(sample["recordings_only"] as? [String: Any])
+        let archive = try answer(disabled)
+        disabled["recordings_available"] = false
+        var loading = try XCTUnwrap(sample["guide"] as? [String: Any])
+        loading["channels"] = []
+        loading["initializing"] = true
+        loading["recordings_available"] = nil
+        fixture.json.answer(path, try answer(disabled), NativeResponse(status: 404), NativeResponse(status: 403),
+                            try answer(loading), archive, NativeResponse(status: 503))
+        XCTAssertEqual(memory.broadcastAccess, .hidden)
+        for expected in [Broadcast.Access.hidden, .hidden, .hidden, .live, .recordings, .hidden] {
+            await memory.checkBroadcast(service)
+            XCTAssertEqual(memory.broadcastAccess, expected)
+        }
+        XCTAssertEqual(BroadcastTab.available(.hidden), [])
+        XCTAssertEqual(BroadcastTab.available(.recordings), [.recordings, .rules])
+        XCTAssertEqual(BroadcastTab.available(.live), BroadcastTab.allCases)
+        XCTAssertEqual(fixture.json.count(path), 6)
+        XCTAssertTrue(fixture.json.requests.filter { $0.path == path }.allSatisfy {
+            $0.method == .get && $0.query.contains(.init("limit", "0")) &&
+                $0.query.contains(.init("channel", "00000000-0000-0000-0000-000000000000"))
+        })
+        XCTAssertEqual(fixture.json.count("api/v1/live/recordings"), 0)
+        XCTAssertEqual(fixture.json.count("api/v1/live/screens"), 0)
+
+        // A late reply must never reintroduce links for the next login.
+        fixture.json.answer(path, try answer(loading))
+        fixture.json.held.insert(path)
+        let pending = Task { await memory.checkBroadcast(service) }
+        await fixture.json.waitForHeldRequest()
+        XCTAssertEqual(fixture.json.waitingCount, 1)
+        fixture.data.follow(.signedOut(server: LibraryFixtures.server, reason: .signedOut))
+        fixture.json.release()
+        await pending.value
+        XCTAssertFalse(memory === features.channelGuide)
+        XCTAssertEqual(features.channelGuide.broadcastAccess, .hidden)
+        XCTAssertEqual(memory.broadcastAccess, .hidden)
+    }
+
+    @MainActor
+    func testLosingLiveAccessClosesTheGuideButPreservesAuthorisedRecordings() {
+        let memory = ChannelGuideMemory()
+        memory.setBroadcastAccess(.live)
+        memory.broadcast = .guide
+        memory.setBroadcastAccess(.recordings)
+        XCTAssertNil(memory.broadcast)
+        memory.broadcast = .recordings
+        memory.setBroadcastAccess(.recordings)
+        XCTAssertEqual(memory.broadcast, .recordings)
+        memory.setBroadcastAccess(.hidden)
+        XCTAssertNil(memory.broadcast)
+    }
+
+    @MainActor
     func testGuideRetriesBackOffSilentlyAndKeepAccessAndForegroundFailures() {
         var refresh = BroadcastRefresh()
         for failure in [NativeRequestError.unreachable, .http(status: 503), .closed] {

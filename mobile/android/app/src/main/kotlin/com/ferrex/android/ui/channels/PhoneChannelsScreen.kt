@@ -4,9 +4,8 @@ import com.ferrex.android.ui.components.FerrexFeedback
 import com.ferrex.android.ui.components.FeedbackKind
 import com.ferrex.android.core.broadcast.BroadcastTransport
 import com.ferrex.android.ui.broadcast.BroadcastScreen
-import com.ferrex.android.ui.broadcast.BroadcastTab
+import com.ferrex.android.ui.broadcast.rememberBroadcastDirectory
 import com.ferrex.android.ui.broadcast.PlayRecorded
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -54,7 +53,6 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     val model = observedModel
     LaunchedEffect(feature) { feature.changes.collect { observedModel = feature.snapshot() } }
     val binding = model.fence?.binding
-    var live by rememberSaveable(binding) { mutableStateOf<BroadcastTab?>(null) }
     ChannelDirectoryRefresh(feature, binding)
     val visibleArtwork = remember(binding) { mutableStateMapOf<ImageRequestKey, Int>() }
     val visibleImageKeys = visibleArtwork.keys.toSet()
@@ -113,6 +111,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
         else notice = "Playback changed. Check this channel again."
     }
     val visitingBoard = fence?.scene?.surface == ChannelSurface.TurnBoard
+    val live = rememberBroadcastDirectory(broadcast, binding, model.authoring == null && !visitingBoard && !choosingFollow)
     fun back() {
         if (visitingBoard && onBackFromBoard?.invoke(fence) != true) feature.controller.showDirectory()
     }
@@ -139,10 +138,11 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
             if (state.status == ChannelFeatureStatus.Unsupported) Text("Channels aren’t available on this server.", color = ChannelPhoneColors.Muted)
         }
         Surface(modifier.fillMaxSize(), color = pageGround(), contentColor = MaterialTheme.colorScheme.onBackground) {
-            val tab = live
+            val tab = live.tab
             when {
                 tab != null && broadcast != null && binding != null && model.authoring == null && !visitingBoard ->
-                    BroadcastScreen(broadcast, binding, tab, television = false, play = playRecording, leave = { live = null })
+                    BroadcastScreen(broadcast, binding, tab, television = false, play = playRecording,
+                        leave = { live.select(null) }, directory = live)
                 model.authoring != null -> AndroidChannelEditor(feature, model, library, authorList, artwork, onLibraryRequested, recovery)
                 model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {
                     PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, {
@@ -206,7 +206,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                             onNewCollection = { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy(state.capabilities?.max_entries ?: 50))) } },
                             onContinue = { if (retained != null) fence?.let { feature.resumeAuthoring(it, retained.key) } },
                             onDiscard = { retained?.let { feature.hideEditor(it.key, discard = true) } },
-                            broadcast = if (broadcast != null && binding != null) ({ selected -> live = selected }) else null,
+                            broadcast = live,
                             filters = filters, following = if (canFollow) ({ choosingFollow = true }) else null,
                             onArchive = { item ->
                                 notice = if (fence?.let { feature.setArchived(it, item) } == true) null

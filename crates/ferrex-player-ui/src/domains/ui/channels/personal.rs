@@ -240,6 +240,7 @@ pub enum Effect {
 pub enum Message {
     Noop,
     OpenDesktopEditor,
+    OpenBroadcast(crate::domains::ui::channels::broadcast::Page),
     EditField(entry::Target),
     Enter(Uuid, crate::domains::ui::channels::keypad::Key),
     SaveReviewed {
@@ -984,7 +985,9 @@ impl PersonalState {
 
 pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
     match message {
-        Message::Noop | Message::OpenDesktopEditor => Vec::new(),
+        Message::Noop
+        | Message::OpenDesktopEditor
+        | Message::OpenBroadcast(_) => Vec::new(),
         Message::Programme(action) => programme::update(state, action),
         Message::Guide(action) => guide::update(state, action),
         Message::Builder(action) => builder::update(state, action),

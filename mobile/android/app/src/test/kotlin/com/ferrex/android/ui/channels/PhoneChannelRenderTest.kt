@@ -32,6 +32,7 @@ import com.ferrex.android.ui.broadcast.LiveBanner
 import com.ferrex.android.ui.broadcast.LiveReadout
 import com.ferrex.android.ui.broadcast.BroadcastScreen
 import com.ferrex.android.ui.broadcast.BroadcastTab
+import com.ferrex.android.ui.broadcast.rememberBroadcastDirectory
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import com.ferrex.android.core.collections.ChannelProgress
@@ -187,6 +188,51 @@ class PhoneChannelRenderTest {
                 screen.tap("Beginning")
                 assertEquals("start", chosen)
             }
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun broadcastLinksFollowTheCurrentLoginWithoutLeavingAnEmptyHeadingGap() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val server = MockWebServer()
+        server.start()
+        try {
+            val fixture = requireNotNull(javaClass.getResourceAsStream("/broadcast/series.json"))
+                .bufferedReader().use { org.json.JSONObject(it.readText()) }
+            val binding = mutableStateOf<ChannelBinding?>(null)
+            val transport = BroadcastTransport(scope, { ChannelCredentials("viewer") { true } }, { false })
+            PhoneScreen(height = 1900) {
+                FerrexTheme {
+                    val live = rememberBroadcastDirectory(transport, binding.value, true)
+                    PhoneChannelDirectory(ChannelDirectoryReadModel(emptyList(), false, null, true, true),
+                        androidx.compose.foundation.lazy.grid.rememberLazyGridState(), true, null, true,
+                        {}, {}, {}, {}, {}, {}, GuideFilters(), {}, {}, broadcast = live)
+                }
+            }.use { screen ->
+                fun heading() = screen.actions("Make your first channel").single().boundsInRoot.top
+                val top = heading()
+                assertTrue(screen.actions("Live TV").isEmpty())
+                assertTrue(screen.actions("Recordings").isEmpty())
+                assertEquals(0, server.requestCount)
+                for (section in listOf("guide", "recordings_only")) {
+                    val page = org.json.JSONObject().put("data", fixture.getJSONObject(section))
+                    server.enqueue(MockResponse().setBody(page.toString()))
+                    binding.value = channelBinding(server.url("/").toString(), section)
+                    screen.awaitLabel("Recordings")
+                    assertEquals(section == "guide", screen.actions("Live TV").isNotEmpty())
+                    assertTrue(heading() > top)
+                }
+                server.enqueue(MockResponse().setResponseCode(403))
+                binding.value = channelBinding(server.url("/").toString(), "no-access")
+                screen.settle()
+                assertTrue(screen.actions("Live TV").isEmpty())
+                assertTrue(screen.actions("Recordings").isEmpty())
+                assertEquals(top, heading(), 0.5f)
+                assertEquals(3, server.requestCount)
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
         }
     }
 
@@ -429,8 +475,13 @@ class PhoneChannelRenderTest {
             val binding = channelBinding(server.url("/").toString())
             val transport = BroadcastTransport(scope, { ChannelCredentials("viewer") { true } }, { true })
             PhoneScreen(height = 2350) {
-                FerrexTheme {
-                    BroadcastScreen(transport, binding, BroadcastTab.Guide, false, { _, _, _ -> false }, {})
+                // Exercise the time grid and its per-station focus targets.
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(1f)
+                ) {
+                    FerrexTheme {
+                        BroadcastScreen(transport, binding, BroadcastTab.Guide, false, { _, _, _ -> false }, {})
+                    }
                 }
             }.use { screen ->
                 screen.awaitLabel("Loading channels and programmes…")
@@ -448,6 +499,19 @@ class PhoneChannelRenderTest {
                 screen.settle()
                 assertEquals(4, server.requestCount)
                 repeat(4) { assertEquals("GET", server.takeRequest().method) }
+
+                // A subsequent update can also extend an already populated time grid.
+                val stations = guide.getJSONArray("channels")
+                stations.put(org.json.JSONObject(stations.getJSONObject(0).toString())
+                    .put("id", "second-station").put("name", "City desk")
+                    .put("programmes", org.json.JSONArray()))
+                guide.put("total", stations.length())
+                for (page in listOf(guide, schedule)) {
+                    server.enqueue(MockResponse().setBody(org.json.JSONObject().put("data", page).toString()))
+                }
+                screen.tap("Refresh")
+                screen.awaitLabel("City desk")
+                screen.awaitLabel("Field Notes")
             }
         } finally {
             scope.cancel()

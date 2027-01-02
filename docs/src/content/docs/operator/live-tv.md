@@ -117,6 +117,8 @@ Use `mode = "compatible"` for H.264 video and AAC audio on a client that cannot 
 
 ## Watch and record
 
+**Channels** shows **Live TV** and **Recordings** to viewers with access to a live source, even while the first listings load. If a viewer only has access to saved broadcasts, they see **Recordings** alone. Everyone else sees their usual channels. After a change to access, reopen **Channels**. Administrators can always find setup under **Libraries → Live TV**.
+
 Open **Channels → Live TV**. Wide screens put stations on the same time scale. On TV, press Up or Down to change stations while keeping your place in time. Press Right past the last time slot to see the next two hours on the same station. A phone in portrait shows what’s on now and next. Choose the station for the full list, including short programmes grouped together on the time scale.
 
 Where the guide shows **Set timer** in a gap, select it to start a timer there. The timer defaults to one hour or less if another listing starts sooner. For shorter gaps, open the station and choose **Set a timer**. If the guide omits an end time, Ferrex uses the next listing and marks the end as estimated. To record for a different length, use a timer.

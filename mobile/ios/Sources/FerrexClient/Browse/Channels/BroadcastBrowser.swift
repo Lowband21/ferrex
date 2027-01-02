@@ -6,17 +6,26 @@ enum BroadcastTab: String, CaseIterable {
     case guide = "Live TV"
     case recordings = "Recordings"
     case rules = "Rules"
+
+    static func available(_ access: Broadcast.Access) -> [Self] {
+        switch access {
+        case .hidden: []
+        case .recordings: [.recordings, .rules]
+        case .live: allCases
+        }
+    }
 }
 
 /// A menu picker adds an inset and a second chevron to its selected text.
 /// Give the section title the space between the two 44-point tap targets.
 struct BroadcastTabMenu: View {
     @Binding var tab: BroadcastTab
+    var choices = BroadcastTab.allCases
 
     var body: some View {
         Menu {
             Picker("Television", selection: $tab) {
-                ForEach(BroadcastTab.allCases, id: \.self) { Text($0.rawValue) }
+                ForEach(choices, id: \.self) { Text($0.rawValue) }
             }.pickerStyle(.inline)
         } label: {
             HStack(spacing: 4) {
@@ -49,8 +58,12 @@ struct BroadcastLinks: View {
         .tint(GuideInk.accent)
     }
     @ViewBuilder private var links: some View {
-        Button { guide.broadcast = .guide } label: { Label("Live TV", systemImage: "antenna.radiowaves.left.and.right") }
-        Button { guide.broadcast = .recordings } label: { Label("Recordings", systemImage: "record.circle") }
+        if guide.broadcastAccess == .live {
+            Button { guide.broadcast = .guide } label: { Label("Live TV", systemImage: "antenna.radiowaves.left.and.right") }
+        }
+        if guide.broadcastAccess != .hidden {
+            Button { guide.broadcast = .recordings } label: { Label("Recordings", systemImage: "record.circle") }
+        }
     }
 }
 
@@ -185,6 +198,8 @@ struct BroadcastBrowser: View {
                     .padding(.horizontal).padding(.bottom, 32)
                 }
                 .onChange(of: tab) { _, value in
+                    guard service.features.session == service.session, service.features.channelGuide.broadcast != nil,
+                          choices.contains(value) else { return }
                     service.features.channelGuide.broadcast = value
                     proxy.scrollTo("broadcast-top", anchor: .top)
                 }
@@ -235,9 +250,13 @@ struct BroadcastBrowser: View {
         } message: { item in Text(item.explanation) }
     }
 
+    private var choices: [BroadcastTab] {
+        BroadcastTab.available(guide?.access ?? service.features.channelGuide.broadcastAccess)
+    }
+
     private var tabs: some View {
         Picker("Television", selection: $tab) {
-            ForEach(BroadcastTab.allCases, id: \.self) { Text($0.rawValue) }
+            ForEach(choices, id: \.self) { Text($0.rawValue) }
         }
     }
 
@@ -315,15 +334,28 @@ struct BroadcastBrowser: View {
         do {
             let request = filter
             let view = try await service.guide(request)
-            guard generation == id else { return }
+            guard generation == id, !Task.isCancelled, service.features.session == service.session else { return }
+            service.features.channelGuide.setBroadcastAccess(view.access)
             guide = view
             lineup = request
-            let schedule = view.hasRecorder ? try await service.recordings() : nil
+            guard view.hasRecorder else { recorder = nil; return }
+            if view.access != .live {
+                selection = nil
+                previousStation = nil
+                if tab == .guide { return }
+            }
+            let schedule = try await service.recordings()
             guard generation == id else { return }
             recorder = schedule
             refresh.finish(nil, automatic: silent)
         } catch {
-            guard generation == id, !Task.isCancelled else { return }
+            guard generation == id, !Task.isCancelled, service.features.session == service.session else { return }
+            switch error as? NativeRequestError {
+            case .http(401), .http(403), .http(404):
+                service.features.channelGuide.setBroadcastAccess(.hidden)
+                return
+            default: break
+            }
             refresh.finish(error, automatic: silent)
         }
     }
@@ -419,7 +451,7 @@ struct BroadcastBrowser: View {
             Spacer(minLength: 0)
             if root && singleBar {
                 if typeSize.isAccessibilitySize {
-                    BroadcastTabMenu(tab: $tab).layoutPriority(1)
+                    BroadcastTabMenu(tab: $tab, choices: choices).layoutPriority(1)
                 } else {
                     tabs.pickerStyle(.segmented).frame(maxWidth: 380)
                 }
@@ -1050,7 +1082,9 @@ struct BroadcastBrowser: View {
     }
 
     @ViewBuilder private func rules(_ schedule: Broadcast.Recorder) -> some View {
-        if schedule.rules.isEmpty { Text("No rules yet. Choose a programme or a channel in Live TV.") }
+        if schedule.rules.isEmpty {
+            Text(guide?.access == .live ? "No rules yet. Choose a programme or a channel in Live TV." : "No recording rules.")
+        }
         ForEach(schedule.rules) { rule in
             VStack(alignment: .leading, spacing: 8) {
                 Text(rule.title).font(.headline)

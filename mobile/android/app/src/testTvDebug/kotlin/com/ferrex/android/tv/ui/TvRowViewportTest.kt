@@ -2,6 +2,9 @@ package com.ferrex.android.tv.ui
 
 import com.ferrex.android.ui.library.LibraryCursor
 import com.ferrex.android.core.broadcast.BroadcastTransport
+import com.ferrex.android.core.broadcast.BroadcastAccess
+import com.ferrex.android.ui.broadcast.BroadcastDirectory
+import com.ferrex.android.ui.broadcast.BroadcastEntry
 import com.ferrex.android.core.broadcast.AirTime
 import com.ferrex.android.core.broadcast.OnAir
 import com.ferrex.android.ui.broadcast.LiveBanner
@@ -10,6 +13,7 @@ import com.ferrex.android.ui.broadcast.LiveReadout
 import com.ferrex.android.core.channels.ChannelCredentials
 import com.ferrex.android.core.channels.channelBinding
 import com.ferrex.android.ui.channels.LocalChannelBackInShell
+import com.ferrex.android.tv.ui.channels.ChannelRemoteInput
 import com.ferrex.android.ui.broadcast.BroadcastScreen
 import com.ferrex.android.ui.broadcast.BroadcastTab
 import kotlinx.coroutines.Dispatchers
@@ -366,6 +370,46 @@ class TvRowViewportTest {
         assertTrue(screen.tag(seeAll).config.getOrNull(SemanticsProperties.Focused) == true)
         screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
         assertEquals(1, opened)
+    }
+
+    @Test(timeout = 60_000)
+    fun broadcastRemoteOnlyReachesGrantedDestinations() = withScreen(1280, 720, 1f) { screen ->
+        val directory = BroadcastDirectory(mutableStateOf(null))
+        screen.setContent {
+            FerrexTheme(tv = true) {
+                ChannelRemoteInput()
+                Column {
+                    BroadcastEntry(directory)
+                    androidx.compose.material3.Button({}) { androidx.compose.material3.Text("Personal channels") }
+                }
+            }
+        }
+        screen.settle()
+        assertNull(screen.label("Live TV"))
+        assertNull(screen.label("Recordings"))
+        val personal = requireNotNull(screen.label("Personal channels"))
+        assertTrue(personal.config[SemanticsActions.RequestFocus].action!!.invoke())
+        screen.settle()
+        screen.press(KeyEvent.KEYCODE_DPAD_UP)
+        assertEquals("Personal channels", screen.focusedLabel())
+        directory.update(BroadcastAccess.Recordings)
+        screen.settle()
+        assertNull(screen.label("Live TV"))
+        screen.press(KeyEvent.KEYCODE_DPAD_UP)
+        assertEquals("Recordings", screen.focusedLabel())
+        screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(BroadcastTab.Library, directory.tab)
+        directory.update(BroadcastAccess.Live)
+        screen.settle()
+        screen.press(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertEquals("Live TV", screen.focusedLabel())
+        screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(BroadcastTab.Guide, directory.tab)
+        directory.update(BroadcastAccess.Hidden)
+        screen.settle()
+        assertNull(directory.tab)
+        assertNull(screen.label("Live TV"))
+        assertNull(screen.label("Recordings"))
     }
 
     private fun enqueueGuide(server: MockWebServer) {

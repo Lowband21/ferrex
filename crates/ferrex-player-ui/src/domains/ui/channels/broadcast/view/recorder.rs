@@ -67,7 +67,7 @@ pub(super) fn recordings<'a>(
                 if s.show_loading() {
                     "Loading recordings…"
                 } else {
-                    "Live TV is unavailable."
+                    "Recordings are unavailable."
                 },
                 size(c, 17.),
             )
@@ -156,7 +156,8 @@ pub(super) fn recordings<'a>(
         .min(items.len().saturating_sub(1) / PAGE * PAGE);
     if items.is_empty() {
         list=list.push(c.label(match filter{
-            Filter::All=>"Choose a programme in Live TV to make your first recording.",
+            Filter::All if s.permits(Page::Guide) => "Choose a programme in Live TV to make your first recording.",
+            Filter::All=>"There is no recording activity.",
             Filter::Saved=>"Finished recordings will appear here.",
             Filter::Scheduled=>"There are no upcoming recordings.",
             Filter::Problems=>"No recording needs attention.",
@@ -653,7 +654,11 @@ pub(super) fn rules<'a>(c: Context<'a>, s: &'a Live) -> Face<'a> {
     };
     if r.rules.is_empty() {
         list = list.push(c.muted(
-            "Schedule a series or set a timer from a channel.",
+            if s.permits(Page::Guide) {
+                "Schedule a series or set a timer from a channel."
+            } else {
+                "No recording rules."
+            },
             size(c, 17.),
         ));
     }

@@ -284,6 +284,9 @@ pub(super) fn grid<'a>(
     let items = items(r, category);
     let count = items.len();
     if count == 0 {
+        if !s.permits(Page::Guide) {
+            return c.label("Nothing to watch yet", size(c, 23.)).into();
+        }
         return column![
             c.label("Nothing to watch yet",size(c,23.)),
             c.muted("Choose a programme in Live TV. You can start watching as soon as recording begins.",size(c,16.)),

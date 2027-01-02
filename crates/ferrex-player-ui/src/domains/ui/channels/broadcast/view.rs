@@ -349,20 +349,34 @@ fn title_with_episode(
     s
 }
 
-pub(crate) fn entry(c: Context<'_>) -> Face<'_> {
-    row![
-        action(c, "open", "Live TV", Message::Open(Page::Guide), false),
-        action(
-            c,
-            "library",
-            "Recordings",
-            Message::Open(Page::Library(Filter::Saved)),
-            false
-        )
-    ]
-    .spacing(gap(c))
-    .wrap()
-    .into()
+impl Live {
+    pub(in crate::domains::ui::channels) fn shortcuts(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &'static str, Icon, Page)> {
+        [
+            ("open", "Live TV", Icon::Radio, Page::Guide),
+            (
+                "library",
+                "Recordings",
+                Icon::CircleDot,
+                Page::Library(Filter::Saved),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, _, _, page)| self.permits(*page))
+    }
+}
+
+pub(crate) fn entry(c: Context<'_>) -> Option<Face<'_>> {
+    let s = live(c.root);
+    if s.access == GuideAccess::None {
+        return None;
+    }
+    let mut links = row![].spacing(gap(c));
+    for (id, title, _, page) in s.shortcuts() {
+        links = links.push(action(c, id, title, Message::Open(page), false));
+    }
+    Some(links.wrap().into())
 }
 
 pub(crate) fn view(root: &State) -> Face<'_> {
@@ -470,8 +484,8 @@ fn navigation<'a>(c: Context<'a>, s: &'a Live, modal: bool) -> Face<'a> {
     };
     let mut top = row![back].align_y(Alignment::Center).spacing(gap(c) * 0.5);
     if !modal {
-        top = top
-            .push(tool(
+        if s.permits(Page::Guide) {
+            top = top.push(tool(
                 c,
                 "guide",
                 Icon::Radio,
@@ -481,7 +495,9 @@ fn navigation<'a>(c: Context<'a>, s: &'a Live, modal: bool) -> Face<'a> {
                     s.page,
                     Page::Guide | Page::Programme(..) | Page::Station(_)
                 ),
-            ))
+            ));
+        }
+        top = top
             .push(tool(
                 c,
                 "recordings",

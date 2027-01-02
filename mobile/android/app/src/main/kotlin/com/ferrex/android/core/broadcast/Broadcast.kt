@@ -10,6 +10,12 @@ import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
+internal enum class BroadcastAccess {
+    Hidden,
+    Recordings,
+    Live,
+}
+
 @Serializable
 internal data class BroadcastGuide(
     val version: Int,
@@ -24,8 +30,17 @@ internal data class BroadcastGuide(
     val read_only: Boolean = false,
     val checks_airing: Boolean = false,
 ) {
+    val access: BroadcastAccess
+        get() =
+            when {
+                version != 1 -> BroadcastAccess.Hidden
+                sources.isNotEmpty() -> BroadcastAccess.Live
+                recordings_available -> BroadcastAccess.Recordings
+                else -> BroadcastAccess.Hidden
+            }
+
     val hasRecorder: Boolean
-        get() = recordings_available || sources.isNotEmpty()
+        get() = access != BroadcastAccess.Hidden
 
     fun shifted(seconds: Int, zone: ZoneId = ZoneId.systemDefault()): Long =
         when (seconds) {

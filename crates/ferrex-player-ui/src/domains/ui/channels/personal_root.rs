@@ -121,6 +121,9 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         bind_io(state, authority);
     }
     let visible = visible(state);
+    if !visible {
+        state.domains.ui.state.channels.broadcast.leave_directory();
+    }
     if !state.interface_mode.is_tenfoot()
         || !state.domains.ui.state.channels.personal_finite
         || !matches!(state.domains.ui.state.view, ViewState::Channels)
@@ -527,6 +530,7 @@ fn apply(
         tasks.push(crate::domains::ui::playback_ui::orders::load_channels(
             state,
         ));
+        tasks.push(super::broadcast::check_access(state));
     }
     let mut pending = std::collections::VecDeque::from(effects);
     while let Some(effect) = pending.pop_front() {

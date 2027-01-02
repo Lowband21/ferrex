@@ -63,6 +63,25 @@ internal class BroadcastTransport(
             return result
         }
 
+        /**
+         * Read the grants only. A nil station also prevents programme requests on older servers
+         * that round a zero limit up to one. This optional read cannot fail personal Channels.
+         */
+        suspend fun access(): BroadcastAccess =
+            try {
+                val url =
+                    path("/guide")
+                        .newBuilder()
+                        .addQueryParameter("limit", "0")
+                        .addQueryParameter("channel", UUID(0L, 0L).toString())
+                        .build()
+                listing(BroadcastGuide.serializer(), send(url)).access
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                BroadcastAccess.Hidden
+            }
+
         suspend fun guide(q: GuideQuery): BroadcastGuide {
             val url =
                 path("/guide")

@@ -91,12 +91,6 @@ fn contents<'a>(
     ]
     .spacing(c.scale(22.0))
     .align_y(Alignment::Center);
-    if state.presentation.route == personal::model::Route::Directory {
-        top = top.push(
-            crate::domains::ui::channels::broadcast::entry(c)
-                .map(DomainMessage::Ui),
-        );
-    }
     let finite = &c.root.domains.ui.state.channels;
     let resume = finite.has_lineup_changes();
     let has_draft = state.draft.is_some() || resume;
@@ -115,6 +109,11 @@ fn contents<'a>(
             Some(controls::message(Message::Guide(Action::Create))),
             false,
         ));
+    }
+    if state.presentation.route == personal::model::Route::Directory
+        && let Some(entry) = crate::domains::ui::channels::broadcast::entry(c)
+    {
+        top = top.push(entry.map(DomainMessage::Ui));
     }
     let mut content = column![top.wrap()].spacing(c.scale(18.));
     if !choosing && (finite.upcoming.is_some() || finite.save_attempt.is_some())

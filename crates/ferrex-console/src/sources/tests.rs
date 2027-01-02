@@ -77,11 +77,17 @@ fn a_source_says_how_it_is_connected() {
     let facts = [
         ("Access", "Until 14 March 2027"),
         ("Address", "tv.example.org:8080"),
-        ("Live TV", "Not used"),
         ("People", "3 of 4 may watch"),
     ];
     let is = |(name, what): (&'static str, &str)| (name, what.to_owned());
     assert_eq!(north.facts(&clock(), Some(4)), facts.map(is));
+    let mut shared = north.clone();
+    shared.live = true;
+    assert!(
+        shared
+            .facts(&clock(), Some(4))
+            .contains(&is(("Live TV", "Comes from here too")))
+    );
     let look = north.refresh.as_ref().unwrap();
     let facts = [
         ("When", "16:02, it took 2 minutes"),

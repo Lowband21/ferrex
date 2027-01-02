@@ -5,6 +5,7 @@ import FerrexFoundation
 
 /// Private programme reads end with the login that authorized them.
 struct ChannelsRoot: View {
+    @Environment(\.scenePhase) private var phase
     @Environment(BrowseStore.self) private var store: BrowseStore?
     @Environment(PhoneShellModel.self) private var shell: PhoneShellModel?
 
@@ -19,9 +20,17 @@ struct ChannelsRoot: View {
                     .id(session.generation)
             } else {
                 VStack {
-                    BroadcastLinks(guide: features.channelGuide).padding()
+                    if features.channelGuide.broadcastAccess != .hidden {
+                        BroadcastLinks(guide: features.channelGuide).padding()
+                    }
                     ContentUnavailableView("Sign in with a password for personal channels",
                                            systemImage: "person.badge.key")
+                }
+                .id(session.generation)
+                .task(id: phase) {
+                    if phase == .active {
+                        await features.channelGuide.checkBroadcast(BroadcastService(features: features, session: session))
+                    }
                 }
             }
         } else {
@@ -51,6 +60,24 @@ enum GuideFilter: String, CaseIterable {
 @MainActor @Observable
 final class ChannelGuideMemory {
     var broadcast: BroadcastTab?
+    private(set) var broadcastAccess = Broadcast.Access.hidden
+    @ObservationIgnored private var checkID = UUID()
+
+    func checkBroadcast(_ service: BroadcastService) async {
+        let id = UUID()
+        checkID = id
+        let access = await service.access()
+        guard id == checkID, !Task.isCancelled, service.features.session == service.session,
+              service.features.channelGuide === self, broadcast == nil else { return }
+        setBroadcastAccess(access)
+    }
+
+    func setBroadcastAccess(_ access: Broadcast.Access) {
+        checkID = UUID()
+        broadcastAccess = access
+        if access == .hidden || (broadcast == .guide && access != .live) { broadcast = nil }
+    }
+
     var selectedID: String?
     var revision = 0
     var uncertainPlayback = false
@@ -93,6 +120,7 @@ private struct ChannelList: View {
     @State private var message: String?
     @State private var readNotice: String?
     @State private var readID = 0
+    @State private var accessRefresh = 0
     @State private var visit = UUID()
     @State private var returnID: String?
 
@@ -158,7 +186,9 @@ private struct ChannelList: View {
         ScrollViewReader { proxy in
             PageScrollView(proxy) {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    BroadcastLinks(guide: guideState)
+                    if guideState.broadcastAccess != .hidden {
+                        BroadcastLinks(guide: guideState)
+                    }
                     if let directory {
                         heading(directory)
                         if let draft {
@@ -194,7 +224,16 @@ private struct ChannelList: View {
                     if !busy { reload(nil) }
                 })
             })
-            .refreshable { if !busy { await load(id: nil) } }
+            .task(id: accessRefresh) {
+                await guideState.checkBroadcast(BroadcastService(features: features, session: session))
+            }
+            .onChange(of: phase) { _, next in
+                if next == .active { accessRefresh &+= 1 }
+            }
+            .refreshable {
+                accessRefresh &+= 1
+                if !busy { await load(id: nil) }
+            }
             .task(id: directory?.visit) {
                 guard let snapshot = directory else { return }
                 let values = try? await features.currentChannelTitles(from: snapshot)

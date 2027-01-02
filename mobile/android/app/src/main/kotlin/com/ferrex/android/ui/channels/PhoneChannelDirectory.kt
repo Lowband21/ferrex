@@ -51,7 +51,7 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
     onContinue: () -> Unit, onDiscard: () -> Unit, onOpen: (String) -> Unit,
     filters: GuideFilters, onArchive: (ChannelDirectoryItem) -> Unit, recovery: @Composable () -> Unit,
     onNewReruns: (() -> Unit)? = null, following: (() -> Unit)? = null,
-    broadcast: ((com.ferrex.android.ui.broadcast.BroadcastTab) -> Unit)? = null) {
+    broadcast: com.ferrex.android.ui.broadcast.BroadcastDirectory? = null) {
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val scope = rememberCoroutineScope()
     var actionsOpen by remember { mutableStateOf(false) }

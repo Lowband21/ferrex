@@ -2804,19 +2804,14 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     {
         use authoring::personal::{self, model::Route};
         let personal = &state.domains.ui.state.channels.personal;
-        let dispatch =
-            |message| UiMessage::from(ChannelsMessage::Personal(message));
+        let dispatch = |message| match message {
+            personal::Message::OpenBroadcast(page) => {
+                broadcast::ui(broadcast::Message::Open(page))
+            }
+            message => UiMessage::from(ChannelsMessage::Personal(message)),
+        };
         let view = personal::view(personal, state).map(dispatch);
-        let view = if personal.presentation.route == Route::Directory {
-            let c = personal::PresentationContext::new(state);
-            column![
-                container(broadcast::entry(c))
-                    .padding([c.scale(6.), c.inset()]),
-                view
-            ]
-            .height(Length::Fill)
-            .into()
-        } else if let Route::Board(id) = personal.presentation.route
+        let view = if let Route::Board(id) = personal.presentation.route
             && let Some(board) = personal.boards.get(&id)
         {
             let c = personal::PresentationContext::new(state);

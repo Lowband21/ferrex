@@ -5,13 +5,22 @@ import FerrexConnectFfi
 // Wire times are Unix seconds. Only Ferrex identities, never provider URLs,
 // are available to the guide, the recorder and the native player.
 enum Broadcast {
+    enum Access: Equatable, Sendable {
+        case hidden, recordings, live
+    }
+
     struct Guide: Decodable, Sendable {
         let version, now, start, end, total: Int
         let initializing: Bool?
         let recordings_available: Bool?
         var read_only: Bool? = nil
         var checks_airing: Bool? = nil
-        var hasRecorder: Bool { recordings_available == true || !sources.isEmpty }
+        var access: Access {
+            guard version == 1 else { return .hidden }
+            if !sources.isEmpty { return .live }
+            return recordings_available == true ? .recordings : .hidden
+        }
+        var hasRecorder: Bool { access != .hidden }
         let channels: [Station]
         let sources: [Source]
     }
@@ -365,6 +374,16 @@ struct BroadcastService {
         try data.requireCurrent(session)
         return value
     }
+    /// No station listings, even on older servers that round the limit up
+    /// to one. A missing optional feature must not affect personal channels.
+    func access() async -> Broadcast.Access {
+        let query: [NativeRequest.QueryItem] = [
+            .init("limit", "0"), .init("channel", "00000000-0000-0000-0000-000000000000")
+        ]
+        let guide: Broadcast.Guide? = try? await read(NativeRequest(path: "api/v1/live/guide", query: query, evidence: []))
+        return guide?.access ?? .hidden
+    }
+
     func guide(_ filter: Broadcast.Filter) async throws -> Broadcast.Guide {
         let answer: Broadcast.Guide = try await read(NativeRequest(path: "api/v1/live/guide", query: filter.items,
                                                                    evidence: .accessRefusal))

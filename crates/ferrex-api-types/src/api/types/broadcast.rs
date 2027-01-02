@@ -21,7 +21,21 @@ pub struct GuideQuery {
     pub show_hidden: bool,
     pub channel: Option<Uuid>,
     pub offset: usize,
+    /// Zero reads source access and status without listing any stations.
     pub limit: Option<usize>,
+}
+
+impl GuideQuery {
+    /// A Channels visit must never request a station's programme data.
+    /// The nil filter also matches no stations on servers that clamp the
+    /// minimum page size to one.
+    pub fn access() -> Self {
+        Self {
+            limit: Some(0),
+            channel: Some(Uuid::nil()),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -46,6 +60,30 @@ pub struct Guide {
     pub checks_airing: bool,
     pub channels: Vec<Station>,
     pub sources: Vec<SourceStatus>,
+}
+
+/// Entry points for this login. A source can still be loading or have no
+/// matching stations. Recording permission controls writes only.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum GuideAccess {
+    #[default]
+    None,
+    Recordings,
+    Live,
+}
+
+impl Guide {
+    pub fn access(&self) -> GuideAccess {
+        if self.version != 1 {
+            GuideAccess::None
+        } else if !self.sources.is_empty() {
+            GuideAccess::Live
+        } else if self.recordings_available {
+            GuideAccess::Recordings
+        } else {
+            GuideAccess::None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -441,6 +479,8 @@ mod tests {
             serde_json::from_value(fixture["recordings_only"].clone()).unwrap();
         assert_eq!(json!(archived), fixture["recordings_only"]);
         assert!(archived.sources.is_empty() && archived.recordings_available);
+        assert_eq!(archived.access(), GuideAccess::Recordings);
+        assert_eq!(guide.access(), GuideAccess::Live);
         assert!(archived.read_only && !guide.read_only && !recorder.read_only);
         assert_eq!(guide.sources[0].streams, None);
         assert_eq!(json!(guide), fixture["guide"]);

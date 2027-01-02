@@ -179,29 +179,6 @@ impl Service {
             ));
         }
         let user = corpus.account_id();
-        let prefs = self
-            .schedule
-            .lock()
-            .await
-            .ledger
-            .preferences
-            .get(&user)
-            .cloned()
-            .unwrap_or_default();
-        let term = normalized(&query.q);
-        // Only a free text search scans programme descriptions. Bound those
-        // scans independently of ordinary paging, tuning and the recorder.
-        let permit = if term.is_empty() {
-            None
-        } else {
-            Some(
-                self.searches
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| unavailable())?,
-            )
-        };
         let lineups = self.lineups.read().clone();
         let freshness = self.status.read().clone();
         let mut sources = Vec::new();
@@ -261,6 +238,47 @@ impl Service {
                 allowed.push((index, directory.clone()));
             }
         }
+        let mut guide = Guide {
+            version: 1,
+            now,
+            start,
+            end,
+            total: 0,
+            initializing,
+            recordings_available,
+            read_only: false,
+            checks_airing: true,
+            channels: Vec::new(),
+            sources,
+        };
+        // Opening personal Channels needs only this viewer's sources. Do
+        // not scan a lineup, read preferences or request programme data.
+        if query.limit == Some(0) || allowed.is_empty() {
+            return Ok(guide);
+        }
+        let prefs = self
+            .schedule
+            .lock()
+            .await
+            .ledger
+            .preferences
+            .get(&user)
+            .cloned()
+            .unwrap_or_default();
+        let term = normalized(&query.q);
+        // Only a free text search scans programme descriptions. Bound those
+        // scans independently of ordinary paging, tuning and the recorder.
+        let permit = if term.is_empty() {
+            None
+        } else {
+            Some(
+                self.searches
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| unavailable())?,
+            )
+        };
         // A title search can cross a week of guide text. Never hold the
         // schedule lock or run that scan on the recorder's async executor.
         let (total, channels) = tokio::task::spawn_blocking(move || {
@@ -343,22 +361,12 @@ impl Service {
                 .is_some_and(|d| d.guide_problem == Some(Problem::StationGuide))
             {
                 let pending = self.requests.visible(station.source, station.id);
-                initializing |= pending && station.programmes.is_empty();
+                guide.initializing |= pending && station.programmes.is_empty();
             }
         }
-        Ok(Guide {
-            version: 1,
-            now,
-            start,
-            end,
-            total,
-            initializing,
-            recordings_available,
-            read_only: false,
-            checks_airing: true,
-            channels,
-            sources,
-        })
+        guide.channels = channels;
+        guide.total = total;
+        Ok(guide)
     }
 
     pub(crate) async fn recorder(

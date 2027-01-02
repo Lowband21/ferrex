@@ -19,6 +19,14 @@ The control surface requires the connected account's usual authenticated session
 | `POST /api/v1/admin/live-tv/activate` | Send only `{"revision":"…"}` to activate the reviewed generation. This closes live players and refreshes lineups. The server refuses a stale revision, a change of disk, a capture in progress or a viable booking due within four minutes. A conflict alone leaves the settings available for repair. |
 | `POST /api/v1/admin/live-tv/stations` | Find stations by source and name or number while editing guide matches. Replies include station IDs and display labels. |
 
+When opening Channels, use `GET /api/v1/live/guide?limit=0&channel=00000000-0000-0000-0000-000000000000`. A zero limit returns source status and recording access with no stations or programme requests. The nil station also matches nothing on older servers that round the limit up to one. Read the result for the current login only, independently of the personal channel list.
+
+| Guide response | Shortcuts in Channels |
+| --- | --- |
+| Version 1 with at least one source, even while loading or out of tuner slots | Live TV and Recordings |
+| Version 1 with no sources and `recordings_available: true` | Recordings |
+| Otherwise, including unavailable or unsupported responses | None |
+
 For Xtream, both the Live TV settings and the [provider audience](src/content/docs/operator/sources.md#decide-who-may-watch) apply to guide requests, tunes, active delivery and capture. Even a shared feed needs at least one authorized consumer before it can reconnect. Existing local recordings keep their library permissions.
 
 A guide or recorder with `read_only: true` is for viewing. Hide scheduling, editing, channel preferences and cleanup controls. A full login may still lack recording rights on individual sources. Read `can_record` from each source and from the live player independently.

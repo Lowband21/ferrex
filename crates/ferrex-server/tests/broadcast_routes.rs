@@ -66,6 +66,16 @@ async fn guide(server: &TestServer, auth: &str) -> Guide {
             .await,
     )
 }
+async fn shortcuts(server: &TestServer, auth: &str) -> GuideAccess {
+    let page: Guide = payload(
+        server
+            .get("/api/v1/live/guide?limit=0")
+            .add_header("authorization", auth)
+            .await,
+    );
+    assert!(page.channels.is_empty() && page.total == 0);
+    page.access()
+}
 async fn recorder(server: &TestServer, auth: &str) -> Recorder {
     payload(
         server
@@ -310,6 +320,7 @@ async fn schedules_survive_restart_and_record_without_a_player(
     sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Shows','tvshows',ARRAY['/media/tv'])")
         .bind(shows).execute(&pool).await?;
     let disabled = guide(&server, &auth).await;
+    assert_eq!(shortcuts(&server, &auth).await, GuideAccess::None);
     assert!(
         !disabled.initializing
             && disabled.sources.is_empty()
@@ -455,6 +466,9 @@ async fn schedules_survive_restart_and_record_without_a_player(
     assert!(setup.sources[0].status.contains("with listings"));
     assert!(!serde_json::to_string(&setup)?.contains(&address));
     assert_eq!(guide(&server, &denied).await.total, 0);
+    assert_eq!(shortcuts(&server, &denied).await, GuideAccess::None);
+    assert_eq!(shortcuts(&server, &auth).await, GuideAccess::Live);
+    assert_eq!(shortcuts(&server, &household).await, GuideAccess::Live);
     let local = guide_ready
         .channels
         .iter()
@@ -1300,6 +1314,7 @@ async fn schedules_survive_restart_and_record_without_a_player(
             && empty.sources.is_empty()
     );
     assert!(empty.recordings_available);
+    assert_eq!(shortcuts(server, &auth).await, GuideAccess::Recordings);
     let shared = recorder(server, &household).await;
     assert_eq!(
         shared.recordings.len(),
@@ -1310,6 +1325,7 @@ async fn schedules_survive_restart_and_record_without_a_player(
     sqlx::query("UPDATE account_content_policies SET all_libraries=false, revision=revision+1 WHERE account_id=$1")
         .bind(viewer).execute(&pool).await?;
     assert!(recorder(server, &household).await.recordings.is_empty());
+    assert_eq!(shortcuts(server, &household).await, GuideAccess::None);
     assert!(
         recorder(server, &auth)
             .await
@@ -2855,6 +2871,7 @@ async fn one_provider_login_and_one_stream_allowance_for_live_and_on_demand(
     let hidden = guide(&server, &auth).await;
     assert!(hidden.sources.is_empty() && hidden.channels.is_empty());
     // Leave the original screen completely idle until the grant returns.
+    assert_eq!(shortcuts(&server, &auth).await, GuideAccess::Recordings);
     server
         .post("/api/v1/live/screens")
         .add_header("authorization", auth.as_str())

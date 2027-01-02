@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -31,6 +32,9 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.ferrex.android.core.broadcast.*
 import com.ferrex.android.core.channels.ChannelBinding
 import com.ferrex.android.ui.channels.ChannelKeepButton
@@ -80,20 +84,75 @@ internal fun status(s: String) =
         else -> s.replaceFirstChar { it.uppercaseChar() }
     }
 
+/**
+ * Save the viewer's place across rotation. Grants are private to a single binding and are always
+ * rechecked before a restored tab can open.
+ */
+internal class BroadcastDirectory(private val requested: MutableState<BroadcastTab?>) {
+    var access by mutableStateOf(BroadcastAccess.Hidden)
+        private set
+
+    val tab: BroadcastTab?
+        get() = requested.value?.takeIf { it in access.tabs }
+
+    fun update(value: BroadcastAccess) {
+        access = value
+        requested.value = tab
+    }
+
+    fun select(tab: BroadcastTab?) {
+        requested.value = tab?.takeIf { it in access.tabs }
+    }
+}
+
 @Composable
-internal fun BroadcastEntry(select: (BroadcastTab) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        FilledTonalButton({ select(BroadcastTab.Guide) }, modifier = Modifier.channelFocus()) {
-            Text("Live TV")
+internal fun rememberBroadcastDirectory(
+    transport: BroadcastTransport?,
+    binding: ChannelBinding?,
+    visible: Boolean,
+): BroadcastDirectory {
+    val requested = key(binding) { rememberSaveable { mutableStateOf<BroadcastTab?>(null) } }
+    val directory = remember(transport, binding) { BroadcastDirectory(requested) }
+    if (visible && transport != null && binding != null && directory.tab == null) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(directory, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                val access = transport.session(binding).access()
+                if (isActive) directory.update(access)
+            }
         }
-        OutlinedButton({ select(BroadcastTab.Library) }, modifier = Modifier.channelFocus()) {
+    }
+    return directory
+}
+
+@Composable
+internal fun BroadcastEntry(directory: BroadcastDirectory) {
+    if (directory.access == BroadcastAccess.Hidden) return
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (directory.access == BroadcastAccess.Live) {
+            FilledTonalButton(
+                { directory.select(BroadcastTab.Guide) },
+                modifier = Modifier.channelFocus(),
+            ) {
+                Text("Live TV")
+            }
+        }
+        OutlinedButton(
+            { directory.select(BroadcastTab.Library) },
+            modifier = Modifier.channelFocus(),
+        ) {
             Text("Recordings")
         }
     }
 }
 
 @Composable
-private fun PhoneNavigation(b: Browser, child: Boolean, leave: () -> Unit) {
+private fun PhoneNavigation(
+    b: Browser,
+    tabs: List<BroadcastTab>,
+    child: Boolean,
+    leave: () -> Unit,
+) {
     if (b.draft != null) {
         TextButton({ b.back(leave) }) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
@@ -106,7 +165,7 @@ private fun PhoneNavigation(b: Browser, child: Boolean, leave: () -> Unit) {
         IconButton({ b.back(leave) }) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, if (child) "Back" else "Your channels")
         }
-        for (page in BroadcastTab.entries) {
+        for (page in tabs) {
             val selected = b.tab == page
             TextButton(
                 { b.select(page) },
@@ -145,10 +204,18 @@ internal fun BroadcastScreen(
     play: PlayRecorded,
     leave: () -> Unit,
     modifier: Modifier = Modifier,
+    directory: BroadcastDirectory? = null,
 ) {
     key(transport, binding) {
         val scope = rememberCoroutineScope()
         val b = remember { Browser(transport.session(binding), scope, tab) }
+        val tabs = (b.access ?: directory?.access ?: BroadcastAccess.Live).tabs
+        LaunchedEffect(b.access, b.tab) {
+            b.access?.let { access ->
+                directory?.update(access)
+                directory?.select(b.tab)
+            }
+        }
         DisposableEffect(b) { onDispose { b.attached = false } }
         LaunchedEffect(b) { b.refresh() }
         // Poll quickly only while the server is still filling this lineup.
@@ -278,11 +345,13 @@ internal fun BroadcastScreen(
                         scaled >= 584.dp -> 2
                         else -> 1
                     }
+                // A lazy list can rebuild before its parent recomposes. Keep the rows and
+                // navigation targets on the same snapshot as a new lineup arrives.
                 val guide = b.guide
                 val cursor = remember(b.query) { GuideCursor() }
                 val timeline =
                     remember(grid, guide, cursor) {
-                        if (grid && guide != null)
+                        if (grid && guide != null && guide.channels.isNotEmpty())
                             GuideNavigation(
                                 guide,
                                 guide.anchor(b.query.start != null),
@@ -310,7 +379,7 @@ internal fun BroadcastScreen(
                     verticalArrangement = Arrangement.spacedBy(gap),
                 ) {
                     item("navigation") {
-                        if (!television) PhoneNavigation(b, child, leave)
+                        if (!television) PhoneNavigation(b, tabs, child, leave)
                         else
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OutlinedButton(
@@ -321,7 +390,7 @@ internal fun BroadcastScreen(
                                     Text(if (child) "Back" else "Your channels")
                                 }
                                 if (editing == null) {
-                                    BroadcastTab.entries.forEach { t ->
+                                    tabs.forEach { t ->
                                         FilterChip(
                                             selected = b.tab == t,
                                             onClick = { b.select(t) },
@@ -395,7 +464,7 @@ internal fun BroadcastScreen(
                         }
                         b.tab == BroadcastTab.Guide -> {
                             item("guide-tools") { GuideTools(b, television) }
-                            val g = b.guide
+                            val g = guide
                             if (g != null) {
                                 if (g.sources.isEmpty())
                                     item {
@@ -432,7 +501,13 @@ internal fun BroadcastScreen(
                         else -> {
                             val rules = b.schedule?.rules.orEmpty()
                             if (rules.isEmpty() && !b.showLoading && b.readError == null)
-                                item { Text("Set a timer or record a series from the guide.") }
+                                item {
+                                    Text(
+                                        if (BroadcastTab.Guide in tabs)
+                                            "Set a timer or record a series from the guide."
+                                        else "No recording rules."
+                                    )
+                                }
                             items(rules, key = { it.id }) { rule ->
                                 Card(
                                     onClick = { b.edit(rule) },

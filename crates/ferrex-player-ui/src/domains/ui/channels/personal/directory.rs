@@ -3,7 +3,7 @@
 use super::{
     Message, PersonalState,
     guide::{Action, Facts, Filter, send},
-    model::{ChannelRow, ReadTarget},
+    model::{ChannelRow, ReadTarget, Route},
     visual::Context,
 };
 use crate::domains::ui::views::components::metadata::{self, Fact, fact};
@@ -606,15 +606,26 @@ pub(super) fn view<'a>(
         - c.scale(16.)
         - if wide { c.scale(358.) } else { 0. };
     let narrow = !c.root.interface_mode.is_tenfoot() && room < c.scale(410.);
-    let mut header = row![c.tool(
+    let finite = &c.root.domains.ui.state.channels;
+    let mut header = row![].spacing(c.scale(12.)).align_y(Alignment::Center);
+    let mut shortcuts = Vec::new();
+    if desktop && state.presentation.route == Route::Directory {
+        for (_, title, icon, page) in finite.broadcast.shortcuts() {
+            let link =
+                c.helper(icon, title, Message::OpenBroadcast(page), true);
+            if room >= c.scale(610.) {
+                header = header.push(link);
+            } else {
+                shortcuts.push(link);
+            }
+        }
+    }
+    header = header.push(c.tool(
         if loading { "Refreshing…" } else { "Refresh" },
         Icon::RefreshCw,
         Message::Load,
         !loading,
-    )]
-    .spacing(c.scale(12.))
-    .align_y(Alignment::Center);
-    let finite = &c.root.domains.ui.state.channels;
+    ));
     let unfinished = state.draft.is_some()
         || state.builder.in_progress()
         || finite.has_lineup_changes();
@@ -648,6 +659,9 @@ pub(super) fn view<'a>(
         content = content.push(
             row![title.width(Length::Fill), header].align_y(Alignment::Center),
         );
+    }
+    if !shortcuts.is_empty() {
+        content = content.push(row(shortcuts).spacing(c.scale(12.)).wrap());
     }
     if retry {
         content = content.push(c.muted(

@@ -568,13 +568,8 @@ impl Origin {
                 },
             ));
         }
-        if self.has_login() {
-            let live = if self.live {
-                "Comes from here too"
-            } else {
-                "Not used"
-            };
-            facts.push(("Live TV", live.into()));
+        if self.has_login() && self.live {
+            facts.push(("Live TV", "Comes from here too".into()));
         }
         let may = match (&self.viewers, people) {
             (None, _) => "Everybody may watch".into(),

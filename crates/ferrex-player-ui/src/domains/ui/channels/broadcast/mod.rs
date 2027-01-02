@@ -7,7 +7,8 @@ mod view;
 mod window;
 pub(crate) use playback::{
     active, can_jump, clocks, growing_position, intercept, label, quick_action,
-    release_screen, return_hint, seek_bar, switching, titles, transport, window_time,
+    release_screen, return_hint, seek_bar, switching, titles, transport,
+    window_time,
 };
 pub use timer::TimerField;
 pub(crate) use view::{Grid, controls, entry, grid, view};
@@ -226,6 +227,8 @@ struct GuideRead {
 #[derive(Default, Debug)]
 pub struct Live {
     pub open: bool,
+    access: GuideAccess,
+    checking: Option<Uuid>,
     page: Page,
     filter: Filter,
     category: Option<Genre>,
@@ -262,6 +265,7 @@ pub struct Live {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Access(Uuid, GuideAccess),
     Open(Page),
     Go(Page),
     Back,
@@ -320,14 +324,38 @@ fn live(state: &State) -> &Live {
 fn live_mut(state: &mut State) -> &mut Live {
     &mut state.domains.ui.state.channels.broadcast
 }
-pub(super) fn destination(state:&State,message:&Message)->Option<(Uuid,u64,String)>{
-    let Message::Player(playback::Action::Watch(target))=message else{return None;};
-    let live=live(state);
+pub(super) fn destination(
+    state: &State,
+    message: &Message,
+) -> Option<(Uuid, u64, String)> {
+    let Message::Player(playback::Action::Watch(target)) = message else {
+        return None;
+    };
+    let live = live(state);
     match *target {
-        Tune::Channel{channel}=>Some((channel,0,live.guide.as_ref()?.channels.iter()
-            .find(|s|s.id==channel)?.name.clone())),
-        Tune::Recording{recording}=>Some((recording,0,live.recorder.as_ref()?.recordings.iter()
-            .find(|r|r.id==recording)?.programme.title.clone())),
+        Tune::Channel { channel } => Some((
+            channel,
+            0,
+            live.guide
+                .as_ref()?
+                .channels
+                .iter()
+                .find(|s| s.id == channel)?
+                .name
+                .clone(),
+        )),
+        Tune::Recording { recording } => Some((
+            recording,
+            0,
+            live.recorder
+                .as_ref()?
+                .recordings
+                .iter()
+                .find(|r| r.id == recording)?
+                .programme
+                .title
+                .clone(),
+        )),
     }
 }
 
@@ -349,6 +377,46 @@ fn explain(error: &PersonalChannelError) -> String {
 }
 
 impl Live {
+    pub(super) fn leave_directory(&mut self) {
+        self.checking = None;
+        if !self.open {
+            self.access = GuideAccess::None;
+        }
+    }
+
+    fn permits(&self, page: Page) -> bool {
+        match self.access {
+            GuideAccess::None => false,
+            GuideAccess::Recordings => {
+                matches!(
+                    page,
+                    Page::Library(_) | Page::Recording(_) | Page::Rules
+                )
+            }
+            GuideAccess::Live => true,
+        }
+    }
+
+    fn set_access(&mut self, access: GuideAccess) {
+        self.checking = None;
+        self.access = access;
+        if access != GuideAccess::Live {
+            self.guide = None;
+            self.previous = None;
+        }
+        if access == GuideAccess::None
+            || (self.open && !self.permits(self.page))
+        {
+            // Stop polling and discard any private data on withdrawal. An
+            // active player still owns its own release and expiry.
+            *self = Self {
+                access,
+                screen: self.screen.take(),
+                ..Self::default()
+            };
+        }
+    }
+
     pub(crate) fn saving(&self) -> bool {
         self.open && self.writing.is_some()
     }
@@ -728,6 +796,30 @@ impl Live {
     }
 }
 
+/// Run independently of the personal directory. A missing route, failed
+/// read or changed account must not add controls or trigger an alert.
+pub(super) fn check_access(state: &mut State) -> Task<DomainMessage> {
+    if live(state).open || !state.domains.ui.state.channels.personal.visible {
+        return Task::none();
+    }
+    let Some(api) = state.api_service.broadcast_api() else {
+        live_mut(state).set_access(GuideAccess::None);
+        return Task::none();
+    };
+    let id = Uuid::new_v4();
+    live_mut(state).checking = Some(id);
+    task(
+        epoch(state),
+        async move {
+            match api.guide(GuideQuery::access()).await {
+                Ok(guide) if api.current() => guide.access(),
+                _ => GuideAccess::None,
+            }
+        },
+        move |access| wrap(Message::Access(id, access)),
+    )
+}
+
 fn refresh(state: &mut State) -> Task<DomainMessage> {
     read_guide(state, None, false)
 }
@@ -766,7 +858,7 @@ fn read_guide(
         epoch(state),
         async move {
             let guide = api.guide(query).await.map(Box::new);
-            let recorder = if matches!(&guide,Ok(g) if g.sources.is_empty() && !g.recordings_available)
+            let recorder = if matches!(&guide, Ok(g) if g.access() == GuideAccess::None)
             {
                 Ok(None)
             } else {
@@ -829,6 +921,13 @@ pub(super) fn update(
     if let Message::Player(action) = message {
         return playback::update(state, action);
     }
+    if let Message::Access(id, access) = message {
+        let s = live_mut(state);
+        if !s.open && s.checking == Some(id) {
+            s.set_access(access);
+        }
+        return empty();
+    }
     if !live(state).open
         && !matches!(message, Message::Open(_) | Message::Wrote(..))
     {
@@ -853,8 +952,10 @@ pub(super) fn update(
         s.focus_station = None;
     }
     match message {
-        Player(..) => unreachable!(),
+        Player(..) | Access(..) => unreachable!(),
+        Open(page) | Go(page) if !s.permits(page) => return empty(),
         Open(page) => {
+            s.checking = None;
             s.open = true;
             s.go(page);
             s.visit = Uuid::new_v4();
@@ -886,7 +987,7 @@ pub(super) fn update(
             return empty();
         }
         Showings(title) => {
-            if s.writing.is_some() {
+            if s.writing.is_some() || !s.permits(Page::Guide) {
                 return empty();
             }
             s.showings(&title);
@@ -1161,6 +1262,16 @@ pub(super) fn update(
                 return empty();
             };
             s.loading = None;
+            match &guide {
+                Ok(view) => s.set_access(view.access()),
+                Err(e) if matches!(e.status, Some(401 | 403 | 404)) => {
+                    s.set_access(GuideAccess::None);
+                }
+                _ => {}
+            }
+            if !s.open {
+                return empty();
+            }
             if let Some(channel) = turn {
                 if s.page != Page::Guide
                     || s.draft.is_some()
@@ -1230,6 +1341,114 @@ pub(super) fn update(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn personal_channels_only_offer_the_current_viewers_destinations() {
+        use crate::{domains::ui::views::tenfoot, state::InterfaceMode};
+
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.ui.state.view = ViewState::Channels;
+        state.domains.ui.state.channels.personal =
+            tenfoot::channels::tests::state();
+        for mode in [InterfaceMode::Desktop, InterfaceMode::TenFoot] {
+            state.interface_mode = mode;
+            for access in [
+                GuideAccess::None,
+                GuideAccess::Live,
+                GuideAccess::Recordings,
+                GuideAccess::None,
+            ] {
+                let id = Uuid::new_v4();
+                live_mut(&mut state).checking = Some(id);
+                drop(update(&mut state, Message::Access(id, access)));
+                let page = if mode.is_tenfoot() {
+                    tenfoot::channels::view(&state)
+                } else {
+                    super::super::view(&state).map(DomainMessage::Ui)
+                };
+                let mut screen = iced_test::Simulator::new(page);
+                assert_eq!(
+                    screen.find("Live TV").is_ok(),
+                    access == GuideAccess::Live
+                );
+                assert_eq!(
+                    screen.find("Recordings").is_ok(),
+                    access != GuideAccess::None
+                );
+                let mut expected = Vec::new();
+                if access == GuideAccess::Live {
+                    screen.click("Live TV").unwrap();
+                    expected.push(Page::Guide);
+                }
+                if access != GuideAccess::None {
+                    screen.click("Recordings").unwrap();
+                    expected.push(Page::Library(Filter::Saved));
+                }
+                let opened = screen
+                    .into_messages()
+                    .filter_map(|message| match message {
+                        DomainMessage::Ui(UiMessage::Channels(
+                            ChannelsMessage::Broadcast(action),
+                        )) => match *action {
+                            Message::Open(page) => Some(page),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(opened, expected);
+                if access != GuideAccess::Live {
+                    drop(update(&mut state, Message::Open(Page::Guide)));
+                    assert!(!live(&state).open);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn access_is_scoped_to_the_directory_visit_and_rechecked_in_the_guide()
+     {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.ui.state.view = ViewState::Channels;
+        let stale = Uuid::new_v4();
+        live_mut(&mut state).checking = Some(stale);
+        live_mut(&mut state).leave_directory();
+        drop(update(
+            &mut state,
+            Message::Access(stale, GuideAccess::Live),
+        ));
+        assert_eq!(live(&state).access, GuideAccess::None);
+
+        let (mut screen, _, _) = fixture();
+        let mut revoked = screen.guide.clone().unwrap();
+        revoked.sources.clear();
+        revoked.channels.clear();
+        let id = Uuid::new_v4();
+        screen.loading = Some(GuideRead {
+            id,
+            automatic: true,
+        });
+        *live_mut(&mut state) = screen;
+        drop(update(
+            &mut state,
+            Message::Loaded(id, None, Ok(Box::new(revoked)), Ok(None)),
+        ));
+        assert!(!live(&state).open);
+        assert_eq!(live(&state).access, GuideAccess::Recordings);
+        assert!(live(&state).guide.is_none());
+        drop(update(
+            &mut state,
+            Message::Open(Page::Library(Filter::Saved)),
+        ));
+        assert!(live(&state).open);
+        let mut shelf = iced_test::Simulator::new(view(&state));
+        assert!(shelf.find("Recordings").is_ok());
+        assert!(shelf.find("Live TV").is_err());
+        drop(shelf);
+        drop(update(&mut state, Message::Go(Page::Guide)));
+        drop(update(&mut state, Message::Showings("News".into())));
+        assert_eq!(live(&state).page, Page::Library(Filter::Saved));
+    }
 
     #[test]
     fn calendar_controls_preserve_an_evening_timer_across_clock_changes() {
@@ -1308,6 +1527,7 @@ pub(crate) mod tests {
         (
             Live {
                 open: true,
+                access: GuideAccess::Live,
                 guide: Some(guide),
                 ..Default::default()
             },

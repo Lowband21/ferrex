@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.broadcast
 
+import androidx.compose.runtime.mutableStateOf
+import com.ferrex.android.core.broadcast.BroadcastAccess
 import com.ferrex.android.core.broadcast.BroadcastTransport
 import com.ferrex.android.core.channels.ChannelCredentials
 import com.ferrex.android.core.channels.channelBinding
@@ -19,6 +21,57 @@ class BroadcastRefreshTest {
     private fun response(name: String): MockResponse {
         val data = buildJsonObject { put("data", fixture.getValue(name)) }
         return MockResponse().setBody(data.toString())
+    }
+
+    @Test
+    fun aRestoredTabRequiresFreshAccessAndCannotOutliveAWithdrawal() {
+        val requested = mutableStateOf<BroadcastTab?>(BroadcastTab.Guide)
+        val directory = BroadcastDirectory(requested)
+        assertNull(directory.tab)
+        assertTrue(directory.access.tabs.isEmpty())
+        directory.update(BroadcastAccess.Live)
+        assertEquals(BroadcastTab.Guide, directory.tab)
+        directory.update(BroadcastAccess.Recordings)
+        assertNull(directory.tab)
+        assertNull(requested.value)
+        assertEquals(listOf(BroadcastTab.Library, BroadcastTab.Rules), directory.access.tabs)
+        directory.select(BroadcastTab.Guide)
+        assertNull(directory.tab)
+        directory.select(BroadcastTab.Library)
+        assertEquals(BroadcastTab.Library, directory.tab)
+        directory.update(BroadcastAccess.Hidden)
+        assertNull(directory.tab)
+    }
+
+    @Test(timeout = 30_000)
+    fun directoryReadsOnlySourceAccessWithoutOpeningTheRecorderOrTuner() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val session = BroadcastTransport(this, { ChannelCredentials("viewer") { true } }, { false })
+                .session(channelBinding(server.url("/").toString()))
+            val empty = """{"data":{"version":1,"now":123,"start":0,"end":500,"total":0,"channels":[],"sources":[]}}"""
+            server.enqueue(MockResponse().setBody(empty))
+            server.enqueue(MockResponse().setResponseCode(403))
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(MockResponse().setBody("invalid"))
+            server.enqueue(response("recordings_only"))
+            server.enqueue(response("guide"))
+            repeat(4) { assertEquals(BroadcastAccess.Hidden, session.access()) }
+            assertEquals(BroadcastAccess.Recordings, session.access())
+            assertEquals(BroadcastAccess.Live, session.access())
+            assertEquals(6, server.requestCount)
+            repeat(6) {
+                val request = server.takeRequest()
+                val url = requireNotNull(request.requestUrl)
+                assertEquals("GET", request.method)
+                assertEquals("/api/v1/live/guide", url.encodedPath)
+                assertEquals("0", url.queryParameter("limit"))
+                assertEquals("00000000-0000-0000-0000-000000000000", url.queryParameter("channel"))
+            }
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test(timeout = 30_000)
@@ -95,8 +148,10 @@ class BroadcastRefreshTest {
                 assertNull(browser.readError)
             }
             refresh(403, true)
+            assertEquals(BroadcastAccess.Hidden, browser.access)
             assertNotNull(browser.readError)
             refresh(200, true)
+            assertEquals(BroadcastAccess.Live, browser.access)
             assertNull(browser.readError)
             refresh(503, false)
             val manual = requireNotNull(browser.readError)

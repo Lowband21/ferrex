@@ -24,6 +24,14 @@ internal enum class BroadcastTab(val title: String) {
     Rules("Rules"),
 }
 
+internal val BroadcastAccess.tabs: List<BroadcastTab>
+    get() =
+        when (this) {
+            BroadcastAccess.Hidden -> emptyList()
+            BroadcastAccess.Recordings -> listOf(BroadcastTab.Library, BroadcastTab.Rules)
+            BroadcastAccess.Live -> BroadcastTab.entries
+        }
+
 internal enum class ListFilter(val title: String) {
     Saved("Watch"),
     Upcoming("Schedule"),
@@ -49,6 +57,9 @@ internal class Browser(
     tab: BroadcastTab,
 ) {
     var tab by mutableStateOf(tab)
+    var access by mutableStateOf<BroadcastAccess?>(null)
+        private set
+
     var query by mutableStateOf(GuideQuery())
     private var lineup = GuideQuery()
     var term by mutableStateOf("")
@@ -232,6 +243,7 @@ internal class Browser(
             try {
                 val response = session.guide(q)
                 if (!isActive || !attached) return@launch
+                access = response.access
                 if (follow != null) {
                     if (
                         tab != BroadcastTab.Guide ||
@@ -259,8 +271,9 @@ internal class Browser(
             } catch (e: Exception) {
                 if (!isActive || !attached) return@launch
                 refreshFailed = true
-                if (!automatic || (e as? BroadcastFailure)?.status in setOf(401, 403, 404))
-                    readError = e.liveReason()
+                val denied = (e as? BroadcastFailure)?.status in setOf(401, 403, 404)
+                if (denied) access = BroadcastAccess.Hidden
+                if (!automatic || denied) readError = e.liveReason()
             } finally {
                 if (isActive) loading = false
             }

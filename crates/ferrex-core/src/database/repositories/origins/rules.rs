@@ -63,7 +63,7 @@ fn kind(rule: &Rule) -> (&'static str, &'static str) {
 
 fn unfit(holds: &str) -> MediaError {
     MediaError::InvalidMedia(format!(
-        "Choose a library of {holds} outside Live TV for these titles"
+        "Choose a regular library of {holds} for these titles"
     ))
 }
 

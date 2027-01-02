@@ -212,6 +212,58 @@ fn channel_state(client: Arc<ApiClient>) -> State {
     state.domains.ui.state.channels.device_id = Uuid::new_v4();
     state
 }
+#[tokio::test]
+async fn channel_shortcuts_only_request_source_access() {
+    let mut page = json!({
+        "version": 1, "now": 10, "start": 0, "end": 600, "total": 0,
+        "channels": [], "sources": [],
+    });
+    let disabled = ok(&page);
+    page["sources"] = json!([{
+        "id": Uuid::new_v4(), "name": "Local", "in_use": 0, "can_record": false
+    }]);
+    // A viewing-only source on an older server may have neither listings
+    // nor the newer recordings_available field.
+    let available = ok(&page);
+    let late = ok(&page);
+    page["sources"] = json!([]);
+    page["recordings_available"] = json!(true);
+    let archive = ok(&page);
+    let missing = Exchange {
+        status: 404,
+        response: json!({}),
+        gate: None,
+    };
+    let (client, mut requests, server) =
+        fixture(vec![disabled, available, archive, missing, late]).await;
+    let mut state = channel_state(client);
+    state.domains.ui.state.view = ViewState::Channels;
+    let inactive = broadcast::check_access(&mut state);
+    assert!(iced_runtime::task::into_stream(inactive).is_none());
+    state.domains.ui.state.channels.personal.visible = true;
+    for (live, saved) in
+        [(false, false), (true, true), (false, true), (false, false)]
+    {
+        let read = broadcast::check_access(&mut state);
+        drain_http(&mut state, read).await;
+        let request = requests.recv().await.unwrap().0;
+        assert!(request.starts_with("GET /api/v1/live/guide?"));
+        assert!(request.contains("limit=0"));
+        assert!(request.contains(&format!("channel={}", Uuid::nil())));
+        let mut screen = iced_test::Simulator::new(view(&state));
+        assert_eq!(screen.find("Live TV").is_ok(), live);
+        assert_eq!(screen.find("Recordings").is_ok(), saved);
+        assert!(state.domains.ui.state.channels.error.is_none());
+    }
+    let response = first_output(broadcast::check_access(&mut state)).await;
+    state.domains.ui.state.channels.epoch = Uuid::new_v4();
+    drop(reduce(&mut state, response));
+    let mut screen = iced_test::Simulator::new(view(&state));
+    assert!(screen.find("Live TV").is_err());
+    assert!(screen.find("Recordings").is_err());
+    server.await.unwrap();
+}
+
 pub(crate) fn native(state: &mut State, ticket: &ChannelPlaybackTicket) {
     state.domains.player.state.playback_context =
         PlaybackContext::Channel(ticket.clone().into());
