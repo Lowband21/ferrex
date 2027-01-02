@@ -103,7 +103,20 @@ pub(super) fn run(program: Television) -> Result<()> {
             finished: false,
             anchor: None,
         };
-        screen.run_with(page, &mut exercise)?;
+        if let Err(error) = screen.run_with(page, &mut exercise) {
+            if device {
+                let code = error
+                    .chain()
+                    .filter_map(|e| e.downcast_ref::<std::io::Error>())
+                    .find_map(std::io::Error::raw_os_error)
+                    .unwrap_or(0);
+                println!(
+                    "FAULT page={case} step={} frame={} errno={code}",
+                    exercise.step, exercise.frame
+                );
+            }
+            return Err(error);
+        }
         ensure!(
             exercise.finished,
             "Player closed during the remote exercise"
@@ -321,6 +334,7 @@ impl Driver<State> for Exercise {
             }
         };
         match command {
+            Command::Press(key) if self.device => println!("TRACE key={key:?}"),
             Command::Press(key) => eprintln!("Remote {key:?}"),
             Command::Done => self.finished = true,
             _ => {}
@@ -355,6 +369,9 @@ impl Driver<State> for Exercise {
         let next = self.root.join("frame.tmp");
         crate::screenshot::write_png(&next, &frame)?;
         fs::rename(next, self.root.join(format!("{}.png", self.label)))?;
+        if self.device {
+            println!("TRACE saved={}", self.label);
+        }
         eprintln!("Captured {} at 1920x1080, {lit} bright pixels", self.label);
         Ok(())
     }

@@ -117,6 +117,39 @@ def measurements(raw):
                             r" [A-Za-z0-9.=_() -]{1,232}", line)]
 
 
+def monitor(pid, same, temp):
+    """Keep the verified app's log readable even if the jail disappears."""
+    log = temp + "/result.log"
+    return f"""{same} && test -f {log} && test ! -L {log} || exit 1
+        exec 3<{log}
+        count=0
+        while test "$count" -lt 112; do
+            if ! ( {same} ) 2>/dev/null; then
+                echo 'FAULT app=closed'
+                break
+            fi
+            if grep -q '^RESULT ' {log} 2>/dev/null; then break; fi
+            awk -v t="$count" '/^VmRSS:/ {{print "TRACE second="t" rss_kib="$2}}' /proc/{pid}/status
+            sleep 1
+            count=$((count + 1))
+        done
+        if test "$count" -eq 112; then echo 'FAULT app=timeout'; fi
+        tail -c 32768 <&3"""
+
+
+def record(raw, output):
+    lines = measurements(raw)
+    result = RESULT.fullmatch(lines[-1]) if lines else None
+    if not result or result.groups()[:2] != ("1", "1") or any(row.startswith("FAULT ") for row in lines):
+        # Persist just the last few memory samples and input/capture markers.
+        # Never include general player logs or a panic payload.
+        for pattern in (rb"second=[0-9]+ rss_kib=[0-9]+", rb"(?:saved|key)=[A-Za-z]+"):
+            samples = re.findall(rb"(?m)^TRACE (" + pattern + rb")$", raw)
+            lines.extend("FAULT " + sample.decode("ascii") for sample in samples[-4:])
+    (output / "device.log").write_text("".join(line + "\n" for line in lines))
+    return lines
+
+
 def assess_scenes(rows):
     def expect(pattern):
         row = next(rows, "")
@@ -332,16 +365,10 @@ class Television:
 
     def capture(self, output):
         pid, same, temp = self.launch()
-        started = time.monotonic()
-        while time.monotonic() - started < 112:
-            raw = self.run(f"{same} && tail -c 32768 {temp}/result.log")
-            lines = measurements(raw)
-            (output / "device.log").write_text("".join(line + "\n" for line in lines))
-            if lines and RESULT.fullmatch(lines[-1]):
-                break
-            time.sleep(0.5)
-        else:
-            raise Error("TV exercise timed out")
+        lines = record(self.run(monitor(pid, same, temp), timeout=135), output)
+        require("FAULT app=closed" not in lines, "TV app closed before finishing")
+        require("FAULT app=timeout" not in lines, "TV exercise timed out")
+        require(any(RESULT.fullmatch(row) for row in lines), "Missing TV result")
         try:
             result = assess(lines)
             # Read only images rendered by this app from synthetic fixtures.

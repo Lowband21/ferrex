@@ -1044,6 +1044,13 @@ pub(crate) fn write_png(
     );
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    // The device check writes 25 lossless frames on the TV's event thread.
+    // Keep compression work bounded while input and playback are live.
+    #[cfg(feature = "tv-shell-qa")]
+    if std::env::var("FERREX_TV_QA").as_deref() == Ok("device") {
+        encoder.set_compression(png::Compression::Fast);
+        encoder.set_filter(png::Filter::Sub);
+    }
 
     let mut writer = encoder.write_header().map_err(|source| {
         ScreenshotError::PngEncode {

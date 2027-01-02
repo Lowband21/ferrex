@@ -94,6 +94,9 @@ fn exercise(
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         PANICKED.store(true, Ordering::Relaxed);
+        // Never include a panic payload, server address or path in device evidence.
+        let line = info.location().map_or(0, |location| location.line());
+        let _ = writeln!(io::stdout(), "FAULT panic_line={line}");
         default(info);
     }));
     start()
