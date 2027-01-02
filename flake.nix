@@ -995,7 +995,10 @@
             if numeric releaseVersion != null then builtins.head (numeric releaseVersion)
             else if numeric workspaceVersion != null then builtins.head (numeric workspaceVersion)
             else "0.0.0";
-          darwinInfoPlist = pkgsPlayer.writeText "Info.plist" ''
+          # Both bundle inputs are plain release metadata. Give the Darwin
+          # builder their content-addressed sources so a rebuild never needs
+          # to import a cached writeText output from the publishing host.
+          darwinInfoPlist = builtins.toFile "Info.plist" ''
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
             <plist version="1.0">
@@ -1051,7 +1054,7 @@
           # is copied into the bundle and referenced relatively (nix/darwin/bundle-app.py),
           # and the result is ad-hoc signed. It is not notarized: Gatekeeper asks before the
           # first launch of a downloaded copy.
-          darwinPortableLauncher = pkgsPlayer.writeText "ferrex-player-launcher" ''
+          darwinPortableLauncher = builtins.toFile "ferrex-player-launcher" ''
             #!/bin/sh
             contents="$(cd "$(dirname "$0")/.." && pwd)"
             export VK_DRIVER_FILES="$contents/Resources/vulkan/icd.d/MoltenVK_icd.json"
