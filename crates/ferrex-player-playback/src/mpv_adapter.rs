@@ -1916,6 +1916,27 @@ impl MpvPlaybackAdapter {
     /// that it hands over next, which is up to 50 ms before that picture is
     /// due. Screens in one room that go by it are heard apart.
     pub(crate) fn request_position_sample(&mut self) {
+        // On the packet output mpv's empty video frame can lead the
+        // physical decoder. In particular a paused seek must report the
+        // keyframe LG can start from. Keep the ordinary query for startup
+        // before the packet output has a position of its own.
+        #[cfg(ferrex_webos)]
+        if !self.mapper.seeking
+            && let Some(tv) = &self.output
+            && let Some(seconds) = tv.status().position
+            && let Ok(position) = Duration::try_from_secs_f64(seconds)
+        {
+            let now = std::time::Instant::now();
+            self.snapshot.native_sample =
+                Some(crate::contract::NativePositionSample {
+                    requested_at: now,
+                    position,
+                    sampled_at: now,
+                    // The decoder thread updates this interpolated clock every tick.
+                    uncertainty: Duration::from_millis(10),
+                });
+            return;
+        }
         if self
             .pending
             .values()

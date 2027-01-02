@@ -9,6 +9,7 @@ publish = false
 
 [features]
 scroll-cache = []
+verify-window = []
 webos = ["scroll-cache"]
 
 [dependencies]

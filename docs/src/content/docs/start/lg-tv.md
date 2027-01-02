@@ -46,4 +46,4 @@ Use the arrows and **OK** to open a title. **Back** closes the controls or retur
 
 For a film that won't start, check the server's [conversion settings](/operator/conversion/) and the network connection. A busy server may need capacity to convert a channel in real time.
 
-You can [move playback between screens](/start/devices/) or [join a watch party](/start/watch-parties/). The television follows by pausing and jumping. It can't make the fine speed corrections that other players use, so synchronization is approximate. The TV doesn't show ending preview pictures or Story replays.
+You can [move playback between screens](/start/devices/) or [join a watch party](/start/watch-parties/). When you join a running party, the TV can wait briefly at the next keyframe while the other screens catch up. It follows by pausing and jumping. It can't make fine speed corrections, so synchronization is approximate. The TV doesn't show ending preview pictures or Story replays.

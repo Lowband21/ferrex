@@ -1583,11 +1583,8 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
                 follower.retarget(room.timeline);
             }
         } else if state.remote.party.bound.is_some() {
-            state.remote.party.follower = Some(PartyFollower::new(
-                room.timeline,
-                state.remote.lead,
-                !crate::WEBOS,
-            ));
+            state.remote.party.follower =
+                Some(follower(room.timeline, state.remote.lead));
         }
         // Respect an explicit Pause even when a slow output is still
         // buffering, before a new position observation is available.
@@ -1606,6 +1603,14 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
     Task::batch(tasks)
 }
 
+fn follower(timeline: PlaybackTimeline, lead: Lead) -> PartyFollower {
+    if crate::WEBOS {
+        PartyFollower::keyframes(timeline)
+    } else {
+        PartyFollower::new(timeline, lead, true)
+    }
+}
+
 fn bind(state: &mut State) {
     let p = &state.domains.player.state;
     state.remote.party.bound = Some(Binding {
@@ -1614,9 +1619,8 @@ fn bind(state: &mut State) {
         speed: p.playback_speed,
     });
     state.remote.party.loading = None;
-    state.remote.party.follower = current(state).map(|s| {
-        PartyFollower::new(s.timeline, state.remote.lead, !crate::WEBOS)
-    });
+    state.remote.party.follower =
+        current(state).map(|s| follower(s.timeline, state.remote.lead));
 }
 
 /// Reset follower drift measurements without replacing the party's
@@ -1632,9 +1636,8 @@ pub(crate) fn restored_story(state: &mut State) {
             .as_ref()
             .is_some_and(|video| video.story_snapshot().is_none())
     {
-        state.remote.party.follower = current(state).map(|s| {
-            PartyFollower::new(s.timeline, state.remote.lead, !crate::WEBOS)
-        });
+        state.remote.party.follower =
+            current(state).map(|s| follower(s.timeline, state.remote.lead));
     }
 }
 
@@ -2099,6 +2102,7 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
         tasks.push(exit_player(state, false));
         return;
     }
+    let moving = room.timeline.rate_ppm > 0;
     let (room, revision) = (room.room, room.revision);
     let story = &state.domains.player.state.story;
     if story.shared && story.open {
@@ -2173,7 +2177,24 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
             .map(|value| value.as_micros() as u64);
         follower.advance_with_buffer(now, sample, ahead)
     };
-    apply_acts(state, step.actions, tasks);
+    for action in step.actions {
+        // mpv selects the preceding keyframe for an absolute seek. Only a
+        // positive relative seek asks the demuxer for the following one.
+        if crate::WEBOS
+            && moving
+            && let Act::Seek { position_us } = action
+            && let Some(s) = sample
+            && position_us > s.position_us
+        {
+            let delta = Duration::from_micros(position_us - s.position_us);
+            tasks.push(player(
+                state,
+                PlayerMessage::SeekRelativeWithoutControls(delta.as_secs_f64()),
+            ));
+        } else {
+            apply_acts(state, [action], tasks);
+        }
+    }
     if let Some(health) = step.report {
         tasks.push(request(
             state,

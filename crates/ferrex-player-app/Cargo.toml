@@ -127,7 +127,7 @@ webos = [
     "tv-shell", "ferrex-player-ui/webos", "ferrex-tv-shell/webos",
     "mpv", "dep:url", "ferrex-player-playback/webos",
 ]
-tv-shell-qa = ["tv-shell", "dep:anyhow"]
+tv-shell-qa = ["tv-shell", "dep:anyhow", "ferrex-tv-shell/verify-window"]
 mpv = ["ferrex-player-ui/mpv"]
 mpv-vulkan-composited = [
     "iced_winit/x11",

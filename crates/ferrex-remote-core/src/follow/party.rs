@@ -17,6 +17,12 @@ const COARSE_LIMIT_US: u64 = 350_000;
 const IDLE_TRIMS: u8 = 2;
 /// The same for jumps, unless the screen is a long way off.
 const VAIN_JUMPS: u8 = 2;
+// A positive keyframe seek can land several seconds in front of the
+// party. Leave time for a reload, then release the parked decoder just
+// before its actual first frame falls due.
+const FRAME_LEAD_US: u64 = 450_000;
+const RESUME_LEAD_US: u64 = 80_000;
+const MAX_FRAME_WAIT_US: u64 = 15_000_000;
 const SEEK_QUIET_US: u64 = 1_500_000;
 const FOLLOW_LIMIT_US: u64 = 3_000_000;
 const MISSING_US: u64 = 2_000_000;
@@ -50,6 +56,7 @@ pub struct PartyFollower {
     target: PlaybackTimeline,
     lead: Lead,
     fine: bool,
+    keyframes: bool,
     acquisition: Option<(u64, Acquisition)>,
     window: Window,
     last_sample: Option<u64>,
@@ -80,6 +87,7 @@ impl PartyFollower {
             target,
             lead,
             fine,
+            keyframes: false,
             acquisition: None,
             window: Window::default(),
             last_sample: None,
@@ -96,6 +104,16 @@ impl PartyFollower {
             recovering: false,
             moving_since: None,
             jump_after: 0,
+        }
+    }
+
+    /// A decoder that starts only on a random access point. The adapter
+    /// must use the following keyframe for forward seeks while the room
+    /// plays and report where the decoder actually landed, even on pause.
+    pub fn keyframes(target: PlaybackTimeline) -> Self {
+        Self {
+            keyframes: true,
+            ..Self::new(target, Lead::default(), false)
         }
     }
 
@@ -158,10 +176,14 @@ impl PartyFollower {
         }
     }
 
-    /// How long a jump is expected to take. An output that cannot be muted
-    /// meanwhile has to have shown it first.
+    /// Expected seek time. A keyframe decoder can wait at its next frame
+    /// while the room catches up. Other audible outputs need measured latency.
     fn jump_lead(&self) -> u64 {
-        if self.fine || self.lead.seek_measured {
+        if self.keyframes {
+            // A forward keyframe can overshoot by an entire GOP. Its wait
+            // is not evidence of negative seek latency.
+            self.lead.seek_us.max(FRAME_LEAD_US)
+        } else if self.fine || self.lead.seek_measured {
             self.lead.seek_delay_us(false)
         } else {
             0
@@ -210,7 +232,19 @@ impl PartyFollower {
         sample: Option<Sample>,
         buffered_us: Option<u64>,
     ) -> PartySyncStep {
-        self.observe(now, sample, None, buffered_us)
+        let mut step = self.observe(now, sample, None, buffered_us);
+        // Park before a forward jump. Play is issued from the first fresh
+        // observation of the landed frame, never from the requested time.
+        if self.keyframes && self.target.rate_ppm > 0
+            && let Some(s) = sample
+            && step.actions.iter().any(|a| matches!(a, Act::Seek { position_us } if *position_us > s.position_us))
+        {
+            if s.rendering == Rendering::Playing {
+                step.actions.insert(0, Act::Pause);
+            }
+            self.after = now.saturating_add(150_000);
+        }
+        step
     }
 
     fn observe(
@@ -325,6 +359,30 @@ impl PartyFollower {
             self.target.position_at(s.server_us).abs_diff(s.position_us);
         let changed = playing != (s.rendering == Rendering::Playing);
         let initial = self.refresh.take();
+        if self.keyframes && playing && !uncertain {
+            let ahead =
+                s.position_us.saturating_sub(self.target.position_at(now));
+            let release = if changed {
+                RESUME_LEAD_US
+            } else {
+                COARSE_LIMIT_US
+            };
+            // An explicit backward jump must still take effect. During a
+            // hold compare against the moving room clock on each fresh
+            // sample. A local pause must never pause the rest of the room.
+            if initial != Some(Refresh::Command)
+                && (release..=MAX_FRAME_WAIT_US).contains(&ahead)
+            {
+                if !changed {
+                    out.actions.push(Act::Pause);
+                    self.invalidate(now);
+                    self.after = now.saturating_add(150_000);
+                }
+                self.jump = None;
+                self.report(PartyHealth::Aligning, &mut out);
+                return out;
+            }
+        }
         // A pause crosses the network while the decoder is still moving.
         // Correct that travel once on a confirmed paused read. Subsequent
         // reads may land one frame early (e.g. 42 ms at 24 fps) and must
@@ -339,14 +397,26 @@ impl PartyFollower {
         let jump = initial == Some(Refresh::Command)
             || initial == Some(Refresh::Join)
                 && (changed || !playing || !self.fine);
+        // A small mismatch at join is preferable to skipping several
+        // seconds and then waiting at the next keyframe.
+        let threshold = if self.keyframes && playing {
+            COARSE_LIMIT_US
+        } else {
+            100_000
+        };
         let needs_seek = now >= self.seek_after
             && (correct_pause
-                || (jump && delta > 100_000)
-                || (!playing && delta > 75_000));
+                || (jump && delta > threshold)
+                // A paused keyframe cannot get any closer by repeating
+                // the same seek between random access points.
+                || (!playing && !self.keyframes && delta > 75_000));
         if !playing && changed && !needs_seek {
             self.refresh = initial;
         }
-        if changed && !(needs_seek && self.fine && playing && !self.recovering)
+        if changed
+            && !(needs_seek
+                && playing
+                && (self.keyframes || self.fine && !self.recovering))
         {
             out.actions
                 .push(if playing { Act::Play } else { Act::Pause });
@@ -365,7 +435,7 @@ impl PartyFollower {
             self.invalidate(now);
         }
         if needs_seek {
-            if playing && self.recovering {
+            if playing && self.recovering && !self.keyframes {
                 // Honour the requested position once, without starting a
                 // muted acquisition loop on a link already under strain.
                 out.actions.push(Act::Seek {

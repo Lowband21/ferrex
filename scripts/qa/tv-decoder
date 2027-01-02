@@ -64,7 +64,7 @@ for variant in host arm; do
     else
         invoke=(webos-run -E LD_LIBRARY_PATH="$tv/lib")
     fi
-    for mode in normal seek refused lost taken frozen error full missing no-release hdr hlg dv5 dv7 dv8 hdr-error; do
+    for mode in normal seek park refused lost taken frozen error full missing no-release hdr hlg dv5 dv7 dv8 hdr-error; do
         case $mode in
             normal) testfile=hevc.mkv ;;
             hdr|hdr-error) testfile=hdr.mkv ;;

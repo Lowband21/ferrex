@@ -57,6 +57,7 @@ mod check {
         }
         let mode = std::env::var("TV_TEST").unwrap_or_default();
         let exercise = mode == "seek";
+        let park = mode == "park";
         let soak = mode == "soak";
         let seek_tail = mode == "three-hours";
         let mut interval = 0;
@@ -144,10 +145,36 @@ mod check {
                 }
             }
             match stage {
-                0 if exercise && state.playing && pos > 0.30 => {
+                0 if (exercise || park) && state.playing && pos > 0.30 => {
                     player.set_property_async("pause", &MpvNode::Bool(true))?;
                     stage = 1;
                 }
+                // Sync Play needs the keyframe after a moving target. The
+                // fixture has keyframes at 1 and 2 seconds. Stay paused
+                // until the room reaches the actual landing at 2 seconds.
+                1 if park && !state.playing && pos >= 0. => {
+                    let delta = (1.5 - pos).to_string();
+                    player.command_async([
+                        "seek",
+                        &delta,
+                        "relative+keyframes",
+                    ])?;
+                    hold = Instant::now();
+                    stage = 2;
+                }
+                2 if park && state.loads == 2 && pos >= 0. => {
+                    if state.playing || (pos - 2.).abs() > 0.05 {
+                        return Err("missed the forward keyframe".into());
+                    }
+                    if hold.elapsed() >= Duration::from_millis(500) {
+                        player.set_property_async(
+                            "pause",
+                            &MpvNode::Bool(false),
+                        )?;
+                        stage = 3;
+                    }
+                }
+                3 if park && state.playing && pos > 2.3 => stage = 4,
                 1 if exercise && !state.playing && pos >= 0. => {
                     hold = Instant::now();
                     frozen = pos;
@@ -234,7 +261,7 @@ mod check {
         if seek_tail && (stage != 3 || s.loads != 4 || s.audio < 88) {
             return Err("three-hour jump did not reach the tail".into());
         }
-        if exercise && (!after_seek || stage != 4 || s.loads != 2) {
+        if (exercise || park) && (!after_seek || stage != 4 || s.loads != 2) {
             return Err("incomplete jump".into());
         }
         Ok(())

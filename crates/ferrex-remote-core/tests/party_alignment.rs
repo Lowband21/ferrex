@@ -438,3 +438,161 @@ fn unstable_precision_cannot_flood_the_room_or_hide_a_real_buffering_event() {
     assert!(follower.buffering(15_020_000, 15_019_000).report.is_none());
     assert!(follower.advance(15_030_000, None).report.is_none());
 }
+
+#[test]
+fn forward_keyframes_wait_for_the_room_and_resume_once_on_the_actual_frame() {
+    // The requested time falls between random access points. Model two
+    // demuxers and the cost of reloading a decoder, including fresh samples
+    // arriving during preroll and a short delay before sound starts.
+    for (gop, reload, playing) in [
+        (1_000_000u64, 140_000, false),
+        (6_000_000, 620_000, true),
+        (10_000_000, 1_200_000, false),
+    ] {
+        let timeline = target(15_500_000, true);
+        let mut follower = PartyFollower::keyframes(timeline);
+        let mut position = 12_000_000u64;
+        let mut moving = playing;
+        let mut ready = 0;
+        let mut health = PartyHealth::Loading;
+        let (mut jumps, mut pauses, mut starts) = (0, 0, 0);
+        for t in (20_000..=45_000_000u64).step_by(20_000) {
+            let state = if t < ready {
+                Rendering::Buffering
+            } else if moving {
+                position += 20_000;
+                Rendering::Playing
+            } else {
+                Rendering::Paused
+            };
+            let step = follower.advance_with_buffer(
+                t,
+                Some(sample(t, position, state, 1_000_000)),
+                Some(8_000_000),
+            );
+            if let Some(h) = step.report {
+                assert_ne!(h, PartyHealth::Ready);
+                health = h;
+            }
+            for a in step.actions {
+                match a {
+                    Act::Pause => {
+                        assert!(moving);
+                        moving = false;
+                        pauses += 1;
+                    }
+                    Act::Seek { position_us } => {
+                        assert!(!moving && position_us > position);
+                        position = position_us.div_ceil(gop) * gop;
+                        ready = t + reload;
+                        jumps += 1;
+                    }
+                    Act::Play => {
+                        assert!(!moving);
+                        assert!(
+                            position.abs_diff(timeline.position_at(t + 80_000))
+                                <= 100_000
+                        );
+                        starts += 1;
+                        moving = true;
+                        ready = t + 80_000;
+                    }
+                    _ => panic!("unsupported keyframe correction {a:?}"),
+                }
+            }
+            if t >= 6_000_000 {
+                assert!(
+                    moving
+                        && position.abs_diff(timeline.position_at(t))
+                            <= 100_000
+                );
+            }
+        }
+        assert_eq!((jumps, starts, pauses), (1, 1, i32::from(playing)));
+        assert_eq!(health, PartyHealth::BestEffort);
+    }
+}
+
+#[test]
+fn a_new_room_pause_cancels_a_hold_and_does_not_chase_the_same_keyframe() {
+    let mut follower = PartyFollower::keyframes(target(15_500_000, true));
+    let step = follower.advance(
+        20_000,
+        Some(sample(20_000, 12_000_000, Rendering::Paused, 0)),
+    );
+    assert!(matches!(step.actions.as_slice(), [Act::Seek { .. }]));
+    // Stale reads crossing the seek cannot trigger an early start.
+    assert!(
+        follower
+            .advance(
+                100_000,
+                Some(sample(21_000, 12_000_000, Rendering::Paused, 0))
+            )
+            .actions
+            .is_empty()
+    );
+    assert!(
+        follower
+            .advance(
+                500_000,
+                Some(sample(500_000, 18_000_000, Rendering::Paused, 0))
+            )
+            .actions
+            .is_empty()
+    );
+    follower.retarget(target(7_100_000, false));
+    let paused = follower.advance(
+        520_000,
+        Some(sample(520_000, 18_000_000, Rendering::Paused, 0)),
+    );
+    assert_eq!(
+        paused.actions,
+        [Act::Seek {
+            position_us: 7_100_000
+        }]
+    );
+    for t in (600_000..=20_000_000).step_by(20_000) {
+        let step = follower
+            .advance(t, Some(sample(t, 6_000_000, Rendering::Paused, 0)));
+        assert!(step.actions.is_empty(), "{step:?}");
+        assert_ne!(step.report, Some(PartyHealth::Ready));
+    }
+    follower.retarget(target(30_000_000, true));
+    let step = follower.advance(
+        20_020_000,
+        Some(sample(20_020_000, 6_000_000, Rendering::Paused, 0)),
+    );
+    assert!(
+        matches!(step.actions.as_slice(), [Act::Seek { position_us }] if *position_us >= 50_000_000)
+    );
+}
+
+#[test]
+fn keyframe_alignment_ignores_small_jitter_and_recovers_from_a_late_decoder() {
+    let timeline = target(12_000_000, true);
+    let mut follower = PartyFollower::keyframes(timeline);
+    let mut jumps = 0;
+    for now in (20_000..=12_000_000).step_by(20_000) {
+        let (state, gap) = match now {
+            ..=2_000_000 => (Rendering::Playing, 180_000),
+            ..=4_000_000 => (Rendering::Buffering, 0),
+            _ => (Rendering::Playing, 2_180_000),
+        };
+        let pos = timeline.position_at(now) - gap;
+        let step = follower.advance_with_buffer(
+            now,
+            Some(sample(now, pos, state, 1_000_000)),
+            Some(if now < 9_000_000 { 800_000 } else { 9_000_000 }),
+        );
+        if !step.actions.is_empty() {
+            assert!(now >= 9_000_000);
+            assert!(matches!(
+                step.actions.as_slice(),
+                [Act::Pause, Act::Seek { position_us }] if *position_us > timeline.position_at(now)
+            ));
+            jumps += 1;
+            break;
+        }
+    }
+    assert_eq!(jumps, 1);
+}

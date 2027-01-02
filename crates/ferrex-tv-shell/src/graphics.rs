@@ -1,5 +1,7 @@
 //! An external GLES adapter, with a transparent Iced target. The target
 //! always has a top-left origin. SDL presents the flipped, scaled result.
+mod transfer;
+
 use super::sdl::Window;
 use anyhow::{Context, Result, bail, ensure};
 use glow::HasContext;
@@ -16,6 +18,7 @@ use std::{
     },
     time::Duration,
 };
+use transfer::Transfer;
 use wgpu::hal::api::Gles;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -55,6 +58,7 @@ pub(crate) struct Graphics {
     target: wgpu::Texture,
     viewport: Viewport,
     read: glow::NativeFramebuffer,
+    transfer: Transfer,
     gl: glow::Context,
     wake: Wake,
     _last: Drain,
@@ -131,6 +135,7 @@ impl Graphics {
         let gl = unsafe {
             glow::Context::from_loader_function(|name| win.address(name))
         };
+        let transfer = Transfer::open(&gl)?;
         let read =
             unsafe { gl.create_framebuffer() }.map_err(anyhow::Error::msg)?;
         log::info!(
@@ -161,6 +166,7 @@ impl Graphics {
             target,
             viewport: Viewport::with_physical_size(RESOLUTION, 1.0),
             read,
+            transfer,
             gl,
             wake,
             _last: Drain {
@@ -187,6 +193,8 @@ impl Graphics {
         let gl = &self.gl;
         let (w, h) = (RESOLUTION.width as i32, RESOLUTION.height as i32);
         let mut snapshot = None;
+        #[cfg(feature = "verify-window")]
+        let mut verified = true;
         // SAFETY: the target remains borrowed by the HAL guard during these
         // commands. No name escapes. Restore wgpu's read, draw and scissor
         // state before it can submit the next frame.
@@ -213,7 +221,7 @@ impl Graphics {
                 glow::READ_FRAMEBUFFER,
                 glow::COLOR_ATTACHMENT0,
                 glow::TEXTURE_2D,
-                Some(*raw),
+                Some(self.transfer.source(gl, *raw)),
                 0,
             );
             let status = gl.check_framebuffer_status(glow::READ_FRAMEBUFFER);
@@ -229,22 +237,17 @@ impl Graphics {
                         glow::UNSIGNED_BYTE,
                         glow::PixelPackData::Slice(Some(&mut bytes)),
                     );
-                    snapshot = Some(Screenshot::new(bytes, RESOLUTION, 1.0));
+                    snapshot = Some(bytes);
                 }
                 if dw > 0 && dh > 0 {
                     gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-                    gl.blit_framebuffer(
-                        0,
-                        0,
-                        w,
-                        h,
-                        0,
-                        dh,
-                        dw,
-                        0,
-                        glow::COLOR_BUFFER_BIT,
-                        glow::NEAREST,
-                    );
+                    self.transfer.blit(gl, dw, dh);
+                    #[cfg(feature = "verify-window")]
+                    if (w, h) == (dw, dh)
+                        && let Some(bytes) = &snapshot
+                    {
+                        verified = transfer::verify(gl, bytes);
+                    }
                 }
             }
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, r);
@@ -262,10 +265,15 @@ impl Graphics {
                 "GLES presentation error {error:#x}"
             );
         }
+        #[cfg(feature = "verify-window")]
+        ensure!(
+            verified,
+            "The SDL window changed the TV overlay's RGBA values"
+        );
         if dw > 0 && dh > 0 {
             win.swap();
         }
-        Ok(snapshot)
+        Ok(snapshot.map(|bytes| Screenshot::new(bytes, RESOLUTION, 1.0)))
     }
 }
 
@@ -273,6 +281,7 @@ impl Drop for Graphics {
     fn drop(&mut self) {
         #[cfg(feature = "scroll-cache")]
         crate::scroll::remove();
+        self.transfer.close(&self.gl);
         // SAFETY: the framebuffer was created on this context in open().
         unsafe { self.gl.delete_framebuffer(self.read) }
     }

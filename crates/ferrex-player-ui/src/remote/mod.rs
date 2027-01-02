@@ -486,7 +486,7 @@ pub(crate) fn server_now(state: &State) -> Option<u64> {
 /// Executes acquisition actions through ordinary player inputs; true when done.
 fn apply_acts(
     state: &mut State,
-    acts: Vec<Act>,
+    acts: impl IntoIterator<Item = Act>,
     tasks: &mut Vec<Task<DomainMessage>>,
 ) -> bool {
     let mut done = false;
