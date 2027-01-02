@@ -36,6 +36,8 @@ mod sequence;
 pub use lyrics::LyricAction;
 pub(crate) mod desktop;
 mod view;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+pub use view::service_trial;
 mod viewing;
 mod watch;
 use super::{messages::UiMessage, types::ViewState};

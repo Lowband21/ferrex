@@ -24,6 +24,8 @@ use crate::domains::ui::{
 };
 
 pub(super) mod detail;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+pub mod service_trial;
 
 pub(super) fn kind(code: &str) -> &str {
     match code {

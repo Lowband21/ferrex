@@ -2,6 +2,59 @@
 use super::*;
 
 impl Probe {
+    fn listen(
+        &mut self,
+        shared: &SharedProbe,
+        state: &State,
+    ) -> Result<Task<DomainMessage>, String> {
+        if self.capture_pending || !self.authority(state) {
+            return Ok(Task::none());
+        }
+        let stage = self.journey.stage();
+        let Some(action) = self.journey.advance(state) else {
+            return Ok(Task::none());
+        };
+        let player = &state.domains.player.state;
+        let engine = if let Some(snapshot) =
+            player.playback_snapshot().filter(|s| s.is_playing())
+        {
+            if snapshot.generation != player.playback_generation
+                || snapshot.last_error.is_some()
+                || snapshot.end_reason.is_some()
+                // SDR can lack HDR capabilities. The selected engine and
+                // actual picture must still match the item being presented.
+                || snapshot.fallback_chain.iter().any(|reason|
+                    reason.code != ferrex_player_playback::contract::FallbackReasonCode::MissingCapability)
+                || snapshot.target != if snapshot.video.is_some() { PlaybackTarget::MPV_VULKAN_COMPOSITED } else { PlaybackTarget::MPV_AUDIO_ONLY }
+            {
+                return Err("unexpected engine on library visit".into());
+            }
+            let surface =
+                super::super::super::gpu_host::primary_surface_telemetry()
+                    .ok_or("missing surface")?;
+            let (rendered, placement) =
+                super::super::super::smoke_harness::picture::submitted();
+            json!({"attempt":player.playback_attempt,"rendered":rendered,"placement":placement,"generation":snapshot.generation.get(),
+                "video":snapshot.video.is_some(),"capability_fallbacks":snapshot.fallback_chain.len(),"position_ms":snapshot.position.as_millis(),
+                "first_ms":snapshot.first_playing_position.as_ref().map(|first| first.position.as_millis()),
+                "surface_generation":surface.generation,"presented":surface.presented_frames})
+        } else {
+            Value::Null
+        };
+        self.enter(Phase::Listening,json!({"stage":format!("{stage:?}"), "next":format!("{:?}", self.journey.stage()),"engine":engine}))?;
+        match action {
+            Advance::Capture(name) => self.capture(shared, state, name),
+            Advance::Send(message) => Ok(Task::done(*message)),
+            Advance::Complete => {
+                if self.captures.len() != 4 || Self::owner_or_pending(state) {
+                    return Err("library journey ended without captures or an idle player".into());
+                }
+                self.enter(Phase::Complete, json!({"player_idle":true}))?;
+                Ok(Task::none())
+            }
+        }
+    }
+
     pub(super) fn advance(
         &mut self,
         shared: &SharedProbe,
@@ -43,7 +96,12 @@ impl Probe {
                     .credentials
                     .take()
                     .ok_or("credentials already submitted")?;
-                self.enter(Phase::Home, json!({"normal_preauth":true}))?;
+                let phase = if self.inputs.home.is_some() {
+                    Phase::Home
+                } else {
+                    Phase::Listening
+                };
+                self.enter(phase, json!({"normal_preauth":true}))?;
                 Ok(Task::done(DomainMessage::Auth(
                     AuthMessage::PreAuthUpdateUsername(credentials.username),
                 ))
@@ -54,29 +112,30 @@ impl Probe {
                     AuthMessage::PreAuthSubmit,
                 ))))
             }
+            Phase::Listening => self.listen(shared, state),
             Phase::Home => {
                 if !self.authority(state) {
                     return Ok(Task::none());
                 }
                 if home::canonical(
                     state,
-                    self.inputs.cold_media,
-                    self.inputs.library,
+                    self.inputs.home()?.cold_media,
+                    self.inputs.home()?.library,
                 ) {
                     return Err("cold collection identity hydrated before its Details action".into());
                 }
                 let observation = home::observe(
                     state,
-                    self.inputs.continue_media,
-                    self.inputs.library,
+                    self.inputs.home()?.continue_media,
+                    self.inputs.home()?.library,
                 )?;
                 if observation["ready"] != true {
                     return Ok(Task::none());
                 }
                 if observation["member"]["playback_media"]
-                    != json!(self.inputs.continue_media)
+                    != json!(self.inputs.home()?.continue_media)
                     || observation["member"]["expected_library"]
-                        != json!(self.inputs.library)
+                        != json!(self.inputs.home()?.library)
                     || observation["member"]["resume_seconds"]
                         .as_f64()
                         .is_none_or(|p| (p - 3.0).abs() > 0.05)
@@ -99,29 +158,29 @@ impl Probe {
                     ViewState::MovieDetail { movie_id, .. } => {
                         Some(ferrex_core::player_prelude::MediaID::Movie(
                             movie_id,
-                        )) == Some(self.inputs.continue_media)
+                        )) == Some(self.inputs.home()?.continue_media)
                     }
                     _ => false,
                 };
                 if !exact
                     || !home::canonical(
                         state,
-                        self.inputs.continue_media,
-                        self.inputs.library,
+                        self.inputs.home()?.continue_media,
+                        self.inputs.home()?.library,
                     )
                 {
                     return Ok(Task::none());
                 }
                 if home::canonical(
                     state,
-                    self.inputs.cold_media,
-                    self.inputs.library,
+                    self.inputs.home()?.cold_media,
+                    self.inputs.home()?.library,
                 ) {
                     return Err(
                         "Home Details hydrated unrelated cold identity".into(),
                     );
                 }
-                self.enter(Phase::BackSend,json!({"exact_details":self.inputs.continue_media,"canonical":true}))?;
+                self.enter(Phase::BackSend,json!({"exact_details":self.inputs.home()?.continue_media,"canonical":true}))?;
                 self.capture(shared, state, "02-normal-home-details.png")
             }
             Phase::BackSend => {
@@ -136,8 +195,8 @@ impl Probe {
             Phase::Back => {
                 let observation = home::observe(
                     state,
-                    self.inputs.continue_media,
-                    self.inputs.library,
+                    self.inputs.home()?.continue_media,
+                    self.inputs.home()?.library,
                 )?;
                 if observation["ready"] != true {
                     return Ok(Task::none());
@@ -185,9 +244,7 @@ impl Probe {
                     Phase::Stopping,
                     json!({"five_seconds_engine_progress":true}),
                 )?;
-                Ok(Task::done(DomainMessage::Player(
-                    PlayerMessage::NavigateBack,
-                )))
+                Ok(Task::done(DomainMessage::Player(PlayerMessage::Stop)))
             }
             Phase::Stopping => {
                 let guard = self.stop.as_ref().ok_or("stop guard missing")?;
@@ -202,8 +259,8 @@ impl Probe {
                 }
                 let observation = home::observe(
                     state,
-                    self.inputs.continue_media,
-                    self.inputs.library,
+                    self.inputs.home()?.continue_media,
+                    self.inputs.home()?.library,
                 )?;
                 if observation["ready"] != true {
                     return Ok(Task::none());
@@ -211,7 +268,7 @@ impl Probe {
                 if !self.origin.as_ref().is_some_and(|o| {
                     home::same_origin(o, &observation["origin"])
                 }) {
-                    return Err("playback Back lost exact Home origin".into());
+                    return Err("playback Stop lost exact Home origin".into());
                 }
                 self.native_request(shared, state, native::Purpose::Return)
             }

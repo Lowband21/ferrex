@@ -99,7 +99,7 @@ pub(super) fn in_time(now: Duration, phase_started: Duration) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StopEvent {
     Other,
-    Back,
+    Stop,
     Reset(u64),
     Return { attempt: u64, home: bool },
 }
@@ -117,13 +117,13 @@ pub(super) struct StopState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StopStage {
-    AwaitBack,
+    AwaitStop,
     Released,
     Reset,
     Returned,
 }
 
-/// Bind stop/return to the playing identity before Back is dispatched. Each
+/// Bind stop/return to the playing identity before Stop is dispatched. Each
 /// update must preserve that identity or perform exactly one normal transition.
 pub(super) struct StopGuard {
     generation: u64,
@@ -151,13 +151,13 @@ impl StopGuard {
             stop_attempt,
             idle_attempt,
             resume_bits,
-            stage: StopStage::AwaitBack,
+            stage: StopStage::AwaitStop,
         })
     }
 
     pub fn validate(&self, state: StopState) -> Result<(), &'static str> {
         let (attempt, finished) = match self.stage {
-            StopStage::AwaitBack => (self.playing_attempt, None),
+            StopStage::AwaitStop => (self.playing_attempt, None),
             StopStage::Released => (self.stop_attempt, None),
             StopStage::Reset => (self.idle_attempt, Some(self.stop_attempt)),
             StopStage::Returned => (self.idle_attempt, None),
@@ -171,7 +171,7 @@ impl StopGuard {
             );
         }
         let valid_owner = match self.stage {
-            StopStage::AwaitBack => {
+            StopStage::AwaitStop => {
                 state.live_or_pending
                     && state.selected_target
                     && state.resume_bits == self.resume_bits
@@ -196,7 +196,7 @@ impl StopGuard {
     ) -> Result<(), &'static str> {
         self.stage = match (self.stage, event) {
             (stage, StopEvent::Other) => stage,
-            (StopStage::AwaitBack, StopEvent::Back) => StopStage::Released,
+            (StopStage::AwaitStop, StopEvent::Stop) => StopStage::Released,
             (StopStage::Released, StopEvent::Reset(attempt))
                 if attempt == self.stop_attempt =>
             {
@@ -368,14 +368,14 @@ mod tests {
         }
     }
     #[test]
-    fn stop_guard_requires_exact_back_reset_return_before_quiet() {
+    fn stop_guard_requires_exact_stop_reset_return_before_quiet() {
         let mut guard = StopGuard::new(9, 4, None).unwrap();
         let mut playing = stopped(4, None, true);
         playing.live_or_pending = true;
         guard.validate(playing).unwrap();
         assert!(guard.quiet(Duration::ZERO).is_err());
         guard
-            .after(StopEvent::Back, stopped(5, None, true))
+            .after(StopEvent::Stop, stopped(5, None, true))
             .unwrap();
         guard
             .after(StopEvent::Other, stopped(5, None, true))
@@ -401,14 +401,14 @@ mod tests {
         // A restart plus cleanup between timer ticks cannot rebase the guard.
         let mut guard = StopGuard::new(9, 4, None).unwrap();
         guard
-            .after(StopEvent::Back, stopped(5, None, true))
+            .after(StopEvent::Stop, stopped(5, None, true))
             .unwrap();
         let mut restarted = stopped(7, Some(6), false);
         restarted.generation = 10;
         assert!(guard.after(StopEvent::Other, restarted).is_err());
         let mut guard = StopGuard::new(9, 4, None).unwrap();
         guard
-            .after(StopEvent::Back, stopped(5, None, true))
+            .after(StopEvent::Stop, stopped(5, None, true))
             .unwrap();
         assert!(
             guard
@@ -417,7 +417,7 @@ mod tests {
         );
         let mut guard = StopGuard::new(9, 4, None).unwrap();
         guard
-            .after(StopEvent::Back, stopped(5, None, true))
+            .after(StopEvent::Stop, stopped(5, None, true))
             .unwrap();
         let mut pending = stopped(5, None, true);
         pending.live_or_pending = true;
@@ -426,7 +426,7 @@ mod tests {
     #[test]
     fn stop_guard_rejects_wrong_or_duplicate_navigation_and_missing_receipt() {
         for event in [
-            StopEvent::Back,
+            StopEvent::Stop,
             StopEvent::Reset(4),
             StopEvent::Return {
                 attempt: 5,
@@ -435,13 +435,13 @@ mod tests {
         ] {
             let mut guard = StopGuard::new(9, 4, None).unwrap();
             guard
-                .after(StopEvent::Back, stopped(5, None, true))
+                .after(StopEvent::Stop, stopped(5, None, true))
                 .unwrap();
             assert!(guard.after(event, stopped(5, None, true)).is_err());
         }
         let mut guard = StopGuard::new(9, 4, None).unwrap();
         guard
-            .after(StopEvent::Back, stopped(5, None, true))
+            .after(StopEvent::Stop, stopped(5, None, true))
             .unwrap();
         assert!(
             guard

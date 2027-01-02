@@ -89,8 +89,8 @@ impl Probe {
         }
         let target = Target::capture(
             state,
-            self.inputs.continue_media,
-            self.inputs.library,
+            self.inputs.home()?.continue_media,
+            self.inputs.home()?.library,
         )?;
         let action = match purpose.button() {
             Some(button) => DomainMessage::Ui(
@@ -144,8 +144,8 @@ impl Probe {
             || !self.authority(state)
             || !pending.target.is_current(
                 state,
-                self.inputs.continue_media,
-                self.inputs.library,
+                self.inputs.home()?.continue_media,
+                self.inputs.home()?.library,
             )
         {
             return Err(

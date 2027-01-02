@@ -25,6 +25,8 @@ use tokio_util::sync::CancellationToken;
 mod common;
 #[path = "fixtures/console.rs"]
 mod console;
+#[path = "fixtures/installed.rs"]
+mod installed;
 
 #[allow(dead_code, unused_imports)]
 #[path = "fixtures/screens.rs"]
@@ -1619,6 +1621,19 @@ async fn catalog_movie_desktop(pool: PgPool) -> Result<()> {
     everyday_desktop(pool, DesktopTrial::Movie).await
 }
 
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "driven with a linked null-output mpv desktop test binary"]
+async fn catalog_listening_desktop(pool: PgPool) -> Result<()> {
+    everyday_desktop(pool, DesktopTrial::Listening).await
+}
+
+/// Run a packaged client on an isolated display with generated, silent media.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "requires a private compositor, FERREX_NATIVE_SOURCE_REVISION and packaged FERREX_CATALOG_TRIAL"]
+async fn catalog_installed_desktop(pool: PgPool) -> Result<()> {
+    everyday_desktop(pool, DesktopTrial::Installed).await
+}
+
 /// A regular Series collection gets its finite episode order from the
 /// server. This desktop starts without a single cached episode.
 async fn queue_series(
@@ -1745,6 +1760,8 @@ enum DesktopTrial {
     Mixed,
     Series,
     Movie,
+    Installed,
+    Listening,
 }
 
 async fn everyday_desktop(pool: PgPool, trial: DesktopTrial) -> Result<()> {
@@ -1779,7 +1796,10 @@ async fn everyday_desktop(pool: PgPool, trial: DesktopTrial) -> Result<()> {
     // The mixed trial follows real scanner artwork through the queue,
     // collection editor and Now Playing, including a thumbnail on hover.
     // Leave the other trials without an image to exercise the fallback.
-    if trial == DesktopTrial::Mixed {
+    if matches!(
+        trial,
+        DesktopTrial::Mixed | DesktopTrial::Installed | DesktopTrial::Listening
+    ) {
         let art = ::image::RgbImage::from_fn(480, 480, |x, y| {
             let (x, y) = (x as f32 / 480., y as f32 / 480.);
             let horizon = (x * 5.).cos() * 0.08 + 0.58;
@@ -1807,6 +1827,8 @@ async fn everyday_desktop(pool: PgPool, trial: DesktopTrial) -> Result<()> {
             "-i",
             if spectrum {
                 "aevalsrc=0.11*sin(2*PI*260*t)|0.11*sin(2*PI*1400*t):s=44100:d=8"
+            } else if matches!(trial,DesktopTrial::Installed|DesktopTrial::Listening) {
+                "anullsrc=r=44100:cl=stereo:d=90"
             } else { "sine=frequency=440:duration=8" },
             "-metadata",
             "artist=Signal",
@@ -2017,17 +2039,27 @@ async fn everyday_desktop(pool: PgPool, trial: DesktopTrial) -> Result<()> {
         sqlx::query_scalar("SELECT id FROM users WHERE username='anna'")
             .fetch_one(&pool)
             .await?;
+    if trial == DesktopTrial::Installed {
+        let result =
+            installed::run(&test, &root, &console, &pool, account).await;
+        console.state.context().remote().shutdown();
+        console::finish_server(console, pool).await?;
+        return result;
+    }
     if trial == DesktopTrial::Movie {
         let clip = anime.join("Harbor - 013v2.mkv");
         queue_series(&pool, &media, &clip, account).await?;
         queue_movie(&pool, &media, &clip, account).await?;
     }
     let url = console.server.server_address().unwrap();
-    let device = if trial == DesktopTrial::Mixed || episodes {
-        Some(screens::device_login(&console, "anna").await?)
-    } else {
-        None
-    };
+    let device =
+        if matches!(trial, DesktopTrial::Mixed | DesktopTrial::Listening)
+            || episodes
+        {
+            Some(screens::device_login(&console, "anna").await?)
+        } else {
+            None
+        };
     let token = device
         .as_deref()
         .unwrap_or(&console.bearer)
@@ -2043,6 +2075,8 @@ async fn everyday_desktop(pool: PgPool, trial: DesktopTrial) -> Result<()> {
                 "domains::ui::catalog::tests::mixed::catalog_episode_desktop"
             } else if trial == DesktopTrial::Mixed {
                 "domains::ui::catalog::tests::mixed::catalog_mixed_desktop"
+            } else if trial == DesktopTrial::Listening {
+                "domains::ui::catalog::tests::mixed::catalog_listening_desktop"
             } else if spectrum {
                 "domains::ui::catalog::tests::catalog_spectrum_desktop"
             } else {
@@ -2101,6 +2135,11 @@ async fn everyday_desktop(pool: PgPool, trial: DesktopTrial) -> Result<()> {
             WHERE v.account_id=$1 AND i.kind='tv.episode' AND v.last_play IS NOT NULL
             ORDER BY i.title").bind(account).fetch_all(&pool).await?;
         assert_eq!(watched, ["Inlet", "Promenade"]);
+        console.state.context().remote().shutdown();
+        return console::finish_server(console, pool).await;
+    }
+    if trial == DesktopTrial::Listening {
+        installed::validate(&pool, account).await?;
         console.state.context().remote().shutdown();
         return console::finish_server(console, pool).await;
     }

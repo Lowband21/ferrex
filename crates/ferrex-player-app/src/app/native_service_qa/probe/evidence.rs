@@ -38,7 +38,7 @@ impl Probe {
         if self.wrote_receipt {
             return Ok(());
         }
-        let receipt = json!({"schema_version":1,"run_id":self.inputs.manifest["run_id"],
+        let mut receipt = json!({"schema_version":1,"run_id":self.inputs.manifest["run_id"],
             "source_revision":self.inputs.manifest["source_revision"],"pid":std::process::id(),
             "success":self.phase==Phase::Complete && self.failure.is_none(),"failure":self.failure,
             "elapsed_ms":self.started.elapsed().as_millis(),"stubs":false,"synthetic_auth":false,
@@ -48,7 +48,7 @@ impl Probe {
                 "compositor":"engine generation plus actual compositor present-submission counters",
                 "home_geometry":"fresh read-only existing Main/Home/Continue widget operation; exact fixed-renderer card rectangle inside transformed native clips; initial and both Back native offsets compared; headless capture remains retained geometry only",
                 "resume":"earliest accepted position while Playing in the native session generation; loading/transition-only ambiguity rejected",
-                "stop":"original playing identity plus verified Back/reset/return across every app update; quiet identity is never rebased",
+                "stop":"original playing identity plus verified Stop/reset/return across every app update; quiet identity is never rebased",
                 "composed_output_capture":false,"physical_display_or_audio_acceptance":false},
             "bounds":{"total_seconds":180,"phase_seconds":30,"tick_ms":200,"home_rows":64,
                 "home_snapshot_bytes":32768,"native_widget_queries":128,"native_widget_fresh_ms":400,"native_widget_callbacks":4096,"native_widget_depth":64,"native_content_metric_tolerance_px":0.125,"native_content_extent_px":262144,"events":64,"engine_samples":128,"receipt_bytes":RECEIPT_BYTES,
@@ -56,15 +56,26 @@ impl Probe {
                 "physical_capture_extent":[3840,2400]},
             "events":self.events,"initial_engine_cursor":self.initial_engine_cursor,
             "engine_samples":self.engine_samples,"captures":self.captures});
+        let filename = if self.inputs.home.is_none() {
+            receipt["schema_version"] = json!(2);
+            receipt["scenario"] = json!("library-playback-v1");
+            receipt["evidence_boundary"] = json!({
+                "ui_pngs":"native main window controls only",
+                "input":"normal application messages in a temporary profile",
+                "media":"loopback fixture using generated files",
+                "resume":"first observed Playing position on the restored queue",
+                "composed_output_capture":false,"physical_display_or_audio_acceptance":false
+            });
+            "library-native-receipt.json"
+        } else {
+            "desktop038-native-receipt.json"
+        };
         let bytes = serde_json::to_vec_pretty(&receipt)
             .map_err(|_| "QA receipt encoding")?;
         if bytes.len() > RECEIPT_BYTES {
             return Err("QA receipt byte bound exceeded".into());
         }
-        capture::private_file(
-            &self.inputs.output.join("desktop038-native-receipt.json"),
-            &bytes,
-        )?;
+        capture::private_file(&self.inputs.output.join(filename), &bytes)?;
         self.wrote_receipt = true;
         Ok(())
     }

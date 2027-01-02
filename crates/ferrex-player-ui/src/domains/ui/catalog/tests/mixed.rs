@@ -520,6 +520,76 @@ async fn save_and_edit(state: &mut State, queue: Uuid, play: Uuid) {
     );
 }
 
+/// Exercise the installed journey's messages against the real server and mpv
+/// without a display. Picture composition requires catalog_installed_desktop.
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "driven by library_console using generated audio and animation"]
+async fn catalog_listening_desktop() {
+    use service_trial::{Advance, Journey};
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).unwrap();
+    let args = input.split_whitespace().collect::<Vec<_>>();
+    let &[url, account, token] = args.as_slice() else {
+        panic!("test server required")
+    };
+    assert!(url.starts_with("http://127.0.0.1:"));
+    let mut state = client(url, account, token).await;
+    let mut visit = Journey::default();
+    let mut waiting = Instant::now();
+    let mut pages = vec![];
+    loop {
+        control(&mut state, PlayerMessage::PlaybackEventsReady).await;
+        send(&mut state, Message::Tick).await;
+        mixed_settle(&mut state).await;
+        if let Some(action) = visit.advance_without_display(&state) {
+            eprintln!("listening next={:?}", visit.stage());
+            waiting = Instant::now();
+            match action {
+                Advance::Send(message) => {
+                    // The root handles Back before it can become an exit in
+                    // the decoder. Exercise the same dispatch as the window.
+                    let task = match *message {
+                        input @ DomainMessage::Player(_) => {
+                            crate::update::update(&mut state, input)
+                        }
+                        input => Task::done(input),
+                    };
+                    drive(&mut state, task).await;
+                }
+                Advance::Capture(page) => pages.push(page),
+                Advance::Complete => break,
+            }
+        }
+        assert!(
+            waiting.elapsed() < Duration::from_secs(15),
+            "waiting at {:?}, queue {:?}, title {:?}, view {:?}, player {:?}, in background {}, idle {}, released {}",
+            visit.stage(),
+            state.orders,
+            state
+                .catalog
+                .output()
+                .and_then(|s| s.detail.as_ref())
+                .map(|d| &d.summary.title),
+            state.domains.ui.state.view,
+            state
+                .domains
+                .player
+                .state
+                .playback_snapshot()
+                .map(|p| (p.state, p.position, p.target)),
+            crate::domains::ui::playback_ui::background::active(&state),
+            state.domains.player.state.idle(),
+            state.orders.trial_released()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        pages,
+        ["01-album.png", "02-listening.png", "03-collection.png"]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "driven by library_console using generated audio and animation"]
 async fn catalog_mixed_desktop() {

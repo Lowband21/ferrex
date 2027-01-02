@@ -774,6 +774,19 @@ impl Editor {
     }
 }
 
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+pub(crate) fn trial_picker(state: &State, name: &str) -> bool {
+    collections_tab(state)
+        .and_then(|tab| tab.async_state.picker.as_ref())
+        .is_some_and(|p| {
+            !p.loading
+                && p.error.is_none()
+                && p.name == name
+                && p.targets.len() == 3
+                && p.append
+        })
+}
+
 pub(super) fn message(action: Action) -> UiMessage {
     CollectionsMessage::Ordered(action).into()
 }

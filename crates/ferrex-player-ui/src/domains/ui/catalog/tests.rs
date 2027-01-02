@@ -99,7 +99,13 @@ async fn drive(state: &mut State, task: Task<DomainMessage>) {
             let iced_runtime::Action::Output(message) = response else {
                 continue;
             };
+            // A command dispatched by the window carries its account scope
+            // into the final decoder reset and queue receipt. A stale reply
+            // must still be rejected by the root dispatcher.
             let task = match message {
+                scoped @ DomainMessage::ContentScoped { .. } => {
+                    crate::update::update(state, scoped)
+                }
                 DomainMessage::Ui(
                     input @ (UiMessage::Catalog(_)
                     | UiMessage::Shell(_)

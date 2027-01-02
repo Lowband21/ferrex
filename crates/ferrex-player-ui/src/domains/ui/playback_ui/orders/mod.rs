@@ -644,6 +644,38 @@ impl Controller {
         std::mem::replace(&mut self.current, next)
     }
 
+    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    pub(crate) fn trial_save(&self) -> Option<Action> {
+        Some(Action::SavePreview(self.preview.as_ref()?.id))
+    }
+
+    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    pub(crate) fn trial_released(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_none_or(|q| q.running.is_none() && q.clean(false))
+    }
+
+    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    pub(crate) fn trial_resume(
+        &self,
+        id: Uuid,
+        elapsed: std::time::Duration,
+    ) -> Option<Action> {
+        if self.panel == Panel::Current && self.queue_id() == Some(id) {
+            return self.trial_released().then_some(Action::Resume);
+        }
+        if self.panel != Panel::Recent || self.query.is_some() {
+            return None;
+        }
+        let row = self.recents.iter().find(|q| q.id == id && !q.active)?;
+        let saved = std::time::Duration::from_millis(row.cursor?.position_ms);
+        (row.total == 3
+            && row.index == 2
+            && saved.abs_diff(elapsed) < std::time::Duration::from_millis(800))
+        .then_some(Action::Restore(row.id, row.revision, false))
+    }
+
     pub(crate) fn queue_id(&self) -> Option<Uuid> {
         self.current.as_ref().map(|q| q.order.state().id)
     }

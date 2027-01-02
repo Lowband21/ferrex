@@ -16,6 +16,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let mut inputs = Inputs::load().expect("bounded normal-service QA inputs");
+    let fixture = inputs.home().expect("catalog Home fixture required");
     executor::block_on(inputs.prepare_profile())
         .expect("fresh private normal-service profile");
     let credentials = inputs.credentials.take().expect("one normal login");
@@ -23,12 +24,11 @@ fn native_catalog_index_cold_details_save_and_return() {
     let source = manifest["source_revision"].as_str().unwrap().to_owned();
     let origin = inputs.origin.as_str();
     let output = inputs.output.clone();
-    let library = inputs.library;
-    let continue_media = inputs.continue_media;
+    let library = fixture.library;
+    let continue_media = fixture.continue_media;
     let collection: CollectionId =
         serde_json::from_value(manifest["collection_id"].clone()).unwrap();
-    let cold_media: MediaID =
-        serde_json::from_value(manifest["cold_media"].clone()).unwrap();
+    let cold_media = fixture.cold_media;
     let latest = Rc::new(RefCell::new(Value::Null));
     let program = ServiceHarness {
         inner: app::application(AppConfig::new(origin).with_test_stubs(false)),

@@ -9,6 +9,24 @@ use std::sync::atomic::AtomicU64;
 
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 
+/// Observe submissions only in an explicit private QA run. The sentinel
+/// enables the existing counter without counting a frame as rendered.
+pub(in crate::app) fn observe_submissions() {
+    FRAMES.store(4, Ordering::Release);
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::app) fn submitted() -> (u64, &'static str) {
+    let value = FRAMES.load(Ordering::Acquire);
+    let placement = match value & 3 {
+        0 => "full",
+        1 => "inset",
+        2 => "hidden",
+        _ => "unknown",
+    };
+    ((value >> 2).saturating_sub(1), placement)
+}
+
 pub(crate) fn rendered(code: u64) {
     if FRAMES.load(Ordering::Relaxed) > 0 {
         let next = (FRAMES.load(Ordering::Relaxed) >> 2) + 1;
@@ -29,7 +47,7 @@ impl Trial {
         {
             return None;
         }
-        FRAMES.store(4, Ordering::Release);
+        observe_submissions();
         Some(Self {
             step: 0,
             attempt: None,

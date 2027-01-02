@@ -24,6 +24,7 @@ use ferrex_player_ui::domains::{
 };
 use ferrex_player_ui::{common::messages::DomainMessage, state::State};
 
+use ferrex_player_ui::domains::ui::catalog::service_trial::{Advance, Journey};
 mod evidence;
 mod flow;
 mod native;
@@ -38,6 +39,7 @@ const MAX_ENGINE_SAMPLES: usize = 128;
 enum Phase {
     PreAuth,
     Home,
+    Listening,
     DetailsSend,
     Details,
     BackSend,
@@ -70,6 +72,7 @@ pub(crate) struct Probe {
     engine_samples: Vec<Value>,
     initial_engine_cursor: Option<Value>,
     last_sequence: Option<u64>,
+    journey: Journey,
     progress: Progress,
     progress_complete: bool,
     generation_before_play: Option<u64>,
@@ -115,11 +118,15 @@ impl Probe {
             .build()
             .map_err(|_| "QA profile runtime")?;
         runtime.block_on(inputs.prepare_profile())?;
+        if inputs.home.is_none() {
+            super::super::smoke_harness::picture::observe_submissions();
+        }
         Ok(Some(Arc::new(Mutex::new(Self {
             inputs,
             started,
             phase_started: Duration::ZERO,
             phase: Phase::PreAuth,
+            journey: Journey::default(),
             failure: None,
             origin: None,
             stable_origin: None,
@@ -248,8 +255,9 @@ impl Probe {
                 || player.pending_channel_ticket.is_some()
                 || player.is_loading_video
                 || player.is_resolving_stream_url,
-            selected_target: player.current_media_id
-                == Some(self.inputs.continue_media),
+            selected_target: self.inputs.home.is_some_and(|case| {
+                player.current_media_id == Some(case.continue_media)
+            }),
             resume_bits: player.pending_resume_position.map(f32::to_bits),
             idle: !Self::owner_or_pending(state),
         }
@@ -284,9 +292,7 @@ impl Probe {
         }
         if matches!(probe.phase, Phase::Stopping | Phase::Quiet) {
             event = match message {
-                DomainMessage::Player(PlayerMessage::NavigateBack) => {
-                    StopEvent::Back
-                }
+                DomainMessage::Player(PlayerMessage::Stop) => StopEvent::Stop,
                 DomainMessage::Player(PlayerMessage::ResetAttempt(attempt)) => {
                     StopEvent::Reset(*attempt)
                 }
@@ -310,7 +316,7 @@ impl Probe {
         event
     }
 
-    /// Observe after every production update from Back dispatch through quiet,
+    /// Observe after every production update from Stop dispatch through quiet,
     /// including transient restarts between timer ticks and delayed resets.
     pub(crate) fn observe(
         shared: &Option<SharedProbe>,
@@ -359,7 +365,9 @@ impl Probe {
                 && probe
                     .generation_before_play
                     .is_some_and(|old| snapshot.generation.get() > old)
-                && player.current_media_id == Some(probe.inputs.continue_media)
+                && probe.inputs.home.is_some_and(|case| {
+                    player.current_media_id == Some(case.continue_media)
+                })
             {
                 let position = first.position.as_secs_f64();
                 if !gates::observed_resume(position) {
@@ -395,8 +403,8 @@ impl Probe {
         }
         let home = home::observe(
             state,
-            self.inputs.continue_media,
-            self.inputs.library,
+            self.inputs.home()?.continue_media,
+            self.inputs.home()?.library,
         )?;
         let player = &state.domains.player.state;
         self.quiet
@@ -447,7 +455,8 @@ impl Probe {
                         .and_then(|cursor| cursor["position_sequence"].as_u64())
                         != Some(first.sequence.get())
                 })
-            || player.current_media_id != Some(self.inputs.continue_media)
+            || player.current_media_id
+                != Some(self.inputs.home()?.continue_media)
             || self
                 .generation_before_play
                 .is_none_or(|before| snapshot.generation.get() <= before)

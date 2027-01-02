@@ -20,13 +20,18 @@ pub(crate) struct Credentials {
     pub device_id: uuid::Uuid,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct HomeCase {
+    pub library: LibraryId,
+    pub cold_media: MediaID,
+    pub continue_media: MediaID,
+}
+
 pub(crate) struct Inputs {
     pub manifest: Value,
     pub origin: String,
     pub output: PathBuf,
-    pub library: LibraryId,
-    pub cold_media: MediaID,
-    pub continue_media: MediaID,
+    pub home: Option<HomeCase>,
     pub credentials: Option<Credentials>,
     config: PathBuf,
     profile_dirs: Vec<PathBuf>,
@@ -91,6 +96,9 @@ fn owned_path(path: &Path, root: &Path) -> Result<(), String> {
 }
 
 impl Inputs {
+    pub fn home(&self) -> Result<HomeCase, String> {
+        self.home.ok_or_else(|| "Home fixture required".to_string())
+    }
     pub fn load() -> Result<Self, String> {
         let path = environment_path("FERREX_NATIVE_SERVICE_MANIFEST")?;
         let manifest = bounded_json(&path, false)?;
@@ -101,10 +109,12 @@ impl Inputs {
             .map_err(|_| "manifest root")?;
         let source = std::env::var("FERREX_NATIVE_SOURCE_REVISION")
             .map_err(|_| "missing frozen client revision")?;
+        let listening = manifest["schema_version"] == 2
+            && manifest["scenario"] == "library-playback-v1";
         if source.len() != 40
             || !source.bytes().all(|c| c.is_ascii_hexdigit())
             || manifest["source_revision"] != source
-            || manifest["schema_version"] != 1
+            || (!listening && manifest["schema_version"] != 1)
         {
             return Err("QA source/schema binding mismatch".into());
         }
@@ -131,16 +141,18 @@ impl Inputs {
                 return Err("invalid QA account/server identity".into());
             }
         }
-        for (key, expected) in [
-            ("expected_total", 3210),
-            ("expected_movies", 2796),
-            ("expected_series", 414),
-            ("expected_filtered", 1605),
-        ] {
-            if manifest[key].as_u64() != Some(expected) {
-                return Err(
-                    "normal038 fixed fixture count binding mismatch".into()
-                );
+        if !listening {
+            for (key, expected) in [
+                ("expected_total", 3210),
+                ("expected_movies", 2796),
+                ("expected_series", 414),
+                ("expected_filtered", 1605),
+            ] {
+                if manifest[key].as_u64() != Some(expected) {
+                    return Err(
+                        "normal038 fixed fixture count binding mismatch".into(),
+                    );
+                }
             }
         }
         let mut profile_dirs = Vec::new();
@@ -201,26 +213,39 @@ impl Inputs {
         {
             return Err("QA credential bounds".into());
         }
-        let parse = |key: &str| {
-            serde_json::from_value(manifest[key].clone())
-                .map_err(|_| format!("invalid QA {key}"))
+        let home = if listening {
+            if credentials.username != "anna"
+                || manifest["fixture"] != "generated-music-anime"
+            {
+                return Err("listening fixture binding mismatch".into());
+            }
+            None
+        } else {
+            let parse = |key: &str| {
+                serde_json::from_value(manifest[key].clone())
+                    .map_err(|_| format!("invalid QA {key}"))
+            };
+            let cold_media: MediaID = parse("cold_media")?;
+            let continue_media: MediaID = parse("continue_media")?;
+            if !matches!(continue_media, MediaID::Movie(_))
+                || continue_media == cold_media
+            {
+                return Err("QA Continue requires a distinct real Movie".into());
+            }
+            let library =
+                serde_json::from_value(manifest["library_id"].clone())
+                    .map_err(|_| "invalid QA library")?;
+            Some(HomeCase {
+                library,
+                cold_media,
+                continue_media,
+            })
         };
-        let cold_media: MediaID = parse("cold_media")?;
-        let continue_media: MediaID = parse("continue_media")?;
-        if !matches!(continue_media, MediaID::Movie(_))
-            || continue_media == cold_media
-        {
-            return Err("QA Continue requires a distinct real Movie".into());
-        }
-        let library = serde_json::from_value(manifest["library_id"].clone())
-            .map_err(|_| "invalid QA library")?;
         Ok(Self {
             manifest,
             origin,
             output,
-            library,
-            cold_media,
-            continue_media,
+            home,
             credentials: Some(credentials),
             config: profile_dirs[0].clone(),
             profile_dirs,
