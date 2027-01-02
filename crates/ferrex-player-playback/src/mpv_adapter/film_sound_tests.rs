@@ -119,3 +119,47 @@ fn a_film_is_still_read_where_it_has_no_sound() {
     let parked = ahead(&mut session, "time-pos");
     assert!((-1.0..80.0).contains(&parked), "{parked}");
 }
+
+#[test]
+#[ignore = "requires linked libmpv, FERREX_TEST_NULL_OUTPUT=1 and a film with sound in FERREX_TRANSFER_SMOKE_MEDIA"]
+fn a_pace_moves_the_sound_and_not_the_speed_that_a_viewer_sees() {
+    let mut session = film();
+    // How much the film gains on the wall clock in two seconds, in
+    // milliseconds, by the sound itself.
+    let gains = |session: &mut PlaybackSession| {
+        let (from, start) = clock(session, "audio-pts");
+        std::thread::sleep(Duration::from_secs(2));
+        session.synchronize_snapshot();
+        let (to, end) = clock(session, "audio-pts");
+        (end - start - since(from, to)) * 1e3
+    };
+    let setting = |session: &mut PlaybackSession, name: &str| {
+        super::audio_only_tests::property(session, name)
+    };
+    let before = gains(&mut session);
+    session.set_pace(1_000);
+    // Long enough for mpv to say that it plays at 1.001 times the speed.
+    let asked = Instant::now();
+    until(&mut session, "the pace", |s| {
+        assert_eq!(s.snapshot().speed, 1.0);
+        asked.elapsed() > Duration::from_millis(400)
+    });
+    let (_, native) = clock(&mut session, "speed");
+    assert!((native - 1.001).abs() < 1e-9, "{native}");
+    let faster = gains(&mut session) - before;
+    assert!((1.4..2.6).contains(&faster), "{faster} ms of 2");
+    assert_eq!(session.snapshot().speed, 1.0);
+    assert_eq!(
+        setting(&mut session, "audio-pitch-correction"),
+        MpvNode::Bool(false)
+    );
+
+    // A speed of somebody's own keeps the pitch of voices again.
+    session.set_pace(0);
+    session.set_speed(1.25).unwrap();
+    until(&mut session, "the speed", |s| s.snapshot().speed == 1.25);
+    assert_eq!(
+        setting(&mut session, "audio-pitch-correction"),
+        MpvNode::Bool(true)
+    );
+}

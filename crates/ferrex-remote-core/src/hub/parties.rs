@@ -7,6 +7,7 @@ mod channel_cursor;
 mod devices;
 mod listed;
 mod live;
+mod near;
 mod saved;
 pub use channel_cursor::ProgrammeMark;
 pub use live::{
@@ -143,6 +144,7 @@ struct PendingAccess {
 struct Screen {
     key: DeviceKey,
     link: Option<LinkId>,
+    address: Option<std::net::IpAddr>,
     id: Uuid,
     name: Text,
     platform: Text,
@@ -266,6 +268,7 @@ impl Room {
             shared: self.shared,
             // Older hubs used this wire field for an automatic group pause.
             waiting: false,
+            near: self.near(key),
             timeline,
             revision: self.revision,
             sequence: self.sequence,
@@ -1827,6 +1830,7 @@ impl HubCore {
             screen.unchecked = None;
             screen.refresh_at = refresh_at;
             screen.link = Some(link);
+            screen.address = self.devices[&key].address;
         } else {
             let platform = match self.devices[&key].platform.as_str() {
                 "android-tv" | "tv" => "TV",
@@ -1837,6 +1841,7 @@ impl HubCore {
             room.screens.push(Screen {
                 key,
                 link: Some(link),
+                address: self.devices[&key].address,
                 id: grant.member,
                 name: grant.name,
                 can_host: grant.can_host,

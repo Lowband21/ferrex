@@ -64,6 +64,12 @@ pub enum Event {
         key: DeviceKey,
         name: Text,
     },
+    /// Where a link comes from, if the shell can tell. Only a hint at which
+    /// screens are close to each other, never a credential.
+    Located {
+        link: LinkId,
+        address: std::net::IpAddr,
+    },
     /// Reply from the authenticated link's content resolver. Without a grant
     /// it refuses, which takes a seat away.
     PartyAccess {
@@ -105,6 +111,7 @@ pub enum Effect {
 #[derive(Clone, Debug)]
 struct LiveDevice {
     link: Option<LinkId>,
+    address: Option<std::net::IpAddr>,
     connected_at: u64,
     lost_at: Option<u64>,
     last_ping: u64,
@@ -333,6 +340,13 @@ impl HubCore {
                     }
                 }
             }
+            Event::Located { link, address } => {
+                if let Some(key) = self.key_for(link)
+                    && let Some(device) = self.devices.get_mut(&key)
+                {
+                    device.address = Some(address);
+                }
+            }
             Event::Shutdown => {
                 let keys: Vec<_> = self.pending.keys().copied().collect();
                 for key in keys {
@@ -550,6 +564,7 @@ impl HubCore {
                 controller_version,
                 order_add: None,
                 link: Some(link),
+                address: None,
                 connected_at: now.us,
                 lost_at: None,
                 last_ping: now.us,

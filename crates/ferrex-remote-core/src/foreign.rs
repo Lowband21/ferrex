@@ -648,6 +648,10 @@ impl PartyFollowerHandle {
     pub fn resync(&self) {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).resync()
     }
+    /// `PartySnapshot::near`, whenever it changes.
+    pub fn near(&self, near: bool) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).near(near)
+    }
     pub fn buffering(
         &self,
         now_us: u64,

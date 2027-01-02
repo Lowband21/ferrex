@@ -631,6 +631,10 @@ fn release(
         binding.speed
     };
     state.remote.party.follower = None;
+    // Whatever plays from here on has nobody to keep in step with.
+    if let Some(video) = state.domains.player.state.video_opt.as_mut() {
+        video.set_pace(0);
+    }
     if same {
         restore_output(state);
         if state.domains.player.state.dragging {
@@ -1636,6 +1640,9 @@ pub(crate) fn restored_story(state: &mut State) {
             .as_ref()
             .is_some_and(|video| video.story_snapshot().is_none())
     {
+        if let Some(video) = state.domains.player.state.video_opt.as_mut() {
+            video.set_pace(0);
+        }
         state.remote.party.follower =
             current(state).map(|s| follower(s.timeline, state.remote.lead));
     }
@@ -2103,7 +2110,7 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
         return;
     }
     let moving = room.timeline.rate_ppm > 0;
-    let (room, revision) = (room.room, room.revision);
+    let (room, revision, near) = (room.room, room.revision, room.near);
     let story = &state.domains.player.state.story;
     if story.shared && story.open {
         // The frozen parent produces no fresh clock samples during a replay.
@@ -2161,6 +2168,7 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
     let Some(follower) = state.remote.party.follower.as_mut() else {
         return;
     };
+    follower.near(near);
     // The cache can run dry before the next position query completes.
     // A buffering state invalidates progress even with a retained sample.
     let step = if snapshot.state == Native::Buffering {

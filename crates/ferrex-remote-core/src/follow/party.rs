@@ -1,7 +1,9 @@
 //! Use handoff acquisition for a deliberate jump or a new paused renderer.
 //! Once a screen is running, correct only measured drift during sustained
 //! progress. Waiting for the network is never a reason to mute or seek.
-use super::{Acquisition, Act, Lead, MAX_LEAD_US, SYNC_US, Sample, Window};
+use super::{
+    Acquisition, Act, Lead, MAX_LEAD_US, SYNC_US, Sample, Window, lock::Lock,
+};
 use crate::{
     party::PartyHealth,
     wire::{PlaybackTimeline, Rendering},
@@ -9,6 +11,11 @@ use crate::{
 
 const NOMINAL: i32 = 1_000_000;
 const TRIM_LIMIT_US: u64 = 1_000_000;
+/// From here on a trim is worth being heard. Between screens that are close
+/// to each other, a lock takes care of what is less.
+const TRIM_FROM_US: u64 = 40_000;
+/// A clock that may be off by more says too little about a room.
+const LOCK_CLOCK_US: u64 = 10_000;
 /// Where trims are no use, a screen this close is left alone.
 const COARSE_LIMIT_US: u64 = 350_000;
 /// An output can ignore its speed without saying so, as Android's direct
@@ -76,6 +83,8 @@ pub struct PartyFollower {
     recovering: bool,
     moving_since: Option<u64>,
     jump_after: u64,
+    near: bool,
+    lock: Lock,
 }
 
 impl PartyFollower {
@@ -104,6 +113,20 @@ impl PartyFollower {
             recovering: false,
             moving_since: None,
             jump_after: 0,
+            near: false,
+            lock: Lock::default(),
+        }
+    }
+
+    /// Whether another screen that plays along can be heard from here. Only
+    /// then is an error closed that nobody notices on a screen of its own.
+    pub fn near(&mut self, near: bool) {
+        self.near = near;
+    }
+
+    fn let_go(&mut self, out: &mut PartySyncStep) {
+        if let Some(ppm) = self.lock.release() {
+            out.actions.push(Act::Pace { ppm });
         }
     }
 
@@ -165,6 +188,7 @@ impl PartyFollower {
     }
 
     fn cancel_correction(&mut self, now: u64, out: &mut PartySyncStep) {
+        self.let_go(out);
         let acquiring = self.acquisition.take();
         self.trim = None;
         if self.rate_until.take().is_some() || acquiring.is_some() {
@@ -191,6 +215,7 @@ impl PartyFollower {
     }
 
     fn acquire(&mut self, now: u64, out: &mut PartySyncStep) {
+        self.let_go(out);
         self.invalidate(now);
         self.seek_after = now.saturating_add(SEEK_QUIET_US);
         self.rate_until = None;
@@ -255,6 +280,9 @@ impl PartyFollower {
         buffered_us: Option<u64>,
     ) -> PartySyncStep {
         let mut out = PartySyncStep::default();
+        if !self.near || self.target.rate_ppm == 0 {
+            self.let_go(&mut out);
+        }
         if self.refresh == Some(Refresh::Command) {
             self.cancel_correction(now, &mut out);
         }
@@ -438,6 +466,7 @@ impl PartyFollower {
             if playing && self.recovering && !self.keyframes {
                 // Honour the requested position once, without starting a
                 // muted acquisition loop on a link already under strain.
+                self.let_go(&mut out);
                 out.actions.push(Act::Seek {
                     position_us: self.target.position_at(now),
                 });
@@ -570,6 +599,7 @@ impl PartyFollower {
         {
             // A multi-second miss cannot be closed promptly at 3%. One
             // audible jump, then a long cooldown even if the seek buffers.
+            self.let_go(&mut out);
             out.actions.push(Act::Seek {
                 position_us: self.target.position_at(now.saturating_add(lead)),
             });
@@ -583,12 +613,13 @@ impl PartyFollower {
             && playing
             && steady
             && precise
-            && magnitude >= 40_000
+            && magnitude >= TRIM_FROM_US
             && (magnitude <= TRIM_LIMIT_US || now < self.jump_after)
             && now >= self.seek_after
         {
             // An audible trim is deliberately much gentler than the muted
             // handoff burst. Re-measure at normal rate before another trim.
+            self.let_go(&mut out);
             let offset = (magnitude / 2).clamp(10_000, 30_000);
             let duration =
                 (magnitude.saturating_mul(1_000_000) / offset).min(4_000_000);
@@ -603,6 +634,16 @@ impl PartyFollower {
             self.invalidate(now);
             self.report(PartyHealth::Aligning, &mut out);
         } else {
+            if !trims || !playing || self.window.uncertainty() > LOCK_CLOCK_US {
+                self.let_go(&mut out);
+            } else if self.near
+                && steady
+                && self.lock.due(now)
+                && let Some(error) = self.window.middle(&self.target)
+                && let Some(ppm) = self.lock.judge(now, error)
+            {
+                out.actions.push(Act::Pace { ppm });
+            }
             let health = if self.fine
                 && settled.is_some_and(|span| span >= 150_000)
                 && magnitude < SYNC_US

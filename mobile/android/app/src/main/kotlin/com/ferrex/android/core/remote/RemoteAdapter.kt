@@ -647,6 +647,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 Act.Play -> host.dispatchControl(PlaybackControl.SetPlaying(true),origin=PlaybackInputOrigin.Receiver)
                 Act.Pause -> host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
                 is Act.Rate -> host.setOrdinaryRate(act.ppm/1_000_000f)
+                is Act.Pace -> Unit // Only for a screen that was told of another one near it.
                 is Act.Done -> done=true
             }
         }

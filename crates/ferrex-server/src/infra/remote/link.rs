@@ -1,21 +1,23 @@
 use super::{RemoteHub, actor::Registration, party::No};
 use crate::{
     handlers::users::auth::middleware::ValidatedAuthSessionContext,
-    infra::app_state::AppState,
+    infra::{
+        app_state::AppState, author::address_behind, direct_connect::DirectPeer,
+    },
 };
 use axum::{
     Extension,
     extract::{
-        State,
+        ConnectInfo, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::Response,
 };
 use ferrex_core::domain::users::user::User;
 use ferrex_remote_core::{Event, wire::*};
 use futures_util::{SinkExt, StreamExt};
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 use uuid::Uuid;
 
 /// How long a look at the access of a screen can take.
@@ -85,6 +87,9 @@ pub async fn upgrade(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(auth): Extension<ValidatedAuthSessionContext>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    direct: Option<Extension<DirectPeer>>,
+    headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     // Identity and eligibility are checked once, against the validated device login.
     // No row lock and no store handle enter the actor or per-frame path.
@@ -98,7 +103,12 @@ pub async fn upgrade(
         row.metadata.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
     let key = device_key(user.id, &metadata).ok_or(StatusCode::FORBIDDEN)?;
     let hub = state.context().remote();
-    let registration = hub.register(key, auth.session_id);
+    let mut registration = hub.register(key, auth.session_id);
+    registration.address = address_behind(
+        peer.map(|Extension(ConnectInfo(peer))| peer.ip()),
+        &headers,
+        state.config().security.trust_proxy_headers && direct.is_none(),
+    );
     let live = live_login(&state, user.id, auth.session_id).await?;
     if live.key != key {
         return Err(StatusCode::FORBIDDEN);

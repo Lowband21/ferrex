@@ -627,7 +627,8 @@ fn clock_window_reclaims_samples_and_estimates_slow_equal_rtt_drift() {
     assert!(clock.server_us(50_000_000).unwrap() > 50_004_000);
     assert_eq!(clock.uncertainty_us(), Some(50));
     let before = clock.server_us(50_000_000);
-    clock.observe(uuid(999), 50_000_000, 51_000_000, 51_000_000, 50_100_000);
+    // A ping that took 90 of its 100 ms on the way there.
+    clock.observe(uuid(999), 50_000_000, 50_095_000, 50_095_000, 50_100_000);
     assert_eq!(clock.uncertainty_us(), Some(50));
     assert!(
         clock

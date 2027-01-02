@@ -1,8 +1,10 @@
 use ferrex_remote_core::{
     follow::{Act, Lead, PartyFollower, Sample},
     party::PartyHealth,
+    timeline::ClockSync,
     wire::{PlaybackTimeline, Rendering},
 };
+use std::collections::VecDeque;
 use uuid::Uuid;
 
 fn target(position_us: u64, play: bool) -> PlaybackTimeline {
@@ -106,7 +108,7 @@ fn four_clocks_catch_a_running_party_then_hold_alignment_through_drift_pause_and
                         position = position_us as f64;
                         ready_at = t + latency;
                     }
-                    Act::Done { .. } => unreachable!(),
+                    Act::Pace { .. } | Act::Done { .. } => unreachable!(),
                 }
             }
             if let Some(value) = step.report {
@@ -595,4 +597,215 @@ fn keyframe_alignment_ignores_small_jitter_and_recovers_from_a_late_decoder() {
         }
     }
     assert_eq!(jumps, 1);
+}
+
+/// A device in a home: its crystals, its own view of the server's clock over
+/// Wi-Fi, and a player that hears of a change of speed as late as Android's.
+struct AtHome {
+    follower: PartyFollower,
+    clock: ClockSync,
+    random: u64,
+    /// Its clock, and the crystal of its sound, in parts of a million.
+    clock_ppm: f64,
+    sound_ppm: f64,
+    position: f64,
+    lag: u64,
+    pace: VecDeque<(u64, i32)>,
+    playing_at: i32,
+    changes: Vec<(u64, i32)>,
+    health: Option<PartyHealth>,
+}
+
+const BOOT: Uuid = Uuid::from_u128(1);
+
+impl AtHome {
+    fn new(
+        seed: u64,
+        error_us: i64,
+        lag: u64,
+        timeline: PlaybackTimeline,
+    ) -> Self {
+        let mut follower = PartyFollower::new(timeline, Lead::default(), true);
+        follower.near(true);
+        let mut home = Self {
+            follower,
+            clock: ClockSync::default(),
+            random: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
+            clock_ppm: 0.0,
+            sound_ppm: 0.0,
+            position: (timeline.position_us as i64 - error_us) as f64,
+            lag,
+            pace: VecDeque::new(),
+            playing_at: 0,
+            changes: Vec::new(),
+            health: None,
+        };
+        home.clock_ppm = (home.chance() - 0.5) * 100.0;
+        home.sound_ppm = (home.chance() - 0.5) * 120.0;
+        home
+    }
+
+    fn chance(&mut self) -> f64 {
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 7;
+        self.random ^= self.random << 17;
+        (self.random >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn own_time(&self, t: u64) -> u64 {
+        (t as f64 * (1.0 + self.clock_ppm / 1e6)) as u64 + 7_000_000
+    }
+
+    /// One way through a home network that others use as well.
+    fn way(&mut self) -> u64 {
+        let wait = -2_500.0 * (1.0 - self.chance()).ln();
+        let busy = if self.chance() < 0.05 { 25_000.0 } else { 0.0 };
+        (1_200.0 + wait + busy * self.chance()) as u64
+    }
+
+    /// Plays for 25 ms until `t` and steps the follower, as every client does.
+    fn step(&mut self, t: u64) {
+        while self.pace.front().is_some_and(|(at, _)| *at <= t) {
+            self.playing_at = self.pace.pop_front().unwrap().1;
+        }
+        self.position += 25_000.0
+            * (1.0 + (self.sound_ppm + f64::from(self.playing_at)) / 1e6);
+        if t.is_multiple_of(1_000_000) {
+            let (up, down) = (self.way(), self.way());
+            let sent = self.own_time(t);
+            let back = self.own_time(t + up + down + 50);
+            self.clock.observe(BOOT, sent, t + up, t + up + 50, back);
+        }
+        let now = self.own_time(t);
+        let Some(server) = self.clock.server_us(now) else {
+            return;
+        };
+        let noise = (self.chance() - 0.5) * 1_500.0;
+        // In whole milliseconds, as Media3 says it.
+        let position = (self.position + noise) as u64 / 1_000 * 1_000;
+        let step = self.follower.advance(
+            server,
+            Some(Sample {
+                uncertainty_us: self.clock.uncertainty_us().unwrap() + 500,
+                ..sample(server, position, Rendering::Playing, 1_000_000)
+            }),
+        );
+        for action in step.actions {
+            let Act::Pace { ppm } = action else {
+                panic!("heard at {t}: {action:?}")
+            };
+            assert!(ppm.abs() <= 1_000);
+            self.changes.push((t, ppm));
+            self.pace.push_back((t + self.lag, ppm));
+        }
+        self.health = step.report.or(self.health);
+    }
+}
+
+#[test]
+fn screens_in_one_room_come_together_without_anything_to_hear() {
+    let timeline = target(5_000_000, true);
+    let mut apart = Vec::new();
+    let mut changes = 0;
+    for seed in 0..8 {
+        // Both are within what is left alone between homes.
+        let mut screens = [
+            AtHome::new(2 * seed + 1, 34_000, 200_000, timeline),
+            AtHome::new(2 * seed + 2, -31_000, 750_000, timeline),
+        ];
+        for t in (25_000..=3_600_000_000u64).step_by(25_000) {
+            screens.iter_mut().for_each(|s| s.step(t));
+            let [a, b] = &screens;
+            let now = (a.position - b.position).abs() / 1e3;
+            // They start 65 ms apart and close a millisecond a second each.
+            if t == 75_000_000 {
+                assert!(now < 3.0, "still {now} ms apart");
+            }
+            if t >= 120_000_000 && t.is_multiple_of(1_000_000) {
+                apart.push(now);
+            }
+        }
+        for screen in &screens {
+            assert_eq!(screen.health, Some(PartyHealth::Ready));
+            changes += screen.changes.len();
+        }
+    }
+    apart.sort_by(f64::total_cmp);
+    let at = |share: f64| apart[(apart.len() as f64 * share) as usize];
+    let an_hour = changes / 16;
+    eprintln!(
+        "apart by {:.2} ms, 95 % within {:.2}, 99.9 % within {:.2}; {an_hour} changes of speed an hour",
+        at(0.5),
+        at(0.95),
+        at(0.999)
+    );
+    assert!(at(0.5) < 1.0 && at(0.95) < 2.5 && at(0.999) < 5.0);
+    assert!(an_hour < 240, "{an_hour} changes an hour");
+}
+
+#[test]
+fn a_screen_elsewhere_is_left_as_it_is() {
+    let timeline = target(5_000_000, true);
+    let mut screen = AtHome::new(3, 30_000, 200_000, timeline);
+    screen.follower.near(false);
+    screen.sound_ppm = 0.0;
+    for t in (25_000..=600_000_000u64).step_by(25_000) {
+        screen.step(t);
+    }
+    assert_eq!(screen.changes, []);
+    assert_eq!(screen.health, Some(PartyHealth::BestEffort));
+}
+
+#[test]
+fn a_lock_lets_go_whenever_it_cannot_know_or_must_not_matter() {
+    let timeline = target(5_000_000, true);
+    type Trouble = fn(&mut PartyFollower, u64, Sample) -> Vec<Act>;
+    let troubles: [(&str, Trouble); 6] = [
+        ("the cache runs dry", |f, t, _| {
+            f.buffering(t, t - 500).actions
+        }),
+        ("little is left in it", |f, t, s| {
+            f.advance_with_buffer(t, Some(s), Some(400_000)).actions
+        }),
+        ("the clock is vague", |f, t, s| {
+            let vague = Sample {
+                uncertainty_us: 200_000,
+                ..s
+            };
+            f.advance(t, Some(vague)).actions
+        }),
+        ("the other screen left", |f, t, s| {
+            f.near(false);
+            f.advance(t, Some(s)).actions
+        }),
+        ("somebody paused", |f, t, s| {
+            f.retarget(target(t + 5_000_000, false));
+            f.advance(t, Some(s)).actions
+        }),
+        ("somebody jumped", |f, t, s| {
+            f.retarget(target(900_000_000, true));
+            f.advance(t, Some(s)).actions
+        }),
+    ];
+    for (what, trouble) in troubles {
+        let mut follower = PartyFollower::new(timeline, Lead::default(), true);
+        follower.near(true);
+        let mut position = 4_980_000;
+        let mut pace = 0;
+        let read =
+            |t, position| sample(t, position, Rendering::Playing, 1_000_000);
+        for t in (25_000..=9_000_000u64).step_by(25_000) {
+            position += 25_000;
+            for act in follower.advance(t, Some(read(t, position))).actions {
+                let Act::Pace { ppm } = act else {
+                    panic!("{act:?}")
+                };
+                pace = ppm;
+            }
+        }
+        assert!(pace > 500, "{what}: {pace}");
+        let t = 9_025_000;
+        let acts = trouble(&mut follower, t, read(t, position + 25_000));
+        assert_eq!(acts.first(), Some(&Act::Pace { ppm: 0 }), "{what}");
+    }
 }

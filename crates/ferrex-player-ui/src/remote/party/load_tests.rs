@@ -102,6 +102,7 @@ async fn selection(host: bool) -> (Box<State>, Message, MediaID, Uuid) {
         code: host.then(|| Text::new("ABC234").unwrap()),
         shared: true,
         waiting: false,
+        near: false,
         revision: 3,
         sequence: 6,
         programme: Some(PartyProgramme {
@@ -334,6 +335,7 @@ pub(crate) fn enter_party(
         code: hosting.then(|| Text::new("ABC234").unwrap()),
         shared: true,
         waiting: false,
+        near: false,
         revision: 3,
         sequence: 6,
         programme: Some(PartyProgramme {
@@ -393,6 +395,7 @@ async fn playlist_selection_and_next_require_a_current_confirmation() {
         code: None,
         shared: true,
         waiting: false,
+        near: false,
         revision: 3,
         sequence: 6,
         programme: Some(PartyProgramme {
@@ -663,6 +666,7 @@ async fn mixed_order_confirmations_are_scoped_to_one_play() {
         code: Some(Text::new("ABC234").unwrap()),
         shared: false,
         waiting: false,
+        near: false,
         revision: 1,
         sequence: 1,
         timeline: PlaybackTimeline {

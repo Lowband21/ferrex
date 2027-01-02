@@ -5304,6 +5304,7 @@ fn party_screen(state: &mut State, screen: PartyScreen) -> uuid::Uuid {
         media: Some(media),
         shared: screen != PartyScreen::Follower,
         waiting: false,
+        near: false,
         members,
         revision: 7,
         sequence: 17,

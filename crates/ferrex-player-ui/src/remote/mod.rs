@@ -508,6 +508,12 @@ fn apply_acts(
                 state,
                 PlayerMessage::SetPlaybackSpeed(f64::from(ppm) / 1_000_000.0),
             )),
+            Act::Pace { ppm } => {
+                let player = &mut state.domains.player.state;
+                if let Some(video) = player.video_opt.as_mut() {
+                    video.set_pace(ppm);
+                }
+            }
             Act::Done { .. } => done = true,
         }
     }

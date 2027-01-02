@@ -1,12 +1,12 @@
 use crate::wire::{PlaybackTimeline, Session};
-use std::collections::VecDeque;
+use std::{cmp::Reverse, collections::VecDeque};
 use uuid::Uuid;
 
 /// A native player's position estimated through the upper envelope of its
-/// recent samples. mpv reports the presented frame's timestamp, at or behind
-/// the true position by up to a frame (42 ms at 24 fps); projecting the last
-/// few frames forward recovers the true one, so a published timeline does not
-/// jitter by a frame.
+/// recent samples. Players report the position of their sound, but a film
+/// without any is reported by its pictures, which step by up to 42 ms at 24 a
+/// second. Projecting the last few forward keeps a published timeline from
+/// jittering by one.
 #[derive(Clone, Debug, Default)]
 pub struct Envelope {
     points: VecDeque<(u64, u64)>,
@@ -142,25 +142,99 @@ pub fn state_changed(
         }
 }
 
-/// Four-timestamp, bounded minimum-RTT estimate. Inputs are monotonic microseconds;
-/// these estimates describe clock mapping, never physical audio/display latency.
+/// One ping, by the two clocks that it met.
 #[derive(Clone, Copy, Debug)]
 struct ClockSample {
     client_us: u64,
     offset_us: i128,
     rtt_us: u64,
 }
+
+/// A line through the quickest round trips. One on its own is wrong by half of
+/// what its two ways differ by, and two that are close in time say nothing of
+/// how fast the clocks part.
+#[derive(Clone, Copy, Debug)]
+struct ClockFit {
+    client_us: f64,
+    /// Relative to `base_us`, which keeps the large part in whole numbers.
+    offset_us: f64,
+    base_us: i128,
+    drift: f64,
+    rtt_us: u64,
+}
+impl ClockFit {
+    const QUICKEST: usize = 12;
+    /// Of a round trip that takes longer than the quickest by this much, its
+    /// offset counts for a quarter.
+    const SLOWER_US: f64 = 1_000.0;
+    /// Two clocks usually part by about this much. What looks like more may
+    /// be the network, if the quickest differ a lot or lie close together.
+    const USUAL_DRIFT: f64 = 30e-6;
+    /// No network is steadier than this.
+    const STEADY_US: f64 = 20.0;
+    /// More than any two working clocks part by.
+    const MAX_DRIFT: f64 = 500e-6;
+
+    fn of(samples: &VecDeque<ClockSample>) -> Option<Self> {
+        let mut quick: Vec<_> = samples.iter().collect();
+        quick.sort_by_key(|s| (s.rtt_us, Reverse(s.client_us)));
+        quick.truncate((quick.len() / 2).clamp(1, Self::QUICKEST));
+        let best = **quick.first()?;
+        let points: Vec<_> = quick
+            .iter()
+            .map(|s| {
+                let slower = (s.rtt_us - best.rtt_us) as f64;
+                let weight = (1.0 + slower / Self::SLOWER_US).powi(-2);
+                let at = s.client_us as f64 - best.client_us as f64;
+                let offset = (s.offset_us - best.offset_us) as f64;
+                (weight, at, offset, slower / 2.0)
+            })
+            .collect();
+        let weight: f64 = points.iter().map(|(w, ..)| w).sum();
+        let mean = |f: &dyn Fn(f64, f64, f64) -> f64| {
+            let sum: f64 =
+                points.iter().map(|(w, t, o, s)| w * f(*t, *o, *s)).sum();
+            sum / weight
+        };
+        let at = mean(&|t, _, _| t);
+        let offset = mean(&|_, o, _| o);
+        let noise = mean(&|_, _, slower| slower).max(Self::STEADY_US);
+        let doubt = (noise / Self::USUAL_DRIFT).powi(2) / points.len() as f64;
+        let drift = mean(&|t, o, _| (t - at) * (o - offset))
+            / (mean(&|t, _, _| (t - at) * (t - at)) + doubt);
+        Some(Self {
+            client_us: best.client_us as f64 + at,
+            offset_us: offset,
+            base_us: best.offset_us,
+            drift: drift.clamp(-Self::MAX_DRIFT, Self::MAX_DRIFT),
+            rtt_us: best.rtt_us,
+        })
+    }
+
+    fn offset_at(&self, client_us: u64) -> i128 {
+        let since = client_us as f64 - self.client_us;
+        self.base_us + (self.offset_us + since * self.drift).round() as i128
+    }
+}
+
+/// What the clock of the server says, from four timestamps of each ping over
+/// about a minute. Inputs are monotonic microseconds; these estimates describe
+/// clock mapping, never physical audio/display latency.
 #[derive(Default, Debug)]
 pub struct ClockSync {
     boot: Option<Uuid>,
-    samples: std::collections::VecDeque<ClockSample>,
-    drift_ppm: i128,
+    samples: VecDeque<ClockSample>,
+    fit: Option<ClockFit>,
 }
 impl ClockSync {
+    const SAMPLES: usize = 64;
+    /// Beyond what its round trip allows, a sample may miss the line by this.
+    const SLACK_US: u128 = 5_000;
+
     pub fn reset(&mut self, boot: Uuid) {
         self.boot = Some(boot);
         self.samples.clear();
-        self.drift_ppm = 0;
+        self.fit = None;
     }
     pub fn observe(
         &mut self,
@@ -189,38 +263,30 @@ impl ClockSync {
                 / 2,
             rtt_us,
         };
-        let previous = self.best();
-        if self.samples.len() == 16 {
+        // No network can put the offset off by more than half the round trip.
+        // A clock that stood still while its computer slept can.
+        if self.fit.is_some_and(|fit| {
+            fit.offset_at(sample.client_us).abs_diff(sample.offset_us)
+                > u128::from(rtt_us / 2 + fit.rtt_us / 2) + Self::SLACK_US
+        }) {
+            self.samples.clear();
+        }
+        if self.samples.len() == Self::SAMPLES {
             self.samples.pop_front();
         }
         self.samples.push_back(sample);
-        if let Some(old) = previous
-            && let Some(best) = self.best()
-            && best.client_us > old.client_us
-        {
-            let measured = (best.offset_us - old.offset_us) * 1_000_000
-                / i128::from(best.client_us - old.client_us);
-            self.drift_ppm += (measured - self.drift_ppm) / 8;
-        }
+        self.fit = ClockFit::of(&self.samples);
         true
     }
-    fn best(&self) -> Option<ClockSample> {
-        self.samples.iter().min_by_key(|s| s.rtt_us).copied()
-    }
     pub fn server_us(&self, client_us: u64) -> Option<u64> {
-        let best = self.best()?;
+        let offset = self.fit?.offset_at(client_us);
         Some(
-            (i128::from(client_us) + best.offset_us)
-                .saturating_add(
-                    (i128::from(client_us) - i128::from(best.client_us))
-                        .saturating_mul(self.drift_ppm)
-                        / 1_000_000,
-                )
-                .clamp(0, i128::from(u64::MAX)) as u64,
+            (i128::from(client_us) + offset).clamp(0, i128::from(u64::MAX))
+                as u64,
         )
     }
     pub fn uncertainty_us(&self) -> Option<u64> {
-        Some(self.best()?.rtt_us.div_ceil(2))
+        Some(self.fit?.rtt_us.div_ceil(2))
     }
     /// Use measured RTT as scheduling lead; it is neither another timeout nor proof
     /// that a native decoder presents a frame at this instant.
@@ -232,9 +298,8 @@ impl ClockSync {
         if Some(timeline.clock_id) != self.boot {
             return None;
         }
-        let anchor_us = self
-            .server_us(client_us)?
-            .saturating_add(self.best()?.rtt_us);
+        let anchor_us =
+            self.server_us(client_us)?.saturating_add(self.fit?.rtt_us);
         Some(PlaybackTimeline {
             anchor_us,
             position_us: timeline.position_at(anchor_us),

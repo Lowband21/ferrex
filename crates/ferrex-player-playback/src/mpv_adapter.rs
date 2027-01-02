@@ -193,6 +193,41 @@ enum PendingAction {
     FilmSubtitles,
 }
 
+/// The speed that somebody chose, and the little on top of it that keeps
+/// screens in one room in step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Tempo {
+    speed: f64,
+    pace_ppm: i32,
+    /// Whether mpv keeps the pitch at another speed, as it does by itself.
+    stretches: bool,
+}
+
+impl Default for Tempo {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            pace_ppm: 0,
+            stretches: true,
+        }
+    }
+}
+
+impl Tempo {
+    fn native(self) -> f64 {
+        self.speed * (1.0 + f64::from(self.pace_ppm) / 1e6)
+    }
+
+    /// The speed to show, when mpv says at which one it plays.
+    fn chosen(self, native: f64) -> f64 {
+        if (native / self.speed - 1.0).abs() < 0.0015 {
+            self.speed
+        } else {
+            native
+        }
+    }
+}
+
 /// Physical seeks are serialized through restart and a correlated position
 /// query, not merely through mpv's command-accepted reply. The queued intent
 /// supersedes confirmation of the active seek immediately.
@@ -333,6 +368,7 @@ pub(crate) struct MpvPlaybackAdapter {
     audio_device: Option<String>,
     audio_driver: Option<String>,
     audio_passthrough: bool,
+    tempo: Tempo,
     audio_decoders: Option<HashSet<String>>,
     automatic_release_pause: Option<bool>,
     automatic_file_loaded: Option<std::time::Instant>,
@@ -890,6 +926,7 @@ impl MpvPlaybackAdapter {
             audio_device: None,
             audio_driver: None,
             audio_passthrough: true,
+            tempo: Tempo::default(),
             audio_decoders: None,
             automatic_release_pause: None,
             automatic_file_loaded: None,
@@ -1162,12 +1199,15 @@ impl MpvPlaybackAdapter {
                         false,
                     ));
                 }
-                self.submit_property(
-                    "speed",
-                    MpvNode::Double(speed),
-                    "set speed",
-                )?;
-                Ok(())
+                self.tempo.speed = speed;
+                self.submit_tempo()
+            }
+            PlaybackCommand::SetPace(ppm) => {
+                if self.tempo.pace_ppm == ppm {
+                    return Ok(());
+                }
+                self.tempo.pace_ppm = ppm;
+                self.submit_tempo()
             }
             PlaybackCommand::SetOutputGain(gain) => {
                 if !gain.is_finite() {
@@ -1995,6 +2035,30 @@ impl MpvPlaybackAdapter {
         }
     }
 
+    fn submit_tempo(&mut self) -> Result<(), PlaybackError> {
+        // At another speed mpv keeps voices as high as they are. It cuts and
+        // joins the sound for that, so a pace goes by resampling.
+        let stretch = match self.tempo {
+            Tempo { speed, .. } if speed != 1.0 => true,
+            Tempo { pace_ppm: 0, .. } => self.tempo.stretches,
+            _ => false,
+        };
+        if stretch != self.tempo.stretches {
+            self.tempo.stretches = stretch;
+            self.submit_property(
+                "audio-pitch-correction",
+                MpvNode::Bool(stretch),
+                "set pitch correction",
+            )?;
+        }
+        self.submit_property(
+            "speed",
+            MpvNode::Double(self.tempo.native()),
+            "set speed",
+        )?;
+        Ok(())
+    }
+
     fn submit_property(
         &mut self,
         name: &str,
@@ -2720,7 +2784,10 @@ impl MpvPlaybackAdapter {
         })
     }
 
-    fn record(&mut self, event: PlaybackEvent) {
+    fn record(&mut self, mut event: PlaybackEvent) {
+        if let PlaybackEvent::SpeedChanged(speed) = &mut event {
+            *speed = self.tempo.chosen(*speed);
+        }
         if let Some(event) = self.film_event(event) {
             self.publish(event);
         }

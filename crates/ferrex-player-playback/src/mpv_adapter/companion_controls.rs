@@ -435,6 +435,7 @@ pub(crate) mod tests {
             audio_device: None,
             audio_driver: None,
             audio_passthrough: true,
+            tempo: Tempo::default(),
             audio_decoders: None,
             automatic_release_pause: None,
             automatic_file_loaded: None,

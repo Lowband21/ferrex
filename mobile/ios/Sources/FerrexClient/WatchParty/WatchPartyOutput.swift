@@ -219,6 +219,9 @@ final class WatchPartyOutput {
             case .play: owner.resume()
             case .seek(let us): owner.seekForSynchronization(seconds: Double(us) / 1_000_000)
             case .rate(let ppm): owner.setRate(Float(ppm) / 1_000_000)
+            // Only for a screen that was told of another one near it. Whether AVPlayer takes so small a
+            // speed without a break in the sound has to be heard on a phone first.
+            case .pace: break
             case .mute:
                 attenuation = .muted
                 owner.setSynchronizationGain(0)

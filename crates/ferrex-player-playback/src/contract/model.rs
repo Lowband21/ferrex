@@ -670,6 +670,9 @@ pub enum PlaybackCommand {
     SetVolume(f64),
     SetMuted(bool),
     SetSpeed(f64),
+    /// Parts in a million on top of the speed, which keep this screen in step
+    /// with one that can be heard next to it. Never reported as the speed.
+    SetPace(i32),
     /// Output gain in `[0, 1]` applied on top of the user's volume and mute
     /// (remote acquisition muting); never reported as the user's volume.
     SetOutputGain(f64),

@@ -13,6 +13,7 @@ use ferrex_remote_core::{
 use std::sync::{Arc, Mutex};
 use std::{
     collections::{BTreeMap, VecDeque},
+    net::IpAddr,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
@@ -53,6 +54,7 @@ enum Input {
         key: DeviceKey,
         hello: Hello,
         display_name: NameSlot,
+        address: Option<IpAddr>,
         output: Output,
     },
     Event(Event),
@@ -88,6 +90,8 @@ pub(super) struct Registration {
     pub terminal: watch::Sender<Option<ErrorCode>>,
     pub observed: watch::Receiver<Option<ErrorCode>>,
     pub display_name: NameSlot,
+    /// Where it comes from, which may be a proxy.
+    pub address: Option<IpAddr>,
     security: SecurityLinks,
 }
 impl Registration {
@@ -314,6 +318,7 @@ impl RemoteHub {
             terminal,
             observed,
             display_name,
+            address: None,
             security: self.security.clone(),
         }
     }
@@ -349,6 +354,7 @@ impl RemoteHub {
                 key,
                 hello,
                 display_name: registration.display_name.clone(),
+                address: registration.address,
                 output: Output {
                     key,
                     login: registration.login,
@@ -458,11 +464,12 @@ async fn run(
             input = rx.recv() => {
                 stopping = false;
                 match input {
-                    Some(Input::Attach { link, key, hello, display_name, output }) => {
+                    Some(Input::Attach { link, key, hello, display_name, address, output }) => {
                         if *output.terminal.borrow()==Some(ErrorCode::Revoked) { security.lock().unwrap().remove(&link); continue; }
                         outputs.insert(link, output);
                         let mut events = vec![Event::Connect { key, link, hello }];
                         if let Some(name) = display_name.lock().unwrap().clone() { events.push(Event::Rename { key, name }); }
+                        if let Some(address) = address { events.push(Event::Located { link, address }); }
                         events
                     }
                     Some(Input::PartyAccess { link, check, decision, failures }) => match decision {

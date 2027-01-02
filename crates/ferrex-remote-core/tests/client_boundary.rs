@@ -170,6 +170,7 @@ fn action(value: &Act) -> Value {
         Act::Pause => json!("Pause"),
         Act::Seek { position_us } => json!({"Seek": position_us}),
         Act::Rate { ppm } => json!({"Rate": ppm}),
+        Act::Pace { ppm } => json!({"Pace": ppm}),
         Act::Done { proven } => json!({"Done": proven}),
     }
 }

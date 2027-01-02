@@ -18,6 +18,8 @@ mod stream;
 
 struct Pair {
     same_account: bool,
+    /// Both screens are on the network of the server.
+    home: bool,
     private_channel: bool,
     /// The clock of a hub starts with it, and the wall clock goes on.
     started: Instant,
@@ -84,6 +86,7 @@ impl Pair {
     ) -> Self {
         Self {
             same_account,
+            home: false,
             private_channel: false,
             started: Instant::now(),
             wall: Instant::now(),
@@ -167,15 +170,21 @@ impl Pair {
     }
 
     fn drive(&mut self) {
-        let mut events = VecDeque::from([Event::Tick]);
+        // At home a few milliseconds count. A message then arrives when it is
+        // due, and not when this loop, which also runs both players, gets to
+        // it. The real sockets have tasks of their own for that.
+        let home = self.home;
+        let due = move |at: Instant| if home { at } else { Instant::now() };
+        let mut events = VecDeque::from([(Instant::now(), Event::Tick)]);
         for i in 0..self.devices.len() {
             let now = Instant::now();
             while self.downlink[i].front().is_some_and(|(at, _)| *at <= now) {
-                let (_, frame) = self.downlink[i].pop_front().unwrap();
-                self.receive(i, frame);
+                let (at, frame) = self.downlink[i].pop_front().unwrap();
+                self.receive(i, frame, due(at));
             }
             while self.uplink[i].front().is_some_and(|(at, _)| *at <= now) {
-                events.push_back(self.uplink[i].pop_front().unwrap().1);
+                let (at, event) = self.uplink[i].pop_front().unwrap();
+                events.push_back((due(at), event));
             }
             let link = self.links[i];
             let delay = self.delay(i, false);
@@ -183,8 +192,14 @@ impl Pair {
             drop(crate::remote::tick(state));
             let mut rx = state.remote.rx.try_lock().unwrap();
             while let Ok(frame) = rx.try_recv() {
+                let sent = match &frame {
+                    ClientFrame::Ping { c0, .. } if home => {
+                        state.remote.clock_start + Duration::from_micros(*c0)
+                    }
+                    _ => Instant::now(),
+                };
                 self.uplink[i].push_back((
-                    Instant::now() + delay,
+                    sent + delay,
                     match frame {
                         ClientFrame::Hello(hello) => Event::Connect {
                             key: DeviceKey {
@@ -207,12 +222,17 @@ impl Pair {
                 ));
             }
         }
-        while let Some(event) = events.pop_front() {
-            for effect in self.hub.step(event, self.now()) {
+        while let Some((at, event)) = events.pop_front() {
+            let now = Now {
+                us: at.saturating_duration_since(self.started).as_micros()
+                    as u64,
+                ..self.now()
+            };
+            for effect in self.hub.step(event, now) {
                 match effect {
                     Effect::CheckParty { link, check } => {
                         let live = self.programme(&check.lookup);
-                        events.push_back(Event::PartyAccess {
+                        let access = Event::PartyAccess {
                             link,
                             check,
                             grant: Some(Box::new(PartyGrant {
@@ -231,7 +251,8 @@ impl Pair {
                                 room: Uuid::new_v4(),
                                 code: Text::new("ABC234").unwrap(),
                             })),
-                        });
+                        };
+                        events.push_back((Instant::now(), access));
                     }
                     Effect::Send { link, frame } => {
                         let Some(index) =
@@ -241,7 +262,7 @@ impl Pair {
                         };
                         let delay = self.delay(index, true);
                         self.downlink[index]
-                            .push_back((Instant::now() + delay, frame));
+                            .push_back((due(at) + delay, frame));
                     }
                     Effect::Roster { link, roster } => {
                         if self.same_account
@@ -313,6 +334,10 @@ impl Pair {
     // FIFO transport with unlike uplink and downlink latency plus jitter.
     // Timestamp the delivered Pong at the receiver, as the socket does.
     fn delay(&self, index: usize, down: bool) -> Duration {
+        if self.home {
+            let micros = 800 + self.started.elapsed().as_micros() % 1_700;
+            return Duration::from_micros(micros as u64);
+        }
         let one_way = match (index, down) {
             (0, false) => 5,
             (0, true) => 10,
@@ -324,7 +349,7 @@ impl Pair {
         )
     }
 
-    fn receive(&mut self, index: usize, frame: ServerFrame) {
+    fn receive(&mut self, index: usize, frame: ServerFrame, received: Instant) {
         let state = &mut self.devices[index];
         let loading = index == 1
             || matches!(
@@ -351,10 +376,7 @@ impl Pair {
         } else {
             drop(crate::remote::update(
                 state,
-                Message::Wire {
-                    frame,
-                    received: Instant::now(),
-                },
+                Message::Wire { frame, received },
             ));
         }
     }
@@ -363,8 +385,42 @@ impl Pair {
         let end = Instant::now() + duration;
         while Instant::now() < end {
             self.drive();
-            tokio::time::sleep(Duration::from_millis(8)).await;
+            let pause = if self.home { 1 } else { 8 };
+            tokio::time::sleep(Duration::from_millis(pause)).await;
         }
+    }
+
+    /// How far the sound of the two is apart over ten seconds, in
+    /// milliseconds, by their own players and the clock of the hub. Once they
+    /// have caught up, their speed stays what it is.
+    async fn apart(&mut self, caught_up: bool) -> Vec<f64> {
+        let mut apart = Vec::new();
+        for _ in 0..200 {
+            self.run_for(Duration::from_millis(50)).await;
+            let [first, second] = [0, 1].map(|i| {
+                let state = &self.devices[i];
+                let player = &state.domains.player.state;
+                let snapshot = player.playback_snapshot().unwrap();
+                assert_eq!(snapshot.state, Native::Playing, "screen {i}");
+                assert!(!caught_up || snapshot.speed == 1.0, "screen {i}");
+                let sample = snapshot.native_sample.as_ref().unwrap();
+                let at = sample.sampled_at.duration_since(self.started);
+                let timeline = current(state).unwrap().timeline;
+                sample.position.as_micros() as f64
+                    - timeline.position_at(at.as_micros() as u64) as f64
+            });
+            apart.push((first - second).abs() / 1e3);
+        }
+        apart.sort_by(f64::total_cmp);
+        // By how much each of them misjudges the clock of the hub.
+        let now = Instant::now();
+        let clocks = self.devices.each_ref().map(|state| {
+            let owner = &state.remote;
+            let known = owner.clock.server_us(owner.us(now)).unwrap() as i64;
+            known - now.duration_since(self.started).as_micros() as i64
+        });
+        eprintln!("clocks off by {clocks:?} us");
+        apart
     }
 
     async fn starve_guest(&mut self, resume: tokio::sync::watch::Sender<bool>) {
@@ -583,6 +639,41 @@ async fn shared_channel_joins_two_native_screens_on_one_account() {
     assert!(
         playing_position(&pair.devices[0]) > before + Duration::from_secs(1)
     );
+}
+
+/// Two screens of one account play in one room. What is left once both have
+/// caught up with the party is an echo there. They close it without a jump
+/// and at a speed that nobody sees.
+#[tokio::test]
+#[ignore = "requires libmpv, FERREX_TEST_NULL_OUTPUT=1 and at least 110 s of FERREX_TRANSFER_SMOKE_MEDIA with sound"]
+async fn two_native_screens_in_one_room_are_heard_as_one() {
+    let mut pair = Pair::same_account().await;
+    pair.home = true;
+    let tune = PartyRequest::WatchChannel {
+        channel: Uuid::new_v4(),
+        alone: false,
+    };
+    pair.run_for(Duration::from_millis(650)).await;
+    drop(request(&mut pair.devices[0], tune.clone()));
+    pair.run_for(Duration::from_secs(4)).await;
+    assert!(!current(&pair.devices[0]).unwrap().near, "nobody else yet");
+    drop(request(&mut pair.devices[1], tune));
+    pair.run_for(Duration::from_secs(6)).await;
+    assert!(pair.devices.iter().all(|s| current(s).unwrap().near));
+    let joined = pair.apart(false).await;
+    pair.run_for(Duration::from_secs(60)).await;
+    let settled = pair.apart(true).await;
+    eprintln!(
+        "apart by {:.2} ms after joining, by {:.2} ms a minute later, 95 % within {:.2}",
+        joined[100], settled[100], settled[190]
+    );
+    pair.undisturbed();
+    assert!(settled[190] < 3.0, "{settled:?}");
+
+    // Alone again, there is nobody to keep in step with.
+    drop(update(&mut pair.devices[1], Input::Leave));
+    pair.run_for(Duration::from_secs(1)).await;
+    assert!(!current(&pair.devices[0]).unwrap().near);
 }
 
 /// Route from the actual private-channel controller, then retire the

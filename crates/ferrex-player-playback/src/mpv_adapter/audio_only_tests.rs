@@ -381,7 +381,7 @@ fn audio_only_analyzes_mono_and_surround_and_keeps_their_channels() {
 }
 
 /// Read once, past the adapter. Other events of that moment are lost.
-fn property(session: &mut PlaybackSession, name: &str) -> MpvNode {
+pub(super) fn property(session: &mut PlaybackSession, name: &str) -> MpvNode {
     let worker = session.test_adapter().worker.as_ref().unwrap();
     let id = worker.get_property_async(name, MpvFormat::Node).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);

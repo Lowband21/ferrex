@@ -230,6 +230,7 @@ impl HubCore {
                 .map(|s| Screen {
                     key: s.key,
                     link: None,
+                    address: None,
                     id: s.id,
                     name: s.name,
                     platform: s.platform,

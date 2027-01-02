@@ -155,6 +155,7 @@ class RemoteCoreFfiParityTest {
         Act.Mute -> JsonPrimitive("Mute"); Act.Unmute -> JsonPrimitive("Unmute"); Act.Play -> JsonPrimitive("Play"); Act.Pause -> JsonPrimitive("Pause")
         is Act.Seek -> buildJsonObject { put("Seek", u(act.positionUs)) }
         is Act.Rate -> buildJsonObject { put("Rate", act.ppm) }
+        is Act.Pace -> buildJsonObject { put("Pace", act.ppm) }
         is Act.Done -> buildJsonObject { put("Done", act.proven) }
     }
 
@@ -199,7 +200,8 @@ class RemoteCoreFfiParityTest {
         val estimate = requireNotNull(clock.estimate(context, 50_000_000u))
         assertTrue(estimate.serverUs > 50_004_000u)
         assertEquals(50uL, estimate.uncertaintyUs)
-        clock.observe(context, boot, 50_000_000u, 51_000_000u, 51_000_000u, 50_100_000u)
+        // A ping that took 90 of its 100 ms on the way there.
+        clock.observe(context, boot, 50_000_000u, 50_095_000u, 50_095_000u, 50_100_000u)
         assertEquals(50uL, clock.estimate(context, 50_000_000u)?.uncertaintyUs)
         // Saturates instead of overflowing.
         val extreme = RemoteClockHandle(context, boot)

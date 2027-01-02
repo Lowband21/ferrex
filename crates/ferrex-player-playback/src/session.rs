@@ -975,6 +975,14 @@ impl PlaybackSession {
         self.apply_command(PlaybackCommand::SetSpeed(speed))
     }
 
+    /// Plays this many parts in a million faster, up to a thousand, without
+    /// changing the speed that a viewer sees. 0 ends it.
+    pub fn set_pace(&mut self, ppm: i32) {
+        if let Err(error) = self.apply_command(PlaybackCommand::SetPace(ppm)) {
+            log::warn!("Failed to set the playback pace: {error}");
+        }
+    }
+
     /// Remote acquisition gain; independent of the user's volume and mute.
     pub fn set_output_gain(&mut self, gain: f64) {
         if let Err(error) =

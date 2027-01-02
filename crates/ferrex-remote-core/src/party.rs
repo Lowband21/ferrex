@@ -520,6 +520,11 @@ pub struct PartySnapshot {
     /// presence updates. Concurrent seeks cannot resurrect an old timeline.
     pub revision: u64,
     pub sequence: u64,
+    /// Another screen that plays along is close to this one, as far as the
+    /// server can tell. They can be heard together.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub near: bool,
 }
 
 impl PartySnapshot {

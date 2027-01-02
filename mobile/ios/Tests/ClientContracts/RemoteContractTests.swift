@@ -122,6 +122,7 @@ final class RemoteContractTests: XCTestCase {
         case .pause: return "Pause"
         case let .seek(positionUs): return ["Seek": positionUs]
         case let .rate(ppm): return ["Rate": ppm]
+        case let .pace(ppm): return ["Pace": ppm]
         case let .done(proven): return ["Done": proven]
         }
     }

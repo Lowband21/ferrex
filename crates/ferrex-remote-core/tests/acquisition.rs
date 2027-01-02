@@ -194,6 +194,7 @@ impl Player {
                     now + self.random(self.model.rate_hold)
                 };
             }
+            Act::Pace { .. } => unreachable!("only a party keeps a pace"),
             Act::Done { .. } => {}
         }
     }
@@ -659,6 +660,7 @@ fn recorded(
                     Act::Pause => json!("Pause"),
                     Act::Seek { position_us } => json!({"Seek": position_us}),
                     Act::Rate { ppm } => json!({"Rate": ppm}),
+                    Act::Pace { ppm } => json!({"Pace": ppm}),
                     Act::Done { proven } => json!({"Done": proven}),
                 })
                 .collect(),
@@ -731,6 +733,7 @@ fn recorded_residual(
                 Act::Pause => json!("Pause"),
                 Act::Seek { position_us } => json!({"Seek": position_us}),
                 Act::Rate { ppm } => json!({"Rate": ppm}),
+                Act::Pace { ppm } => json!({"Pace": ppm}),
                 Act::Done { proven } => json!({"Done": proven}),
             })
             .collect();

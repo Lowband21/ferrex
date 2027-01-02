@@ -36,6 +36,7 @@ internal class CatalogOutput(
                 Act.Pause -> play(false)
                 is Act.Seek -> seek(action.positionUs.toLongUs() / 1000L)
                 is Act.Rate -> speed(action.ppm / 1_000_000f)
+                is Act.Pace -> Unit // Only for a screen that was told of another one near it.
                 is Act.Done -> Unit
             }
         }

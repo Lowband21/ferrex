@@ -177,6 +177,56 @@ fn the_party_labels_a_native_tv_without_sharing_its_device_name() {
     assert_eq!(tv.name.as_str(), "Viewer");
 }
 
+/// Screens that can be heard together are told so, as they keep better time
+/// then. Everybody else is left as they are.
+#[test]
+fn only_screens_close_to_each_other_are_told_so() {
+    let located = |hub: &mut HubCore, n: u128, address: &str| {
+        let address = address.parse().unwrap();
+        let link = link(n);
+        assert!(
+            hub.step(Event::Located { link, address }, now(2))
+                .is_empty()
+        );
+    };
+    // The host is at home, and the guest has an account of their own.
+    for (guest_at, close) in [
+        (None, false),
+        (Some("203.0.113.9"), false),
+        (Some("192.168.1.77"), true),
+    ] {
+        let mut hub = HubCore::new(uuid(1));
+        connect(&mut hub, 1, 1, 0);
+        connect(&mut hub, 2, 2, 0);
+        connect(&mut hub, 3, 3, 0);
+        located(&mut hub, 1, "192.168.1.20");
+        if let Some(address) = guest_at {
+            located(&mut hub, 3, address);
+        }
+        let create = PartyRequest::Create {
+            target: PartyTarget {
+                item: uuid(500),
+                file: uuid(501),
+                episode: true,
+            },
+            position_us: 0,
+            shared: true,
+        };
+        admit(&mut hub, 1, 3, create);
+        let alone = admit(&mut hub, 3, 4, join());
+        assert_eq!(snapshot(&alone, 1).near, close, "{guest_at:?}");
+        assert_eq!(snapshot(&alone, 3).near, close, "{guest_at:?}");
+
+        // The second screen of the host needs no address for it.
+        let own = admit(&mut hub, 2, 5, join());
+        assert!(snapshot(&own, 1).near && snapshot(&own, 2).near);
+        assert_eq!(snapshot(&own, 3).near, close, "{guest_at:?}");
+        let gone =
+            send(&mut hub, 2, 60, PartyRequest::Leave { room: uuid(10) }, 6);
+        assert_eq!(snapshot(&gone, 1).near, close, "{guest_at:?}");
+    }
+}
+
 fn refused(effects: &[Effect], reason: PartyProblem) {
     assert!(
         matches!(effects, [Effect::Send { frame: ServerFrame::Party(PartyEvent::Refused { problem, .. }), .. }] if *problem == reason),

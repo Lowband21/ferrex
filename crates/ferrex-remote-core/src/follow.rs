@@ -8,9 +8,9 @@
 //!
 //! Native players report position imperfectly, so every judgement uses a
 //! window of samples rather than one:
-//! - mpv reports the presented frame's timestamp, at or behind the true
-//!   position by up to a frame (42 ms at 24 fps). The window's upper envelope
-//!   of position (its smallest error) recovers the true position.
+//! - mpv reports the position of the sound, and for a film without any the
+//!   picture that it hands over, which steps by a frame (42 ms at 24 fps). The
+//!   window's upper envelope of position (its smallest error) rides the steps.
 //! - Media3 ramps its reported position for a second after a start or seek and
 //!   jumps it on a rate change, then converges at a few percent. Progression is
 //!   judged by comparing the envelopes of two consecutive windows, which must
@@ -21,6 +21,7 @@
 //! and execute the returned actions. `Lead` belongs to the output and survives
 //! across commands, so latency learned on one move seeds the next while every
 //! new measurement keeps adapting it (different hardware, media, conditions).
+mod lock;
 mod party;
 use crate::wire::{PlaybackTimeline, Rendering};
 pub use party::{PartyFollower, PartySyncStep};
@@ -147,6 +148,12 @@ pub enum Act {
     Play,
     Pause,
     Rate {
+        ppm: i32,
+    },
+    /// Play this many parts in a million faster than `Rate` says, and on.
+    /// Resample for it, and change nothing that a viewer sees: at a
+    /// thousandth at most it is too little to hear. 0 ends it.
+    Pace {
         ppm: i32,
     },
     Done {
@@ -297,8 +304,24 @@ impl Window {
         Some(newest - *self.steady_since.get_or_insert(newest))
     }
 
+    /// The error in the middle of both windows, for a position that runs
+    /// evenly. Unlike `error` it does not lean to one side of the noise.
+    fn middle(&self, leader: &PlaybackTimeline) -> Option<i64> {
+        let mut errors: Vec<_> = self
+            .usable(0)
+            .map(|p| {
+                i128::from(leader.position_at(p.server_us))
+                    - i128::from(p.position_us)
+            })
+            .collect();
+        errors.sort_unstable();
+        errors
+            .get(errors.len() / 2)
+            .and_then(|e| i64::try_from(*e).ok())
+    }
+
     /// Positive when the follower is behind: the smallest error over both
-    /// windows, as reported positions are at or behind the true one.
+    /// windows, so that a position in steps counts by their upper edge.
     fn error(&self, leader: &PlaybackTimeline) -> Option<i64> {
         let from = self.newest().saturating_sub(2 * self.half(leader.rate_ppm));
         self.usable(from)
