@@ -16,6 +16,15 @@ pub(crate) fn relay(
         .transpose()
 }
 
+/// Whether `ip` is the IPv4 broadcast address, plain or IPv4-mapped in IPv6:
+/// a name resolving to it names no one server, so the hint is dropped.
+fn is_broadcast(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_broadcast(),
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(|v4| v4.is_broadcast()),
+    }
+}
+
 /// Resolve owner and directory hints together (at most eight of each).
 /// A directory record contains only public addresses. It must not hide a
 /// working LAN route when a device returns home before the record expires.
@@ -61,6 +70,7 @@ pub(crate) async fn connect<T, F: Future<Output = anyhow::Result<T>>>(
                     addr.port() != 0
                         && !addr.ip().is_unspecified()
                         && !addr.ip().is_multicast()
+                        && !is_broadcast(addr.ip())
                 })
                 .collect()
         })
