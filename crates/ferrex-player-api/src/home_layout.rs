@@ -15,9 +15,8 @@ use ferrex_core::{
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use std::{collections::HashSet, time::Duration};
 pub use write::{
-    HomeSourceAction, HomeSourceFuture,
-    HomeLayoutWriteResponse, HomeLayoutWriteResult, PreparedHomeLayoutV2,
-    StoredHomeLayoutV2,
+    HomeLayoutWriteResponse, HomeLayoutWriteResult, HomeSourceAction,
+    HomeSourceFuture, PreparedHomeLayoutV2, StoredHomeLayoutV2,
 };
 
 pub const HOME_LAYOUT_DEFAULT_LIMIT: u16 = 20;
@@ -142,7 +141,11 @@ impl HomeLayoutReadRequest {
                 || row.items.len() > usize::from(self.limit)
                 || !row.valid_catalog(usize::from(self.limit))
                 || row.catalog_entries().iter().any(|entry| {
-                    !source_aware || !self.authority.permitted_library_ids.contains(&entry.summary.target.library)
+                    !source_aware
+                        || !self
+                            .authority
+                            .permitted_library_ids
+                            .contains(&entry.summary.target.library)
                 })
                 || (!self.include_hidden && row.hidden)
                 || row.collection_id.is_some_and(|id| id.0.is_nil())
@@ -186,7 +189,9 @@ impl HomeLayoutReadRequest {
             }
             if row.row_key == CHANNELS_ROW
                 || match row.state {
-                    HomeRowState::Ready => row.hidden || row.displayed_len() == 0,
+                    HomeRowState::Ready => {
+                        row.hidden || row.displayed_len() == 0
+                    }
                     HomeRowState::Empty => row.hidden || !row.items.is_empty(),
                     HomeRowState::Hidden => {
                         !row.hidden || !row.items.is_empty()

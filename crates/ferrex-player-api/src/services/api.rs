@@ -396,7 +396,9 @@ pub trait ApiService: Send + Sync + Debug {
         _current: &crate::home_layout::HomeLayoutReadResponse,
         _action: crate::home_layout::HomeSourceAction,
     ) -> crate::home_layout::HomeSourceFuture {
-        Box::pin(std::future::ready(Err(crate::channels::PersonalChannelError::unsupported())))
+        Box::pin(std::future::ready(Err(
+            crate::channels::PersonalChannelError::unsupported(),
+        )))
     }
 
     /// Prepare synchronously from a complete captured source-aware Home read.

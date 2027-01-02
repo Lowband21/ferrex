@@ -69,7 +69,9 @@ impl Registry {
 pub(crate) fn capture(state: &mut State) -> Option<Stamp> {
     let scope = Scope::capture(state)?;
     let player = &state.domains.player.state;
-    if state.ordinary_playback.independent_attempt == Some(player.playback_attempt) {
+    if state.ordinary_playback.independent_attempt
+        == Some(player.playback_attempt)
+    {
         return None;
     }
     if player.identified_playback.is_some()

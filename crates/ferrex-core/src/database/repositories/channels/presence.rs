@@ -106,8 +106,11 @@ impl Renderer {
             && Uuid::new_v5(&room, self.launch.as_bytes()) == occurrence
     }
 
-    pub(super) fn is_output(&self, launch:Uuid, generation:u64)->bool{
-        self.room.is_none() && self.until!=0 && self.launch==launch && self.generation==generation
+    pub(super) fn is_output(&self, launch: Uuid, generation: u64) -> bool {
+        self.room.is_none()
+            && self.until != 0
+            && self.launch == launch
+            && self.generation == generation
     }
 
     /// Used only by an authorized room heartbeat. Never manufacture a

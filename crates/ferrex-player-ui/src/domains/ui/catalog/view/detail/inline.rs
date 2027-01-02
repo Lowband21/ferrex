@@ -892,7 +892,9 @@ fn play(s: &mut Surface, place: usize, item: &str) -> Task<DomainMessage> {
         let seasons = rows.cards.iter().map(|card| card.season).collect();
         let cursor = rows.next.clone();
         let scheme = rows.scheme;
-        if let Some(task) = sequence::from_visible(s, titles, seasons, cursor, place, scheme) {
+        if let Some(task) =
+            sequence::from_visible(s, titles, seasons, cursor, place, scheme)
+        {
             return task;
         }
     }

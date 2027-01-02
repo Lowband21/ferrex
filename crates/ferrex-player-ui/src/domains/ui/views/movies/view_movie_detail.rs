@@ -369,7 +369,11 @@ fn movie_actions(
         Vec::new(),
         Some(gate),
     );
-    crate::domains::ui::playback_ui::orders::detail_actions(state, media_id, &mut actions);
+    crate::domains::ui::playback_ui::orders::detail_actions(
+        state,
+        media_id,
+        &mut actions,
+    );
     actions
 }
 

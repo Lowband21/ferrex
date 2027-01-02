@@ -267,7 +267,9 @@ struct Live {
 
 impl Live {
     fn can_insert(&self) -> bool {
-        self.failure.is_none() && self.after_sample.is_none() && self.ending.is_none()
+        self.failure.is_none()
+            && self.after_sample.is_none()
+            && self.ending.is_none()
             && self.sent.as_ref().is_none_or(Flight::reports)
     }
 

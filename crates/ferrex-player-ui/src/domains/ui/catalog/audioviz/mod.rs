@@ -1,7 +1,7 @@
 //! Local display preferences and analysis. Neither the samples nor the
 //! selected display ever travel to the server or a shared session.
-mod shader;
 pub(in super::super) mod live;
+mod shader;
 #[cfg(test)]
 mod tests;
 use serde::{Deserialize, Serialize};

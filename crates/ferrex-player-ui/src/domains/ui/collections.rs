@@ -783,8 +783,16 @@ pub fn update_collections_ui(
     message: CollectionsMessage,
 ) -> DomainUpdateResult {
     sync_collection_account(state);
-    if let CollectionsMessage::Ordered(ordered::Action::Play { collection_id, revision }) = &message {
-        return super::playback_ui::orders::play_collection(state, *collection_id, *revision);
+    if let CollectionsMessage::Ordered(ordered::Action::Play {
+        collection_id,
+        revision,
+    }) = &message
+    {
+        return super::playback_ui::orders::play_collection(
+            state,
+            *collection_id,
+            *revision,
+        );
     }
     match message {
         CollectionsMessage::Ordered(action) => ordered::update(state, action),

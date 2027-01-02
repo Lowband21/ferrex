@@ -1,5 +1,5 @@
-pub(crate) mod atomic_edits;
 mod album_source;
+pub(crate) mod atomic_edits;
 mod authoring;
 mod authoring_reads;
 mod authoring_resolution;
@@ -2758,7 +2758,9 @@ impl CollectionRepository for PostgresCollectionRepository {
         limit: Option<u16>,
     ) -> Result<Option<CollectionSourceSnapshot>> {
         match self.definition_engine(id).await?.as_deref() {
-            Some("browse_query_v1") => return self.browse_home(corpus, id, limit).await,
+            Some("browse_query_v1") => {
+                return self.browse_home(corpus, id, limit).await;
+            }
             Some("music_added_v1" | "music_released_v1") => {
                 return self.album_home(corpus, id, limit).await;
             }

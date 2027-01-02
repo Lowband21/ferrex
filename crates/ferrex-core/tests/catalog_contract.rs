@@ -21,16 +21,16 @@ mod independent_playback;
 #[path = "catalog_contract/recent_albums.rs"]
 mod recent_albums;
 
-#[path = "catalog_contract/desktop.rs"]
-mod desktop;
 #[path = "catalog_contract/collection_listening.rs"]
 mod collection_listening;
+#[path = "catalog_contract/desktop.rs"]
+mod desktop;
 #[path = "catalog_contract/ordered_collections.rs"]
 mod ordered_collections;
-#[path = "catalog_contract/working_order.rs"]
-mod working_order;
 #[path = "catalog_contract/programme.rs"]
 mod programme;
+#[path = "catalog_contract/working_order.rs"]
+mod working_order;
 
 async fn account(pool: &PgPool, name: &str) -> AuthorizedCorpus {
     let id = Uuid::new_v4();

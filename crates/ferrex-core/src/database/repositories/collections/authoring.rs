@@ -265,7 +265,11 @@ impl PostgresCollectionRepository {
         &self,
         id: CollectionId,
     ) -> Result<()> {
-        if self.definition_engine(id).await?.is_some_and(|engine| engine != "legacy") {
+        if self
+            .definition_engine(id)
+            .await?
+            .is_some_and(|engine| engine != "legacy")
+        {
             return Err(MediaError::Conflict(
                 "collection_authoring_upgrade_required".into(),
             ));

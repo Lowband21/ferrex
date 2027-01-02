@@ -368,8 +368,10 @@ pub async fn read(
             ));
         }
     };
-    let collection_media = source_aware && headers.get(COLLECTION_MEDIA_HEADER)
-        .is_some_and(|version| version == "1");
+    let collection_media = source_aware
+        && headers
+            .get(COLLECTION_MEDIA_HEADER)
+            .is_some_and(|version| version == "1");
     let separate_channel_resume = match q.channel_resume_version {
         None => false,
         Some(1) if source_aware => true,
@@ -673,7 +675,9 @@ pub async fn read(
                 }
                 failure => {
                     row.items.clear();
-                    if let Some(HomeRowSource::Collection { catalog, .. }) = &mut row.source {
+                    if let Some(HomeRowSource::Collection { catalog, .. }) =
+                        &mut row.source
+                    {
                         catalog.clear();
                     }
                     row.state = HomeRowState::Unavailable;
@@ -809,7 +813,8 @@ async fn album_collection(
 ) -> AppResult<Json<ApiResponse<AlbumCollection>>> {
     use ferrex_core::database::repositories::collections::PostgresCollectionRepository;
     let features = crate::infra::config::catalog_features(state.config());
-    let repo = PostgresCollectionRepository::new(state.postgres().pool().clone());
+    let repo =
+        PostgresCollectionRepository::new(state.postgres().pool().clone());
     Ok(Json(ApiResponse::success(
         repo.album_collection(&c, request, features).await?,
     )))

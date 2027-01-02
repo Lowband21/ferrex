@@ -148,8 +148,7 @@ fn follower(app: &mut State, mut s: Session) -> Session {
 }
 
 #[tokio::test]
-async fn playing_follow_uses_the_output_and_keeps_progress_on_refresh()
- {
+async fn playing_follow_uses_the_output_and_keeps_progress_on_refresh() {
     let (mut app, s) = fixture();
     let s = follower(&mut app, s);
     follow(&mut app, &s, 1_000_000);

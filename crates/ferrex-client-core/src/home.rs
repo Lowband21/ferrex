@@ -979,11 +979,17 @@ fn project_row(
     if !row.valid_catalog(item_limit) || row.items.len() > item_limit {
         return None;
     }
-    if !source_aware && !row.catalog_entries().is_empty() { return None; }
-    let catalog = row.catalog_entries().iter().map(|item| HomeCatalogSlot {
-        position: item.position,
-        title: item.summary.clone().into(),
-    }).collect();
+    if !source_aware && !row.catalog_entries().is_empty() {
+        return None;
+    }
+    let catalog = row
+        .catalog_entries()
+        .iter()
+        .map(|item| HomeCatalogSlot {
+            position: item.position,
+            title: item.summary.clone().into(),
+        })
+        .collect();
     let items = row
         .items
         .into_iter()

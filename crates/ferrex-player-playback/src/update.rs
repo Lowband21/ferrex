@@ -3960,15 +3960,27 @@ mod tests {
             assert!(state.current_source.is_none());
             assert!(!state.idle());
 
-            record_update(&mut state, &mut ui, PlayerMessage::ResetAttempt(previous));
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::ResetAttempt(previous),
+            );
             assert!(!state.idle());
-            record_update(&mut state, &mut ui, PlayerMessage::ResetAttempt(closing));
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::ResetAttempt(closing),
+            );
             assert!(state.idle());
             assert_eq!(state.last_finished_attempt, Some(closing));
 
             let next = state.begin_playback_attempt().unwrap();
             state.pending_source_attempt = Some(next);
-            record_update(&mut state, &mut ui, PlayerMessage::ResetAttempt(closing));
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::ResetAttempt(closing),
+            );
             assert_eq!(state.pending_source_attempt, Some(next));
             assert!(!state.idle());
         }

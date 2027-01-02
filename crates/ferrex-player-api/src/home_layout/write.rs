@@ -1,12 +1,12 @@
 //! Exact original Home commands. Pending-value persistence remains caller-owned.
 mod source;
-pub use source::{HomeSourceAction, HomeSourceFuture};
 use super::*;
 use crate::{
     api_client::NativeLineage,
     channels::{PersonalChannelCode, PersonalChannelError, PersonalDelivery},
 };
 use serde::{Deserialize, Serialize};
+pub use source::{HomeSourceAction, HomeSourceFuture};
 use std::{future::Future, pin::Pin};
 use uuid::Uuid;
 
@@ -47,12 +47,16 @@ impl HomeReadProof {
             layout_revision: wire.layout_revision,
             catalog_revision: wire.catalog_revision.clone(),
             keys: wire.rows.iter().map(|r| r.row_key.clone()).collect(),
-            preferences: wire.rows.iter().map(|row| HomePreference {
-                row_key: row.row_key.clone(),
-                hidden: row.hidden,
-                pinned: row.pinned,
-                position: row.position,
-            }).collect(),
+            preferences: wire
+                .rows
+                .iter()
+                .map(|row| HomePreference {
+                    row_key: row.row_key.clone(),
+                    hidden: row.hidden,
+                    pinned: row.pinned,
+                    position: row.position,
+                })
+                .collect(),
             management: supported_channels_config(wire).cloned(),
             suggestions: wire
                 .suggestions

@@ -1398,8 +1398,13 @@ fn tv_actions(
         gate,
     );
     if let Some(state) = input.state
-        && let Some(id) = input.watch_target.or(input.save).or(targets.item) {
-        crate::domains::ui::playback_ui::orders::detail_actions(state, id, &mut actions);
+        && let Some(id) = input.watch_target.or(input.save).or(targets.item)
+    {
+        crate::domains::ui::playback_ui::orders::detail_actions(
+            state,
+            id,
+            &mut actions,
+        );
     }
     let context = input.target.map(|target| DetailActionContext {
         media_id: MediaID::Episode(target.id),
