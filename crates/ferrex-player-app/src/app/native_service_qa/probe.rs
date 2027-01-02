@@ -84,9 +84,9 @@ pub(crate) struct Probe {
 }
 
 impl Probe {
-    pub(crate) fn from_environment(
+    pub(crate) fn preflight(
         config: &super::super::AppConfig,
-    ) -> Result<Option<SharedProbe>, String> {
+    ) -> Result<Option<Inputs>, String> {
         if !super::requested() {
             return Ok(None);
         }
@@ -108,11 +108,21 @@ impl Probe {
         if config.demo_mode {
             return Err("normal-service QA conflicts with demo".into());
         }
-        let started = Instant::now();
         let inputs = Inputs::load()?;
         if config.server_url() != inputs.origin {
             return Err("normal server origin mismatch".into());
         }
+        Ok(Some(inputs))
+    }
+
+    /// Called only while the caller holds the ordinary profile owner guard.
+    pub(crate) fn prepare(
+        inputs: Option<Inputs>,
+    ) -> Result<Option<SharedProbe>, String> {
+        let Some(inputs) = inputs else {
+            return Ok(None);
+        };
+        let started = Instant::now();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -541,4 +551,68 @@ impl Probe {
             }
         }
     }
+}
+
+#[test]
+fn profile_lock_follows_native_input_validation() {
+    use super::super::{AppConfig, StartupProfile};
+    use std::{fs, os::unix::fs::PermissionsExt};
+    use uuid::Uuid;
+    const CHILD: &str = "FERREX_PROFILE_TRIAL_CHILD";
+    if let Some(home) = std::env::var_os(CHILD) {
+        let config = AppConfig::from_environment();
+        let dir = std::path::Path::new(&home).join("config/ferrex-player");
+        let profile = StartupProfile::claim(&config).unwrap();
+        assert!(dir.join("player-instance.lock").exists());
+        assert!(!dir.join("device.json").exists());
+        assert!(Probe::prepare(profile.inputs).unwrap().is_some());
+        assert!(dir.join("device.json").exists());
+        assert!(
+            matches!(Probe::preflight(&config),Err(ref e) if e=="preserve previous QA profile")
+        );
+        return;
+    }
+    // Avoid changing the test runner's real profile or the environment of other tests.
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let manifest = root.join("manifest.json");
+    let credentials = root.join("credentials.json");
+    let origin = "http://127.0.0.1:50219";
+    let source = "f".repeat(40);
+    fs::write(&manifest,json!({
+        "scenario":"library-playback-v1","fixture":"generated-music-anime",
+        "schema_version":2, "origin":origin,"source_revision":source,
+        "run_id":Uuid::new_v4(),"account_id":Uuid::new_v4(),"server_id":Uuid::new_v4()
+    }).to_string()).unwrap();
+    fs::write(
+        &credentials,
+        json!({"username":"anna","password":"test","device_id":Uuid::new_v4()})
+            .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&credentials, fs::Permissions::from_mode(0o600))
+        .unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "profile_lock_follows_native_input_validation",
+            "--test-threads=1",
+        ])
+        .env(CHILD, &root)
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("FERREX_SERVER_URL", origin)
+        .env("FERREX_NATIVE_SERVICE_MANIFEST", manifest)
+        .env("FERREX_NATIVE_SERVICE_CREDENTIALS", credentials)
+        .env("FERREX_NATIVE_SOURCE_REVISION", source)
+        .env(super::SWITCH, "1")
+        .env("FERREX_DESIGN_CAPTURE_DIR", root.join("captures"))
+        .env_remove("FERREX_PLAYER_DEMO_MODE")
+        .env_remove("FERREX_DEMO_MODE")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(root.join("config/ferrex-player/device.json").is_file());
 }

@@ -283,6 +283,16 @@ impl Inputs {
         owner.sync_all().map_err(|_| "QA owner flush")?;
         let credentials =
             self.credentials.as_ref().ok_or("QA credentials consumed")?;
+        // A second process could have populated the freshly validated
+        // profile before this one acquired ownership.
+        if self
+            .config
+            .join("ferrex-player/device.json")
+            .try_exists()
+            .map_err(|_| "read QA identity")?
+        {
+            return Err("preserve previous QA identity".into());
+        }
         DeviceIdentity {
             id: credentials.device_id,
             fingerprint: format!(

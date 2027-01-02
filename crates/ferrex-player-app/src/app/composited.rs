@@ -20,7 +20,12 @@ use super::{quit, steamos_host};
 #[cfg(target_os = "linux")]
 use std::sync::Mutex;
 
-pub(super) fn run(config: AppConfig) -> crate::Result {
+pub(super) fn run(
+    config: AppConfig,
+    #[cfg(target_os = "linux")] probe_inputs: Option<
+        native_service_qa::inputs::Inputs,
+    >,
+) -> crate::Result {
     #[cfg(not(target_os = "linux"))]
     if native_service_qa::requested() {
         return Err(iced::Error::WindowCreationFailed(Box::new(
@@ -36,8 +41,8 @@ pub(super) fn run(config: AppConfig) -> crate::Result {
         )))
     })?;
     #[cfg(target_os = "linux")]
-    let native_qa = native_service_qa::Probe::from_environment(&config)
-        .map_err(|error| {
+    let native_qa =
+        native_service_qa::Probe::prepare(probe_inputs).map_err(|error| {
             iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
                 error,
             )))

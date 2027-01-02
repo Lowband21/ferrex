@@ -155,23 +155,55 @@ pub fn init_runtime_hooks() {
     tracy_client::Client::start();
 }
 
+struct StartupProfile {
+    _owner: ferrex_player_auth::profile_instance::ProfileInstance,
+    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    inputs: Option<native_service_qa::inputs::Inputs>,
+}
+
+impl StartupProfile {
+    fn claim(_config: &AppConfig) -> Result<Self, iced::Error> {
+        // Check that a generated test profile is genuinely empty *before* our
+        // ordinary single-instance guard creates its persistent lock file.
+        #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+        let probe_inputs = native_service_qa::Probe::preflight(_config)
+            .map_err(|error| {
+                iced::Error::WindowCreationFailed(Box::new(
+                    std::io::Error::other(error),
+                ))
+            })?;
+        // The existing stable identity/profile has one ordinary process owner.
+        // Retain its OS lock across the complete blocking app runtime; process death
+        // releases it without a remote fence, journal, or reconnect policy.
+        let owner = ferrex_player_auth::DeviceIdentity::claim_profile()
+            .map_err(|error| {
+                eprintln!("Ferrex could not start: {error}");
+                iced::Error::WindowCreationFailed(Box::new(
+                    std::io::Error::other(error.to_string()),
+                ))
+            })?;
+        Ok(Self {
+            _owner: owner,
+            #[cfg(all(
+                feature = "mpv-vulkan-composited",
+                target_os = "linux"
+            ))]
+            inputs: probe_inputs,
+        })
+    }
+}
+
 /// Run the Ferrex player daemon with an explicit app configuration.
 pub fn run_with_config(config: AppConfig) -> crate::Result {
-    // The existing stable identity/profile has one ordinary process owner.
-    // Retain its OS lock across the complete blocking app runtime; process death
-    // releases it without a remote fence, journal, or reconnect policy.
-    let _profile_owner = ferrex_player_auth::DeviceIdentity::claim_profile()
-        .map_err(|error| {
-            eprintln!("Ferrex could not start: {error}");
-            iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
-                error.to_string(),
-            )))
-        })?;
+    let _profile = StartupProfile::claim(&config)?;
     #[cfg(all(
         feature = "mpv-vulkan-composited",
         any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     {
+        #[cfg(target_os = "linux")]
+        let result = composited::run(config, _profile.inputs);
+        #[cfg(not(target_os = "linux"))]
         let result = composited::run(config);
         quit::runtime_finished();
         log::info!("FERREX_QUIT milestone=runtime_released");
