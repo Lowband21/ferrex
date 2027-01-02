@@ -131,7 +131,7 @@ pub(super) fn collect(state: &State, all: &mut Vec<Alert>) {
     {
         all.push(
             Alert::new("Couldn’t update upcoming turns", why)
-                .quietly()
+                .rereads()
                 .ui("Refresh", "forecast-retry", C::Personal(Message::Refresh)),
         );
     }
@@ -140,7 +140,7 @@ pub(super) fn collect(state: &State, all: &mut Vec<Alert>) {
     {
         all.push(
             Alert::new("Watch record unavailable", why)
-                .quietly()
+                .rereads()
                 .about(id)
                 .ui(
                     "Reload watch record",
@@ -246,7 +246,7 @@ pub(super) fn collect(state: &State, all: &mut Vec<Alert>) {
         if personal::standard::following_entry(p)
             && let Some(why) = &p.following.error
         {
-            all.push(Alert::new("Following", why).quietly().ui(
+            all.push(Alert::new("Following", why).rereads().ui(
                 "Check Following",
                 "channel-check-following",
                 C::Personal(Message::RefreshFollowing),

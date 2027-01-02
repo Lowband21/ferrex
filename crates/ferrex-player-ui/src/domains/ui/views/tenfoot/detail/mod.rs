@@ -265,6 +265,8 @@ fn reports(state: &State, page: &Page) -> Vec<Alert> {
             }
             if notice.failed_action {
                 alert
+            } else if notice.retry.is_some() {
+                alert.rereads()
             } else {
                 alert.quietly()
             }

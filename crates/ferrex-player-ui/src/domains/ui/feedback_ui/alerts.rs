@@ -33,7 +33,13 @@ use iced::{
 };
 pub(super) use queue::History;
 use queue::Presentation;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    time::{Duration, Instant},
+};
+
+/// As long as it takes to read a page again.
+const READS: Duration = Duration::from_secs(5);
 
 /// No diagnostic text or account data is retained after a dismissal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -52,6 +58,8 @@ pub(crate) struct Alert {
     choices: Vec<Choice>,
     quiet: bool,
     keep_for_review: bool,
+    /// Its first choice only reads once more what the page shows.
+    rereads: bool,
     builder: bool,
     review: Vec<(Key, &'static str, String)>,
     close: Option<UiMessage>,
@@ -70,6 +78,7 @@ impl Alert {
             choices: Vec::new(),
             quiet: false,
             keep_for_review: false,
+            rereads: false,
             builder: false,
             review: Vec::new(),
             close: None,
@@ -113,6 +122,15 @@ impl Alert {
             self.quiet = true;
         }
         self.keep_for_review = true;
+        self
+    }
+
+    /// A read in the background failed, and its choice only repeats it. The
+    /// app does that by itself once a server that was away is back, so until
+    /// then nobody has to hear of it.
+    pub(crate) fn rereads(mut self) -> Self {
+        self = self.quietly();
+        self.rereads = true;
         self
     }
 
@@ -220,6 +238,49 @@ fn collect(state: &State, window: WindowKind) -> Vec<Alert> {
 }
 
 fn reports(
+    state: &State,
+    window: WindowKind,
+    detail: Option<Vec<Alert>>,
+) -> Vec<Alert> {
+    let mut all = gather(state, window, detail);
+    let history = &state.domains.ui.state.toast_manager.history;
+    if state.connection.away()
+        || crate::remote::server_restarts(state)
+        || history
+            .rereading
+            .is_some_and(|until| Instant::now() < until)
+    {
+        all.retain(|alert| !alert.rereads);
+    }
+    all
+}
+
+/// The server is back. Read again what the pages could not read meanwhile.
+pub(crate) fn read_again(state: &mut State) -> Task<DomainMessage> {
+    let mut all = gather(state, WindowKind::Main, None);
+    if state.windows.get(WindowKind::Search).is_some() {
+        all.extend(gather(state, WindowKind::Search, None));
+    }
+    let mut tasks: Vec<_> = all
+        .into_iter()
+        .filter(|alert| alert.rereads)
+        .filter_map(|alert| alert.choices.into_iter().next())
+        .map(|choice| Task::done(choice.message))
+        .collect();
+    if tasks.is_empty() {
+        return Task::none();
+    }
+    let history = &mut state.domains.ui.state.toast_manager.history;
+    history.rereading = Some(Instant::now() + READS);
+    // What fails again is news, also if nothing else happens by then.
+    tasks.push(Task::perform(
+        async { tokio::time::sleep(READS).await },
+        |()| DomainMessage::NoOp,
+    ));
+    Task::batch(tasks)
+}
+
+fn gather(
     state: &State,
     window: WindowKind,
     detail: Option<Vec<Alert>>,
@@ -349,7 +410,7 @@ pub(crate) fn reconcile(state: &mut State) {
     let ui = &mut state.domains.ui.state;
     ui.toast_manager
         .history
-        .update(main, search, std::time::Instant::now());
+        .update(main, search, Instant::now());
     if ui.toast_manager.history.recall.is_none()
         && ui.tenfoot_shell.header_focus
             == Some(tenfoot::HeaderTarget::Notifications)
@@ -514,10 +575,14 @@ fn present<'a>(
             && !news.toasts.iter().any(|t| t.id == id)
         {
             let retry = PlaybackMessage::Ordinary(ordinary::Message::Retry);
+            let words = if state.ordinary_playback.starting() {
+                "Retry playback"
+            } else {
+                "Retry saving your place"
+            };
             floating = floating.push(
-                action(kit, "Retry saving progress")
-                    .only_icon(Icon::TriangleAlert)
-                    .explained("Retry playback update")
+                action(kit, words)
+                    .icon(Icon::TriangleAlert)
                     .id("ordinary-playback-again")
                     .on_press(DomainMessage::Ui(retry.into())),
             );
@@ -599,4 +664,61 @@ pub(crate) fn spatial(
         _ => Task::none(),
     };
     Some(DomainUpdateResult::task(task))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        connection::testing,
+        domains::ui::collections::{
+            CollectionsMessage, collections_tab_mut, hydration,
+        },
+    };
+    use ferrex_presentation::connection_lifecycle::ConnectionFailure;
+    use futures::StreamExt;
+
+    #[tokio::test]
+    async fn a_read_that_failed_with_the_server_away_repeats_before_it_is_news()
+    {
+        let (mut state, id, _) = hydration::tests::fixture(2).await;
+        state.domains.ui.state.view =
+            ViewState::CollectionDetail { collection_id: id };
+        let warns = |state: &mut State| {
+            reconcile(state);
+            can_review(state)
+        };
+        let page = collections_tab_mut(&mut state).workspaces.get_mut(&id);
+        page.unwrap().error = Some("No answer".into());
+        assert!(warns(&mut state), "the server is there");
+
+        let grant = state.content_access.as_deref().cloned().unwrap();
+        let lost = Err(ConnectionFailure::Network);
+        drop(testing::reverify(&mut state, lost));
+        assert!(state.connection.away());
+        assert!(!warns(&mut state));
+
+        let back = testing::reverify(&mut state, Ok(grant));
+        assert!(!state.connection.away());
+        assert!(!warns(&mut state), "it is about to be read again");
+        let mut asked = iced_runtime::task::into_stream(back).unwrap();
+        loop {
+            let next = tokio::time::timeout(READS, asked.next()).await;
+            let action = next.unwrap().expect("nothing reads it again");
+            if let iced_runtime::Action::Output(DomainMessage::Ui(
+                UiMessage::Collections(CollectionsMessage::LoadEditSnapshot(
+                    page,
+                )),
+            )) = action
+            {
+                assert_eq!(page, id);
+                break;
+            }
+        }
+
+        // That did not help either.
+        let news = &mut state.domains.ui.state.toast_manager.history;
+        news.rereading = Some(Instant::now());
+        assert!(warns(&mut state));
+    }
 }

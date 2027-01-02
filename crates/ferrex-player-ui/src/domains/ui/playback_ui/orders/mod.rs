@@ -56,7 +56,7 @@ pub(crate) use update::steps;
 mod tests;
 mod view;
 
-use super::{PlaybackMessage, Point};
+use super::{PlaybackMessage, Point, ordinary::outage::PATIENCE};
 use crate::{
     common::messages::{
         ContentTaskAuthority, DomainMessage, DomainUpdateResult,
@@ -98,7 +98,7 @@ pub(crate) use player::{
     admit_catalog, admit_video, can_offer_switch, observe, owns, owns_attempt,
     synchronize, transport,
 };
-pub(crate) use player::{failed_video, offered};
+pub(crate) use player::{failed_video, offered, refused_video};
 pub(crate) use view::{
     bar_button, detail_actions, from_devices, overlay, up_next, up_next_actions,
 };
@@ -394,6 +394,10 @@ struct Opening {
     dispatched: Option<u64>,
     requested: Instant,
     background: bool,
+    /// Since when this item waits for a server that is away.
+    away: Option<Instant>,
+    /// When it is tried again.
+    again: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -438,6 +442,8 @@ pub(crate) struct Controller {
     retired: Option<u64>,
     changed: bool,
     bypass: bool,
+    /// An update comes at that time even if nothing else happens.
+    alarm: Option<Instant>,
 }
 
 impl std::fmt::Debug for Controller {
@@ -496,6 +502,7 @@ impl Default for Controller {
             retired: None,
             changed: false,
             bypass: false,
+            alarm: None,
         }
     }
 }
@@ -503,6 +510,12 @@ impl Default for Controller {
 impl Opening {
     fn current(&self, attempt: u64) -> bool {
         self.dispatched.unwrap_or(self.previous_attempt) == attempt
+    }
+    /// The server is away, which says nothing about this item. Whether it may
+    /// still wait for the server to come back.
+    fn waits(&mut self, now: Instant) -> bool {
+        let since = *self.away.get_or_insert(now);
+        now.saturating_duration_since(since) < PATIENCE
     }
     fn installed(
         &mut self,
@@ -684,6 +697,22 @@ impl Controller {
         self.current
             .as_ref()
             .is_some_and(|q| !q.order.state().entries.is_empty())
+    }
+
+    /// A next item waits for a server that is away.
+    fn held(&self) -> bool {
+        self.opening.as_ref().is_some_and(|o| o.again.is_some())
+    }
+
+    /// Something that the viewer asked for waits for the server.
+    pub(crate) fn waits(&self) -> bool {
+        self.opening.is_some()
+            || self.station.waits()
+            || self.pending.is_some()
+                && self
+                    .current
+                    .as_ref()
+                    .is_some_and(|q| q.saves_again().is_some())
     }
 
     fn draft(&self) -> bool {

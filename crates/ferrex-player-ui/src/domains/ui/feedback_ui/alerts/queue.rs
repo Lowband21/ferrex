@@ -14,6 +14,9 @@ pub(crate) struct History {
     pub(super) scene: Option<Key>,
     pub(super) search_scene: Option<Key>,
     pub(super) count: usize,
+    /// Until then, what could not be read while the server was away is read
+    /// once more.
+    pub(super) rereading: Option<Instant>,
 }
 
 impl History {
@@ -26,6 +29,7 @@ impl History {
             && self.scene.is_none()
             && self.search_scene.is_none()
             && self.count == 0
+            && self.rereading.is_none()
     }
 
     pub(crate) fn timed(&self) -> bool {
@@ -47,6 +51,7 @@ impl History {
         search: Vec<Alert>,
         now: Instant,
     ) {
+        self.rereading = self.rereading.filter(|until| now < *until);
         // Only a toast which was actually visible gets an expiry time.
         for &(_, key, until) in &self.timers {
             if now >= until && !self.seen.contains(&key) {

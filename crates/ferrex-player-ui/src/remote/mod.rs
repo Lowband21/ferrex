@@ -3,6 +3,9 @@ pub mod controller;
 mod link;
 pub mod party;
 mod restart;
+pub(crate) use restart::{
+    ongoing as server_restarts, synchronize as explain_wait,
+};
 mod surface;
 use crate::domains::ui::channels::remote_playback as channel_playback;
 use crate::{
@@ -872,7 +875,6 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
         }
         Message::Disconnected => {
             state.remote.linked = false;
-            restart::lost(state);
             state.remote.roster = None;
             Task::batch([party::disconnect(state), cancel_unpromoted(state)])
         }
@@ -890,9 +892,6 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 ..
             } => {
                 let task = cancel_unpromoted(state);
-                // Another server or account is no restart of this one.
-                let restarted = state.remote.you == Some(you)
-                    && state.remote.boot != boot_id;
                 if state.remote.you != Some(you) || state.remote.boot != boot_id
                 {
                     controller::clear_sources(state);
@@ -908,7 +907,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                     c0,
                     rtt_us: self::rtt(&state.remote),
                 });
-                restart::welcomed(state, restarted);
+                restart::welcomed(state);
                 Task::batch([
                     task,
                     party::welcome(state, boot_id, party_version),
@@ -1060,7 +1059,6 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             }
             ServerFrame::Error { code } => {
                 state.remote.linked = false;
-                restart::lost(state);
                 if code == ErrorCode::ServerRestarting {
                     restart::begun(state);
                 }

@@ -169,14 +169,21 @@ async fn fixture_before_home_read(
 }
 
 /// Answers by request line and body, or not at all.
-pub(crate) type Answer = fn(&str, &[u8]) -> Option<(&'static str, Vec<u8>)>;
+pub(crate) type Answer = Option<(&'static str, Vec<u8>)>;
 
 /// A server that answers whatever the application asks for, in any order. The
 /// application can give up on a request, or open a connection that it does not
 /// use, so neither may hold up the others or fail a test.
 pub(crate) struct AnsweringServer {
     stop: Arc<std::sync::atomic::AtomicBool>,
+    away: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+impl AnsweringServer {
+    /// While it is away, as in a restart, it hangs up on everybody.
+    pub(crate) fn away(&self, away: bool) {
+        self.away.store(away, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 impl Drop for AnsweringServer {
     fn drop(&mut self) {
@@ -188,7 +195,10 @@ impl Drop for AnsweringServer {
     }
 }
 
-fn answer_one(mut stream: std::net::TcpStream, answer: Answer) -> Option<()> {
+fn answer_one(
+    mut stream: std::net::TcpStream,
+    answer: &impl Fn(&str, &[u8]) -> Answer,
+) -> Option<()> {
     let request = read_request(&mut stream)?;
     let end = request.windows(4).position(|b| b == b"\r\n\r\n")?;
     let line = String::from_utf8_lossy(&request).lines().next()?.to_owned();
@@ -202,15 +212,22 @@ fn answer_one(mut stream: std::net::TcpStream, answer: Answer) -> Option<()> {
 pub(crate) async fn fixture_answering(
     configure: impl FnOnce(&mut HomeResponse),
     before: impl FnOnce(&mut State),
-    answer: Answer,
+    answer: impl Fn(&str, &[u8]) -> Answer + Send + Sync + 'static,
 ) -> (Box<State>, AnsweringServer) {
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stopped = stop.clone();
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let stop = Arc::new(AtomicBool::new(false));
+    let away = Arc::new(AtomicBool::new(false));
+    let (stopped, gone) = (stop.clone(), away.clone());
+    let answer = Arc::new(answer);
     let (state, thread) = signed_in(configure, before, move |listener| {
-        while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+        while !stopped.load(Relaxed) {
             match listener.accept() {
+                Ok((stream, _)) if gone.load(Relaxed) => drop(stream),
                 Ok((stream, _)) => {
-                    std::thread::spawn(move || answer_one(stream, answer));
+                    let answer = answer.clone();
+                    std::thread::spawn(move || {
+                        answer_one(stream, answer.as_ref())
+                    });
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(5)),
             }
@@ -219,6 +236,7 @@ pub(crate) async fn fixture_answering(
     .await;
     let server = AnsweringServer {
         stop,
+        away,
         thread: Some(thread),
     };
     (state, server)

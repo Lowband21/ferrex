@@ -8,7 +8,7 @@
 pub type RepositoryResult<T> = Result<T, RepositoryError>;
 
 /// Repository-specific errors with enough context for callers and logs.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum RepositoryError {
     /// A requested entity was not present in the repository.
     #[error("Entity not found: {entity_type} with id {id}")]
@@ -36,6 +36,10 @@ pub enum RepositoryError {
     /// An authenticated HTTP response, retained for readback/recovery decisions.
     #[error("Request failed with status {status}: {detail}")]
     HttpStatus { status: u16, detail: String },
+
+    /// No answer came, so nothing was decided. The server may be restarting.
+    #[error("No answer: {0}")]
+    Unanswered(String),
 
     /// The server asked the caller to wait before repeating this read.
     #[error("HTTP {status} requested a delay of {delay:?}")]

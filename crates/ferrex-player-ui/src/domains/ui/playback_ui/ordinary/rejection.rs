@@ -1,5 +1,6 @@
 //! A stamped rejection can be final for a delivery. An uncertain response
-//! always keeps the immutable command and every sample behind it for Retry.
+//! always keeps the immutable command and every sample behind it, until it is
+//! repeated by itself (see `outage`) or by Retry.
 use super::*;
 use crate::domains::ui::{feedback_ui::ToastNotification, types::ViewState};
 
@@ -102,7 +103,7 @@ pub(super) fn begin(
     let mut exit = Task::none();
     if recovering || begin.deliver && begin.fence.is_current(state) {
         if !recovering {
-            super::super::orders::failed_video(
+            super::super::orders::refused_video(
                 state,
                 begin.start.attempt,
                 begin.request.media_id,

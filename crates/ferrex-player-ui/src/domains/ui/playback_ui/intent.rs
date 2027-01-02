@@ -195,8 +195,14 @@ pub(crate) fn hold(state: &mut State) {
     }
 }
 
-/// Step one Play activation.
-pub(crate) fn activate(state: &mut State, request: Request) -> Outcome {
+/// Step one Play activation. `queued` says that the queue goes on by itself. It
+/// can wait for a server that is away: its start request is repeated until
+/// there is an answer.
+pub(crate) fn activate(
+    state: &mut State,
+    request: Request,
+    queued: bool,
+) -> Outcome {
     synchronize(state);
     let (target, start, requested) = match request {
         Request::Media(media, start) => (
@@ -231,11 +237,13 @@ pub(crate) fn activate(state: &mut State, request: Request) -> Outcome {
             )
         }
     };
+    let mut readiness = readiness(state);
+    readiness.network_actions |= queued && state.connection.away();
     let request = Activation {
         authority: authority(state),
         target,
         start,
-        readiness: readiness(state),
+        readiness,
         policy: start::resume_policy(state),
     };
     state.domains.ui.state.play_intent.awaiting = None;

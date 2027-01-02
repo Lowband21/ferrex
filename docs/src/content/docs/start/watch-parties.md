@@ -39,7 +39,7 @@ A party closes after 30 minutes with nobody watching, and ends after 24 hours. A
 
 ## If the server restarts
 
-The party goes on. Each screen plays what it has loaded, says that the server is restarting, and takes its seat back by itself. The title, queue and code stay the same. Seats wait two minutes for their screens. After a longer interruption the party resumes from the first screen that is back, so nobody misses a scene. If you closed the app meanwhile, enter the same code again.
+The party goes on. Each screen plays what it has loaded and takes its seat back by itself. You only hear of it if playback has to wait for the server. The title, queue and code stay the same. Seats wait two minutes for their screens. After a longer interruption the party resumes from the first screen that is back, so nobody misses a scene. If you closed the app meanwhile, enter the same code again.
 
 If a party can't go on, each screen says so and keeps playing on its own.
 

@@ -1,6 +1,16 @@
 //! Compatibility re-export for playback overlay view helpers.
 
+use crate::{domains::ui::playback_ui, state::State};
 pub use ferrex_player_playback::view::{calculate_seek_position, format_time};
+
+/// The player is open, and its title has yet to begin.
+pub(crate) fn starts_soon(state: &State) -> bool {
+    let player = &state.domains.player.state;
+    !player.has_internal_session()
+        && ferrex_player_playback::view::playback_surface_status(player)
+            .is_none()
+        && playback_ui::waits(state)
+}
 
 #[cfg(test)]
 pub(crate) mod tests {

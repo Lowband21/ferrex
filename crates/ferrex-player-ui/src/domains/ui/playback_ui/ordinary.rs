@@ -30,6 +30,7 @@ pub use catch_up::CatchUp;
 pub(crate) use catch_up::take_catch_up;
 pub(crate) mod connected;
 pub mod legacy;
+pub(super) mod outage;
 mod rejection;
 mod shutdown;
 pub use shutdown::prepare_shutdown;
@@ -68,6 +69,8 @@ pub enum Message {
         Result<ferrex_core::player_prelude::UserWatchState, ()>,
     ),
     Retry,
+    /// The pause is over after which a request without a decision repeats.
+    Again(Uuid),
     /// Read the watch cache again after its read failed (D12).
     RefreshWatch,
     /// Reload local progress after a write that already refreshed the lists.
@@ -148,6 +151,8 @@ struct Begin {
     item_revision: Option<u64>,
     prepared: Option<PreparedPersonal<OrdinaryViewingBinding>>,
     sending: bool,
+    /// The last attempt failed. Only Retry or the end of a pause repeats it.
+    held: bool,
     deliver: bool,
     previous: Option<OrdinaryViewingBinding>,
 }
@@ -211,6 +216,7 @@ pub(crate) struct Controller {
     // A private working order retains its own place. This attempt must
     // produce neither a library viewing nor compatibility checkpoints.
     independent_attempt: Option<u64>,
+    outage: Option<outage::Outage>,
     pub error: Option<PersonalChannelError>,
 }
 impl Controller {
@@ -243,6 +249,23 @@ impl Controller {
         self.error.is_some()
             && (self.begin.is_some() || !self.writes.is_empty())
     }
+
+    /// The server did not answer, and is asked again.
+    pub(crate) fn server_away(&self) -> bool {
+        self.outage.is_some()
+    }
+}
+/// What is on screen waits for the server to admit it.
+pub(super) fn awaited(state: &State) -> bool {
+    let ctl = &state.ordinary_playback;
+    let wanted = |fence: &Fence| fence.is_current(state);
+    ctl.begin
+        .as_ref()
+        .is_some_and(|begin| begin.deliver && wanted(&begin.fence))
+        || ctl
+            .deferred
+            .as_ref()
+            .is_some_and(|(fence, _)| wanted(fence))
 }
 /// Cancel the ordinary request before replacement or Stop. Existing attempt checks
 /// reject asynchronous completions; outgoing progress writes remain owned here.
@@ -276,8 +299,24 @@ fn failed(
     state: &mut State,
     error: PersonalChannelError,
 ) -> Task<DomainMessage> {
+    if outage::undecided(&error) {
+        return outage::wait(state, error, false);
+    }
     state.ordinary_playback.error = Some(error);
     Task::none()
+}
+/// The connection is back, so nothing has to sit out its pause.
+pub(crate) fn server_answers(state: &mut State) -> Task<DomainMessage> {
+    hurry(state)
+}
+/// Somebody waits for the next playback. Ask a server that did not answer
+/// now, instead of after the current pause.
+fn hurry(state: &mut State) -> Task<DomainMessage> {
+    if state.ordinary_playback.server_away() {
+        outage::resend(state)
+    } else {
+        drain(state)
+    }
 }
 fn active(state: &State) -> bool {
     matches!(
@@ -335,8 +374,10 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
             .clear();
         return Task::none();
     }
+    outage::settle(&mut state.ordinary_playback);
     // Discover queued outgoing samples even when their original task was
-    // cancelled by scene navigation. Failed writes are retried only explicitly.
+    // cancelled by scene navigation. Refused writes are retried only
+    // explicitly, and those without an answer after a pause.
     let samples: Vec<_> = state
         .domains
         .player
@@ -558,10 +599,11 @@ fn start(
         item_revision: None,
         prepared: None,
         sending: false,
+        held: false,
         deliver: true,
         previous,
     });
-    tasks.push(drain(state));
+    tasks.push(hurry(state));
     Task::batch(tasks)
 }
 
@@ -617,7 +659,7 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
         };
     }
     let begin = state.ordinary_playback.begin.as_mut().unwrap();
-    if begin.sending || state.ordinary_playback.error.is_some() {
+    if begin.sending || begin.held {
         return Task::none();
     }
     let id = begin.request.command_id;
@@ -832,6 +874,12 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             if !begin.fence.is_current(state) || !begin.deliver {
                 return result(Task::batch([housekeeping, drain(state)]));
             }
+            let others = if value.is_ok() {
+                state.ordinary_playback.error = None;
+                outage::answered(state)
+            } else {
+                Task::none()
+            };
             // Preflight has no uncertain mutation to recover. A new Play
             // must re-check the audience and current title.
             if let Some(id) = begin.channel_occurrence
@@ -839,10 +887,11 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             {
                 return result(Task::batch([
                     housekeeping,
+                    others,
                     crate::remote::party::channel_launch_failed(state, id),
                 ]));
             }
-            match value {
+            let task = match value {
                 Ok(None) => install(state, begin.start, None, None),
                 Ok(Some((device, revision))) => {
                     begin.device = Some(device);
@@ -870,16 +919,19 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                             drain(state)
                         }
                         Err(error) => {
+                            begin.held = true;
                             state.ordinary_playback.begin = Some(begin);
                             failed(state, error)
                         }
                     }
                 }
                 Err(error) => {
+                    begin.held = true;
                     state.ordinary_playback.begin = Some(begin);
                     failed(state, error)
                 }
-            }
+            };
+            Task::batch([others, task])
         }
         Message::Began(id, value) => {
             if state
@@ -897,8 +949,10 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                     if valid_binding(&begin, &binding) =>
                 {
                     state.ordinary_playback.error = None;
+                    let others = outage::answered(state);
                     retain_identified_item(state, binding.media_id);
-                    if begin.deliver && begin.fence.is_current(state) {
+                    let task = if begin.deliver && begin.fence.is_current(state)
+                    {
                         state.ordinary_playback.connected_issued =
                             Some(binding.clone());
                         let confirmation = confirmation.unwrap_or_default();
@@ -918,7 +972,8 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                         )
                     } else {
                         drain(state)
-                    }
+                    };
+                    Task::batch([others, task])
                 }
                 value => {
                     let error = value.err().unwrap_or_else(|| {
@@ -935,8 +990,11 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                         ]));
                     }
                     if rejection::terminal(&error, rejection::Stage::Begin) {
-                        rejection::begin(state, begin, error)
+                        let others = outage::answered(state);
+                        let task = rejection::begin(state, begin, error);
+                        Task::batch([others, task])
                     } else {
+                        begin.held = true;
                         state.ordinary_playback.begin = Some(begin);
                         failed(state, error)
                     }
@@ -963,6 +1021,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                     })
             });
             if accepted {
+                let others = outage::answered(state);
                 if state.ordinary_playback.writes.values().all(|w| w.sending) {
                     state.ordinary_playback.error = None;
                 }
@@ -987,13 +1046,17 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                 let refresh = channels::personal_root::invalidate(state);
                 let watch =
                     refresh_watch(state, Projections::AlreadyInvalidated);
-                Task::batch([task, refresh, watch, finish, drain(state)])
+                let next = drain(state);
+                Task::batch([others, task, refresh, watch, finish, next])
             } else {
                 let error = value
                     .err()
                     .unwrap_or_else(|| invalid(PersonalDelivery::Uncertain));
                 if rejection::terminal(&error, rejection::Stage::Observation) {
-                    rejection::observation(state, &write.request.binding)
+                    let others = outage::answered(state);
+                    let task =
+                        rejection::observation(state, &write.request.binding);
+                    Task::batch([others, task])
                 } else {
                     state.ordinary_playback.writes.insert(delivery, write);
                     failed(state, error)
@@ -1005,15 +1068,9 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                 b.submit = true;
             }
             state.ordinary_playback.error = None;
-            let deliveries: Vec<_> =
-                state.ordinary_playback.writes.keys().copied().collect();
-            let mut tasks: Vec<_> = deliveries
-                .into_iter()
-                .map(|id| submit_sample(state, id))
-                .collect();
-            tasks.push(drain(state));
-            Task::batch(tasks)
+            outage::resend(state)
         }
+        Message::Again(pause) => outage::again(state, pause),
         Message::RefreshWatch => refresh_projection(state),
         Message::ReadAfterInvalidation => read_after_invalidation(state),
         Message::ClearProgress(media) => clear_progress(state, media),
@@ -1259,7 +1316,7 @@ fn stage_admitted(state: &mut State, next: Deferred) -> TransitionAdmission {
         return TransitionAdmission::Refused(None);
     };
     state.ordinary_playback.deferred = Some((fence, next));
-    tasks.push(drain(state));
+    tasks.push(hurry(state));
     TransitionAdmission::Deferred(Task::batch(tasks))
 }
 pub(crate) fn before_personal(

@@ -88,6 +88,7 @@ pub(super) async fn fixture() -> (State, Begin, OrdinaryViewingBinding) {
         device: Some(binding.device_id),
         item_revision: None,
         sending: true,
+        held: false,
         deliver: true,
         previous: None,
     };
@@ -913,7 +914,9 @@ async fn stale_observation_stops_only_its_writer_and_keeps_the_legacy_fence() {
             )),
         ),
     );
-    assert!(state.ordinary_playback.retry_available());
+    // It repeats by itself. Whoever does not want to wait can still ask.
+    assert!(!state.ordinary_playback.retry_available());
+    assert!(state.ordinary_playback.server_away());
     let _ = update(&mut state, Message::Retry);
     assert_eq!(state.ordinary_playback.writes[&delivery].request, request);
     let _ = update(

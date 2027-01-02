@@ -392,7 +392,7 @@ impl Live {
             && let Some(error) = &self.read_error
         {
             all.push(
-                Alert::new("Live TV", error).about(self.visit).quietly().ui(
+                Alert::new("Live TV", error).about(self.visit).rereads().ui(
                     "Refresh",
                     "live-retry-read",
                     ui(Message::Refresh),

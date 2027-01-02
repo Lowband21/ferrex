@@ -1301,7 +1301,9 @@ pub fn view_player(
             .into();
     }
 
-    if player.is_loading_video {
+    if player.is_loading_video
+        || crate::domains::player::view::starts_soon(state)
+    {
         return loading_player_view();
     }
 

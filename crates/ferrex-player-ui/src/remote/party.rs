@@ -1261,8 +1261,6 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
     let update = state.remote.party.client.step(input, now);
     if let Some(outcome) = update.restart {
         restart::party(state, outcome, music);
-    } else if reconnecting && !update.view.reconnecting {
-        restart::settled(state);
     }
     if listed_request && !joining && update.view.joining {
         state.remote.party.starting_order = listed::capture(state);

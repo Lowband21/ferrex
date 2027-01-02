@@ -56,7 +56,7 @@ pub(super) fn collect(state: &State, all: &mut Vec<Alert>) {
                     );
                 }
                 all.push(if matches!(kind, "query" | "summaries") {
-                    alert.quietly()
+                    alert.rereads()
                 } else {
                     alert
                 });
@@ -82,7 +82,7 @@ pub(super) fn collect(state: &State, all: &mut Vec<Alert>) {
                     "browse-retry-refresh",
                     LibraryUiMessage::RetryAllLibraries,
                 )
-                .quietly(),
+                .rereads(),
             );
         }
         Scope::Collections => {
@@ -93,7 +93,7 @@ pub(super) fn collect(state: &State, all: &mut Vec<Alert>) {
                 all.push(
                     Alert::new("The collections did not load again", why)
                         .ui("Try again", "collection-retry", M::Retry)
-                        .quietly(),
+                        .rereads(),
                 );
             }
         }
@@ -115,7 +115,7 @@ fn home(state: &State, all: &mut Vec<Alert>) {
                 "home-refresh",
                 LibraryUiMessage::HomeRows(runtime::Message::RetryLayout),
             )
-            .quietly(),
+            .rereads(),
         );
     }
 }
@@ -156,8 +156,10 @@ pub(crate) fn collection(
         );
         all.push(if w.is_editing() {
             alert
-        } else {
+        } else if why == EDIT_SOURCE_CHANGED {
             alert.quietly()
+        } else {
+            alert.rereads()
         });
     }
     let items = tab.item_states.get(&id);
@@ -181,7 +183,7 @@ pub(crate) fn collection(
                     "collection-retry-titles",
                     collections::retry_items(id, items),
                 )
-                .quietly(),
+                .rereads(),
         );
     }
     if let Some(error) = card_summaries::capability_error(state)
@@ -193,7 +195,7 @@ pub(crate) fn collection(
             Alert::new("Some titles have no picture or details", error)
                 .about(id)
                 .ui("Try again", "collection-retry-pictures", again)
-                .quietly(),
+                .rereads(),
         );
     }
     if let Some(refresh) = tab.refresh_states.get(&id)

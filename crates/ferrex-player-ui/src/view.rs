@@ -40,6 +40,9 @@ use ferrex_core::player_prelude::{
     TheaterPlateViewport, theater_plate_backdrop_size_for_viewport,
 };
 use ferrex_player_kit::loading;
+use ferrex_player_playback::view::{
+    PlaybackSurfaceStatus, playback_status_overlay_at_scale,
+};
 use iced::widget::{Space, Stack, column, container, row, scrollable, text};
 use iced::{Element, Font, Length, Theme};
 use std::collections::hash_map::DefaultHasher;
@@ -1107,6 +1110,10 @@ fn view_player(
     };
     if state.interface_mode.is_tenfoot() {
         view_tenfoot_player(state, native_host_window)
+            .map(DomainMessage::Player)
+    } else if player::view::starts_soon(state) {
+        let scale = state.domains.ui.state.size_provider.scale;
+        playback_status_overlay_at_scale(PlaybackSurfaceStatus::Loading, scale)
             .map(DomainMessage::Player)
     } else {
         state.domains.player.state.view_with_actions(

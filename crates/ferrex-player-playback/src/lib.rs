@@ -86,6 +86,8 @@ pub use diagnostics::{
     PlaybackFrameDiagnostics, PlaybackOutputDiagnostics,
     PlaybackVersionDiagnostics,
 };
+/// How long playback waits for a server that is away.
+pub use film::PATIENCE;
 /// Playback message type.
 pub use messages::PlayerMessage;
 /// Playback state and track-notification DTOs.

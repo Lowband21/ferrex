@@ -327,6 +327,9 @@ pub(crate) fn complete(
     write.sending = false;
     let receipt = match response {
         Ok(receipt) => receipt,
+        Err(error) if outage::undecided(&error) => {
+            return outage::wait(state, error, true);
+        }
         Err(error) => {
             state.ordinary_playback.error = Some(error);
             return Task::none();
@@ -363,7 +366,7 @@ pub(crate) fn complete(
     let b = state.ordinary_playback.connected.as_mut().unwrap();
     b.receipt = Some(NormalObservationReceipt::Ordinary { receipt });
     b.request_ack();
-    Task::none()
+    outage::answered(state)
 }
 pub(crate) fn take_ack(state: &mut State) -> Option<(Uuid, Ack)> {
     let b = state.ordinary_playback.connected.as_mut()?;

@@ -454,6 +454,13 @@ fn overview<'a>(k: &Kit, state: &'a State) -> Dialog<'a, DomainMessage> {
                         .on_press(msg(Action::CancelViewing(id))),
                 ),
             );
+        } else if controller.held() {
+            d = d.warning("Waiting for the server…").push(
+                action(k, "Cancel start")
+                    .quiet()
+                    .id("queue-cancel-held")
+                    .on_press(msg(Action::CancelSwitch)),
+            );
         }
         if let Some(failed) = controller.failed
             && update::retry_order(queue, failed, false).is_some()

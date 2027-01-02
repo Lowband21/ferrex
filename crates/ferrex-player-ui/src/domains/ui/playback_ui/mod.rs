@@ -12,13 +12,19 @@ pub(crate) mod start;
 pub mod trailers;
 pub mod update;
 
-use crate::domains::ui::messages::UiMessage;
+use crate::{domains::ui::messages::UiMessage, state::State};
 use ferrex_core::player_prelude::{MediaID, SeriesID};
 
 pub(crate) use ordinary::take_catch_up;
 pub use start::Point;
 pub(crate) use update::Starter;
 pub use update::update_playback_ui;
+
+/// A title was asked for and has not begun. Until the server admits it, the
+/// player itself knows nothing of it.
+pub(crate) fn waits(state: &State) -> bool {
+    ordinary::awaited(state) || state.orders.waits()
+}
 
 #[derive(Clone)]
 pub enum PlaybackMessage {

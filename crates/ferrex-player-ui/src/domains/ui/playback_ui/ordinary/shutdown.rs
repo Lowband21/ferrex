@@ -25,14 +25,16 @@ pub fn prepare_shutdown(
     let queue =
         ordinary_shutdown_queue(&mut state.domains.player.state, binding)?;
     let mut pending = None;
+    let away = ctl.server_away();
     for write in ctl
         .writes
         .values()
         .filter(|write| write.request.binding.viewing_id == binding.viewing_id)
     {
-        // A failed write still requires explicit Retry. A running HTTP call
-        // can race us, so replay exactly its prepared command for the receipt.
-        if !write.sending || queue.pending() != Some(&write.request) {
+        // A refused write still requires explicit Retry. One that waits for
+        // the server gets another chance here. A running HTTP call can race
+        // us, so replay exactly its prepared command for the receipt.
+        if !write.sending && !away || queue.pending() != Some(&write.request) {
             return None;
         }
         pending = Some(write.prepared.clone());
@@ -148,6 +150,15 @@ mod tests {
             },
         );
         assert!(prepare_shutdown(&mut state).is_none());
+        let lost = PersonalChannelError {
+            code: PersonalChannelCode::Transport,
+            delivery: PersonalDelivery::Uncertain,
+            status: None,
+            message: None,
+        };
+        drop(outage::wait(&mut state, lost, false));
+        assert!(prepare_shutdown(&mut state).is_some());
+        state.ordinary_playback.outage = None;
         state
             .ordinary_playback
             .writes

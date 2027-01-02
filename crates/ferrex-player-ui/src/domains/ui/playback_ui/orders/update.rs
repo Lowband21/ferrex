@@ -492,6 +492,9 @@ fn reduce(state: &mut State, action: Action) -> Task<DomainMessage> {
             state.orders.notice = None;
             state.orders.reveal();
         }
+        Action::CancelSwitch if state.orders.held() => {
+            player::cancel_hold(state);
+        }
         Action::CancelSwitch if !state.orders.stopping => {
             state.orders.pending = None;
             state.orders.replacing_attempt = None;

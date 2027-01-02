@@ -682,10 +682,14 @@ sends `Return` instead of `Resume`. Feed `PartyInput::Place` before every
 `Welcome`. The client repeats the end of a title that led to nothing before the
 restart. A restored room can have lower counters than the client remembers.
 `PartyStep.restart` says once what became of the party. `Kept` changes nothing
-for the player. `Lost` releases it without a pause and opens no panel. Name the
-restart to the viewer in either case. A newer client takes the second path with
-an earlier server. An earlier client still pauses, and its seat is free as soon
-as it connects.
+for the player and is no news to the viewer. `Lost` releases the player without
+a pause and opens no panel, and the viewer learns that the party has ended. A
+newer client takes the second path with an earlier server. An earlier client
+still pauses, and its seat is free as soon as it connects.
+
+Playback goes on through a restart, so do not announce one. Say that the server
+is restarting, or that playback waits for it, only while the picture stands
+still or a title cannot begin. Take the words back as soon as it plays.
 
 Every API answer names the same boot in `X-Ferrex-Boot`. An app that closes its
 link while nobody is in a party learns of a restart from it.
@@ -734,6 +738,14 @@ or remembered-receipt mechanism. HTTP method alone is not an idempotency
 contract: even a GET playback ticket creates a credential, and asking how to
 play a film again after a lost answer opens another stream. The question names
 the one it `replaces`, and the server ends what nobody fetches from.
+
+A server that restarts is away for about a minute, and an episode can end just
+then. So playback asks again by itself wherever a decision is missing: after no
+answer or half of one, and after 401, 408, 425, 429 and 5xx other than 501.
+Send the same prepared request after pauses of a few seconds, and at once when
+the connection is back. The next title begins after the last report of the
+previous one is decided, so both outlast the outage. Offer the viewer a retry
+only after two minutes. A refusal counts at once and is not repeated.
 
 Remote intents keep the original `IntentKey` (authenticated controller plus
 UUID), independently of socket/hub restarts. Play session identity is derived

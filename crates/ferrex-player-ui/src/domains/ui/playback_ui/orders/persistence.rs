@@ -1,5 +1,6 @@
 //! One writer per output. Coalesce ticks while the last request is in
-//! flight. An unacknowledged write keeps its change id across retries.
+//! flight. An unacknowledged write keeps its change id across retries, and
+//! repeats by itself while the server is away.
 use super::*;
 use ferrex_player_api::history::{Delivery, HistoryError};
 use std::{
@@ -13,7 +14,36 @@ pub(super) struct Writer {
     pending: Option<Flight>,
     committed: Option<Fingerprint>,
     last_save: Option<Instant>,
+    away: Option<Away>,
     pub failure: Option<Failure>,
+}
+
+/// The server did not answer a command.
+#[derive(Clone, Copy)]
+pub(super) struct Away {
+    pub since: Instant,
+    /// When it is asked again. Without a time, that is on its way.
+    pub again: Option<Instant>,
+}
+
+impl Away {
+    /// Ask again shortly. True once that takes too long to keep it from the
+    /// viewer.
+    pub(super) fn unanswered(away: &mut Option<Self>) -> bool {
+        let now = Instant::now();
+        let away = away.get_or_insert(Self {
+            since: now,
+            again: None,
+        });
+        let late = now.saturating_duration_since(away.since) >= PATIENCE;
+        let pause = Duration::from_secs(if late { 20 } else { 5 });
+        away.again = Some(now + pause);
+        late
+    }
+
+    pub(super) fn due(self) -> bool {
+        self.again.is_some_and(|at| at <= Instant::now())
+    }
 }
 
 struct Flight {
@@ -223,12 +253,33 @@ impl Queue {
                 self.writer.committed = Some(flight.sent);
                 self.writer.last_save = Some(Instant::now());
                 self.writer.pending = None;
+                self.writer.away = None;
                 self.writer.failure = None;
             }
-            Err(failure) => self.writer.failure = Some(failure),
-            _ => self.writer.failure = Some(Failure::Changed),
+            Err(failure @ (Failure::Disconnected | Failure::Retry)) => {
+                self.unanswered(failure);
+            }
+            Err(failure) => self.refused(failure),
+            _ => self.refused(Failure::Changed),
         }
         true
+    }
+
+    fn refused(&mut self, failure: Failure) {
+        self.writer.away = None;
+        self.writer.failure = Some(failure);
+    }
+
+    /// The viewer hears of it only if it takes too long.
+    fn unanswered(&mut self, failure: Failure) {
+        if Away::unanswered(&mut self.writer.away) {
+            self.writer.failure = Some(failure);
+        }
+    }
+
+    /// When a save without an answer repeats.
+    pub(super) fn saves_again(&self) -> Option<Instant> {
+        self.writer.away.and_then(|away| away.again)
     }
 
     pub(super) fn recovered(loaded: &RecoveredOrder) -> Option<Self> {
@@ -272,6 +323,8 @@ pub(super) fn save(
     {
         return Task::none();
     }
+    let due = queue.writer.away.is_some_and(Away::due);
+    let mut told = None;
     if retry {
         if !matches!(
             queue.writer.failure,
@@ -280,14 +333,25 @@ pub(super) fn save(
             return Task::none();
         }
         queue.writer.failure = None;
+    } else if due {
+        // What the viewer was told stands until the server answers.
+        told = queue.writer.failure.take();
+    } else if queue.writer.away.is_some() {
+        return Task::none();
     }
-    if !(retry && queue.pending())
+    if !((retry || due) && queue.pending())
         && queue
             .begin_write(output, queue.running.is_some() && !releasing, force)
             .is_none()
     {
+        // Nothing is left to save.
+        queue.writer.away = None;
         return Task::none();
     }
+    if let Some(away) = &mut queue.writer.away {
+        away.again = None;
+    }
+    queue.writer.failure = told;
     let Some(flight) = &queue.writer.pending else {
         return Task::none();
     };
@@ -295,7 +359,7 @@ pub(super) fn save(
     let action = flight.action.clone();
     let Some((connection, grant)) = connection(state) else {
         if let Some(queue) = &mut state.orders.current {
-            queue.writer.failure = Some(Failure::Disconnected);
+            queue.unanswered(Failure::Disconnected);
         }
         return Task::none();
     };
@@ -477,6 +541,71 @@ mod tests {
             Err(Failure::Changed)
         ));
     }
+    #[test]
+    fn a_save_without_an_answer_repeats_in_silence() {
+        let mut queue = Queue::default();
+        let item = PlayTarget::catalog(ItemRef {
+            library: LibraryId(Uuid::new_v4()),
+            item: ferrex_core::api::types::catalog::ItemId(Uuid::new_v4()),
+        });
+        let song = Selection::single(item, "Song".into());
+        assert!(queue.append(song, Place::Append));
+        let start = queue.order.resume().unwrap();
+        assert!(queue.order.acknowledge(start));
+        let output = Uuid::new_v4();
+        let key = queue.begin_write(output, true, false).unwrap();
+        for failure in [Failure::Retry, Failure::Disconnected] {
+            assert!(queue.saved(key, Err(failure)));
+            assert!(queue.writer.failure.is_none());
+            assert!(queue.saves_again().unwrap() > Instant::now());
+            assert_eq!(queue.writer.pending.as_ref().unwrap().key, key);
+            assert!(queue.begin_write(output, true, true).is_none());
+        }
+        let away = queue.writer.away.as_mut().unwrap();
+        away.since = away.since.checked_sub(PATIENCE).unwrap();
+        assert!(queue.saved(key, Err(Failure::Retry)));
+        assert!(matches!(queue.writer.failure, Some(Failure::Retry)));
+        assert!(queue.saves_again().is_some(), "it still goes on by itself");
+        assert!(queue.saved(key, Ok(1)));
+        assert!(queue.writer.failure.is_none());
+        assert!(queue.saves_again().is_none());
+
+        // A refusal does not pass.
+        let key = queue.begin_write(output, false, true).unwrap();
+        assert!(queue.saved(key, Err(Failure::Changed)));
+        assert!(matches!(queue.writer.failure, Some(Failure::Changed)));
+        assert!(queue.saves_again().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_lost_save_is_sent_again_when_its_pause_is_over() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        let mut queue = Queue::default();
+        let item = PlayTarget::catalog(ItemRef {
+            library: LibraryId(Uuid::new_v4()),
+            item: ferrex_core::api::types::catalog::ItemId(Uuid::new_v4()),
+        });
+        let song = Selection::single(item, "Song".into());
+        assert!(queue.append(song, Place::Append));
+        state.orders.install(Some(queue));
+        // Without a connection no save gets an answer.
+        drop(save(&mut state, true, false));
+        let now = |state: &State| {
+            let queue = state.orders.current.as_ref().unwrap();
+            let key = queue.writer.pending.as_ref().unwrap().key;
+            (key, queue.saves_again().unwrap())
+        };
+        let (key, again) = now(&state);
+        drop(save(&mut state, true, false));
+        assert_eq!(now(&state), (key, again), "the pause is not over yet");
+        let queue = state.orders.current.as_mut().unwrap();
+        queue.writer.away.as_mut().unwrap().again = Some(Instant::now());
+        drop(save(&mut state, false, false));
+        let (same, later) = now(&state);
+        assert_eq!(same, key);
+        assert!(later > again);
+    }
+
     #[test]
     fn old_completion_cannot_acknowledge_a_later_write_or_a_different_device() {
         let mut queue = Queue::default();

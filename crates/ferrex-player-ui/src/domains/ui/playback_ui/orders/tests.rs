@@ -1,6 +1,8 @@
 use super::*;
+use crate::connection::testing;
 use ferrex_core::api::types::catalog::ItemId;
 use ferrex_core::player_prelude::MovieID;
+use ferrex_presentation::connection_lifecycle::ConnectionFailure;
 
 fn library(n: u128) -> LibraryId {
     LibraryId(Uuid::from_u128(n))
@@ -21,6 +23,20 @@ fn movie() -> Selection {
         PlayTarget::video(library(4), MediaID::Movie(MovieID(Uuid::new_v4())))
             .unwrap();
     Selection::single(target, "A film".into())
+}
+
+fn opening(start: Start, previous_attempt: u64) -> Opening {
+    Opening {
+        start,
+        previous_attempt,
+        waiting_for_policy: false,
+        waiting_viewing: None,
+        dispatched: None,
+        requested: Instant::now(),
+        background: true,
+        away: None,
+        again: None,
+    }
 }
 
 #[test]
@@ -65,13 +81,8 @@ fn a_mixed_order_retains_the_first_local_session_until_stop_or_replacement() {
         let next = update::next(q, &Action::Step(true)).unwrap();
         q.running = None;
         controller.opening = Some(Opening {
-            start: next,
-            previous_attempt: attempt - 1,
-            waiting_for_policy: false,
-            waiting_viewing: None,
             dispatched: Some(attempt),
-            requested: Instant::now(),
-            background: true,
+            ..opening(next, attempt - 1)
         });
         assert!(controller.control_session(attempt - 1).is_none());
         assert_eq!(controller.control_session(attempt), Some(session));
@@ -161,13 +172,9 @@ async fn a_delayed_film_preserves_its_viewing_until_retry_or_cancellation() {
         let start = q.order.successor(false).unwrap();
         state.orders.install(Some(q));
         state.orders.opening = Some(Opening {
-            start,
-            previous_attempt: attempt.wrapping_sub(1),
-            waiting_for_policy: false,
-            waiting_viewing: None,
             dispatched: Some(attempt),
             requested: Instant::now() - std::time::Duration::from_secs(60),
-            background: true,
+            ..opening(start, attempt.wrapping_sub(1))
         });
         drop(player::accept(&mut state));
         assert_eq!(player::waiting_viewing(&state), Some(command));
@@ -187,6 +194,92 @@ async fn a_delayed_film_preserves_its_viewing_until_retry_or_cancellation() {
         assert_eq!(state.orders.failed.is_some(), !retry);
         assert!(state.ordinary_playback.error.is_none());
     }
+}
+
+/// The first item of a queue has just ended, and the server is away.
+fn away(next: Selection) -> (State, Start) {
+    let mut state = State::new("http://127.0.0.1:9".into());
+    testing::sign_in(&mut state);
+    let lost = Err(ConnectionFailure::Network);
+    drop(testing::reverify(&mut state, lost));
+    assert!(state.connection.away());
+    let mut queue = Queue::default();
+    for value in [song(4), next] {
+        assert!(queue.append(value, Place::Append));
+    }
+    let first = queue.order.resume().unwrap();
+    assert!(queue.order.acknowledge(first));
+    let next = queue.order.successor(false).unwrap();
+    state.orders.install(Some(queue));
+    (state, next)
+}
+
+#[tokio::test]
+async fn the_next_item_waits_for_a_server_that_is_away() {
+    let (mut state, next) = away(song(8));
+    state.orders.pending = Some(Launch::Start(next));
+    drop(player::synchronize(&mut state));
+    for _ in 0..3 {
+        assert!(state.orders.held() && state.orders.waits());
+        assert!(state.orders.failed.is_none());
+        assert_eq!(state.orders.panel, Panel::Closed);
+        let again = state.orders.opening.as_ref().unwrap().again;
+        drop(player::synchronize(&mut state));
+        let opening = state.orders.opening.as_mut().unwrap();
+        assert_eq!(opening.again, again, "the pause is not over yet");
+        opening.again = Some(Instant::now());
+        drop(player::synchronize(&mut state));
+    }
+    // It looks for the server itself.
+    assert!(testing::requested(&state).is_some());
+
+    // That takes too long.
+    let opening = state.orders.opening.as_mut().unwrap();
+    opening.away = Instant::now().checked_sub(PATIENCE);
+    opening.again = Some(Instant::now());
+    drop(player::synchronize(&mut state));
+    assert!(!state.orders.waits());
+    assert_eq!(state.orders.failed, Some(next));
+    assert_eq!(state.orders.panel, Panel::Current);
+}
+
+#[tokio::test]
+async fn a_viewer_can_cancel_what_waits_for_the_server() {
+    let (mut state, next) = away(song(8));
+    let cursor = state.orders.current.as_ref().unwrap().order.state().cursor;
+    state.orders.pending = Some(Launch::Start(next));
+    drop(player::synchronize(&mut state));
+    assert!(state.orders.held());
+    drop(update::apply(&mut state, Action::CancelSwitch));
+    assert!(!state.orders.waits());
+    drop(player::synchronize(&mut state));
+    assert!(!state.orders.waits());
+    // It can still be chosen from the queue.
+    assert_eq!(state.orders.failed, Some(next));
+    let queue = state.orders.current.as_ref().unwrap();
+    assert_eq!(queue.order.state().cursor, cursor);
+}
+
+#[tokio::test]
+async fn only_an_answer_of_the_server_ends_the_wait_for_a_film() {
+    let (mut state, next) = away(movie());
+    let film = next.entry.target.video_id().unwrap();
+    let player = &mut state.domains.player.state;
+    let attempt = player.begin_playback_attempt().unwrap();
+    state.orders.opening = Some(Opening {
+        dispatched: Some(attempt),
+        ..opening(next, attempt - 1)
+    });
+    let other = MediaID::Movie(MovieID(Uuid::new_v4()));
+    assert!(!player::failed_video(&mut state, attempt, other));
+    assert!(!state.orders.held());
+    assert!(player::failed_video(&mut state, attempt, film));
+    assert!(state.orders.held());
+    player::refused_video(&mut state, attempt, other);
+    assert!(state.orders.held());
+    player::refused_video(&mut state, attempt, film);
+    assert!(!state.orders.held());
+    assert_eq!(state.orders.failed, Some(next));
 }
 
 #[test]
@@ -292,15 +385,7 @@ fn independently_playing_and_copying_keep_additions_out_of_library_history() {
     };
     assert!(controller.independent());
     assert!(!controller.independent_video(id));
-    controller.opening = Some(Opening {
-        start,
-        requested: Instant::now(),
-        background: true,
-        previous_attempt: 3,
-        waiting_for_policy: false,
-        waiting_viewing: None,
-        dispatched: None,
-    });
+    controller.opening = Some(opening(start, 3));
     assert!(controller.independent_video(id));
 }
 
@@ -335,13 +420,8 @@ fn deferred_permission_and_decoder_replies_only_follow_their_own_attempt() {
     let start = queue.order.resume().unwrap();
     let id = start.entry.target.video_id().unwrap();
     let mut pending = Opening {
-        start,
-        requested: Instant::now(),
-        background: false,
-        previous_attempt: 7,
         waiting_for_policy: true,
-        waiting_viewing: None,
-        dispatched: None,
+        ..opening(start, 7)
     };
     assert!(pending.current(7));
     assert!(!pending.current(8));

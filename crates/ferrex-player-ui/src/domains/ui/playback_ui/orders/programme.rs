@@ -1,6 +1,6 @@
 //! A projected working order for a channel is read-only. The same decoder
 //! opens each occurrence but the channel owns its cursor and next-item rule.
-use super::*;
+use super::{persistence::Away, *};
 use ferrex_core::api::types::{
     catalog::WorkingOrder,
     channels::{
@@ -81,6 +81,18 @@ impl Controller {
     pub(super) fn active(&self) -> bool {
         self.live.is_some()
     }
+    /// When a command without an answer goes out again.
+    pub(super) fn asks_again(&self) -> Option<Instant> {
+        self.live.as_ref()?.away?.again
+    }
+    /// What the viewer asked for, or what comes next, waits for the server.
+    pub(super) fn waits(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| {
+            l.away.is_some()
+                && (l.ending.is_some()
+                    || l.sent.as_ref().is_some_and(Flight::moves))
+        })
+    }
     pub(super) fn independent(&self) -> bool {
         self.live
             .as_ref()
@@ -110,6 +122,21 @@ enum Flight {
 }
 
 impl Flight {
+    /// It only tells how the item that plays goes on.
+    fn reports(&self) -> bool {
+        matches!(self, Self::Transport(control) if matches!(
+            control.command,
+            Command::Checkpoint { .. }
+                | Command::Pause { .. }
+                | Command::ResumeRetained { .. }
+        ))
+    }
+
+    /// Something else plays after it, or nothing.
+    fn moves(&self) -> bool {
+        matches!(self, Self::Transport(_)) && !self.reports()
+    }
+
     fn key(&self) -> Uuid {
         match self {
             Self::Transport(control) => control.command_id,
@@ -226,8 +253,11 @@ struct Live {
     programme: Box<Programme>,
     device: Uuid,
     sent: Option<Flight>,
+    /// What was sent got no answer. It goes out again by itself.
+    away: Option<Away>,
     after_sample: Option<(Uuid, PlayTarget)>,
     stop_at_boundary: bool,
+    /// The viewer heard of it.
     failure: Option<Failure>,
     ending: Option<End>,
     last_sent: Option<Instant>,
@@ -238,8 +268,7 @@ struct Live {
 impl Live {
     fn can_insert(&self) -> bool {
         self.failure.is_none() && self.after_sample.is_none() && self.ending.is_none()
-            && self.sent.as_ref().is_none_or(|f|matches!(f,Flight::Transport(c)
-                if matches!(c.command,Command::Checkpoint{..}|Command::Pause{..}|Command::ResumeRetained{..})))
+            && self.sent.as_ref().is_none_or(Flight::reports)
     }
 
     fn next_insert(&mut self) -> Option<ProgrammeInsertion> {
@@ -302,6 +331,7 @@ pub(super) fn begin(
         programme: info,
         device,
         sent: None,
+        away: None,
         after_sample: None,
         stop_at_boundary: false,
         ending: None,
@@ -410,7 +440,9 @@ pub(super) fn send(state: &mut State) -> Task<DomainMessage> {
         live.programme.summary.version.channel,
         live.stop_at_boundary,
     );
-    live.failure = None;
+    if let Some(away) = &mut live.away {
+        away.again = None;
+    }
     let Some((connection, grant)) = binding else {
         return received(state, key, Err(Failure::Disconnected));
     };
@@ -536,11 +568,25 @@ pub(super) fn received(
     let preserve = matches!(flight,Flight::Transport(control) if matches!(control.command,Command::ResumeRetained{..}));
     let exit = matches!(flight,Flight::Transport(control) if matches!(control.command,Command::Exit{..}));
     let insert = matches!(flight, Flight::Insert(_));
+    if !matches!(result, Err(Failure::Disconnected | Failure::Retry)) {
+        live.away = None;
+        if live.failure.take().is_some() {
+            state.orders.notice = None;
+        }
+    }
     let response = match result {
         Ok(value) => value,
         Err(failure) => {
             let lost =
                 matches!(failure, Failure::Changed | Failure::Unavailable);
+            // A server that restarts takes its answers along. The same
+            // command finds out what became of it, and the viewer hears
+            // of it once if that takes too long.
+            if !lost
+                && (!Away::unanswered(&mut live.away) || live.failure.is_some())
+            {
+                return Task::none();
+            }
             if insert && lost {
                 // Rejecting the proposed item may leave the running
                 // authority intact. Reconcile through its own checkpoint.
@@ -746,6 +792,9 @@ pub(super) fn drive(state: &mut State, release: bool) -> Task<DomainMessage> {
     };
     if release {
         live.ending = Some(End::Release);
+    }
+    if live.away.is_some_and(Away::due) {
+        return send(state);
     }
     if live.sent.is_some() || live.failure.is_some() {
         return Task::none();
@@ -1005,5 +1054,175 @@ mod guide_tests {
         guide.receive(current, Err(Failure::Unavailable));
         assert!(guide.rows.is_empty());
         assert!(!guide.refresh_failed());
+    }
+}
+
+#[cfg(test)]
+mod outage_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// The first of two songs plays in a channel that was made of a collection.
+    fn state() -> State {
+        let entry = || {
+            json!({
+                "title": "Song",
+                "duration_ms": null,
+                "resume_position_ms": 0,
+                "occurrence_id": Uuid::new_v4(),
+                "media_id": PlayTarget::catalog(ItemRef {
+                    library: LibraryId(Uuid::new_v4()),
+                    item: ferrex_core::api::types::catalog::ItemId(
+                        Uuid::new_v4(),
+                    ),
+                }),
+                "source_media_id": { "saved": Uuid::new_v4() },
+            })
+        };
+        let channel = Uuid::new_v4();
+        let programme: Value = json!({
+            "summary": {
+                "archived": false,
+                "version": { "channel": channel, "revision": 1 },
+                "selection": {
+                    "title": "Evening",
+                    "collection": Uuid::new_v4(),
+                    "revision": 1,
+                    "offset": 0,
+                    "limit": 2,
+                    "independent": false,
+                },
+                "independent": false,
+                "position": 0,
+                "count": 2,
+                "status": "playing",
+                "installed_revision": 1,
+                "session_revision": 1,
+            },
+            "source": {
+                "collection": null, "revision": null, "record_history": true,
+            },
+            "session": {
+                "id": Uuid::new_v4(),
+                "channel_id": channel,
+                "revision": 1,
+                "lineup": {
+                    "id": Uuid::new_v4(),
+                    "definition_revision": 1,
+                    "content_hash": "",
+                    "entries": [entry(), entry()],
+                },
+                "cursor": 0,
+                "position_ms": 0,
+                "duration_ms": null,
+                "status": "playing",
+                "ticket": null,
+                "last_engine_generation": null,
+                "last_event_sequence": null,
+            },
+            "mode": {
+                "revision": 1,
+                "active_channel_id": channel,
+                "device_id": null,
+                "generation": 1,
+            },
+        });
+        let mut state = State::new("http://127.0.0.1:9".into());
+        drop(begin(
+            &mut state,
+            Admission {
+                info: Box::new(serde_json::from_value(programme).unwrap()),
+                device: Uuid::new_v4(),
+                takeover: false,
+            },
+        ));
+        state
+    }
+
+    fn live(state: &mut State) -> &mut Live {
+        state.orders.station.live.as_mut().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_command_without_an_answer_goes_out_again_by_itself() {
+        let mut state = state();
+        // Nothing can answer it, as there is no connection.
+        let key = live(&mut state).sent.as_ref().unwrap().key();
+        for failure in [Failure::Retry, Failure::Disconnected] {
+            assert!(live(&mut state).failure.is_none());
+            assert!(state.orders.notice.is_none());
+            assert_eq!(state.orders.panel, Panel::Closed);
+            assert!(state.orders.waits(), "the channel does not begin");
+            let again = state.orders.station.asks_again().unwrap();
+            drop(drive(&mut state, false));
+            let same = state.orders.station.asks_again();
+            assert_eq!(same, Some(again), "the pause is not over yet");
+            live(&mut state).away.as_mut().unwrap().again =
+                Some(Instant::now());
+            drop(drive(&mut state, false));
+            assert!(state.orders.station.asks_again().unwrap() > again);
+            drop(received(&mut state, key, Err(failure)));
+            assert_eq!(live(&mut state).sent.as_ref().unwrap().key(), key);
+        }
+
+        // That takes too long. The viewer hears of it once.
+        let away = live(&mut state).away.as_mut().unwrap();
+        away.since = away.since.checked_sub(PATIENCE).unwrap();
+        drop(received(&mut state, key, Err(Failure::Retry)));
+        assert!(live(&mut state).failure.is_some());
+        assert!(state.orders.notice.is_some());
+        assert_eq!(state.orders.panel, Panel::Current);
+        state.orders.panel = Panel::Closed;
+        drop(received(&mut state, key, Err(Failure::Retry)));
+        assert_eq!(state.orders.panel, Panel::Closed);
+
+        // It still goes on by itself, and an answer ends it.
+        assert!(state.orders.station.asks_again().is_some());
+        let info = &live(&mut state).programme;
+        let receipt = ProgrammeReceipt {
+            mode: info.mode.clone(),
+            session: Some(info.session.clone()),
+            directive: None,
+        };
+        drop(received(&mut state, key, Ok(Box::new(receipt))));
+        assert!(live(&mut state).sent.is_none());
+        assert!(live(&mut state).failure.is_none());
+        assert!(state.orders.notice.is_none());
+        assert!(state.orders.station.asks_again().is_none());
+        assert!(!state.orders.waits());
+    }
+
+    #[tokio::test]
+    async fn a_report_of_what_plays_keeps_nobody_waiting() {
+        let mut state = state();
+        let live = live(&mut state);
+        let session = &live.programme.session;
+        let item = &session.lineup.entries[0];
+        let ticket = ProgrammeTicket {
+            directive_id: Uuid::new_v4(),
+            channel_id: session.channel_id,
+            session_id: session.id,
+            occurrence_id: item.occurrence_id,
+            server_generation: 1,
+            lease_epoch: None,
+            media_id: item.media_id,
+            resume_position_ms: 0,
+        };
+        let Some(Flight::Transport(control)) = &mut live.sent else {
+            panic!("the channel begins");
+        };
+        control.command = Command::Checkpoint {
+            observation: ProgrammeObservation {
+                ticket,
+                local_engine_generation: 1,
+                event_sequence: 1,
+                position_ms: 9_000,
+                duration_ms: None,
+            },
+        };
+        assert!(live.away.is_some() && !state.orders.waits());
+        // Now the item has ended, and the next one waits behind that report.
+        self::live(&mut state).ending = Some(End::Eof);
+        assert!(state.orders.waits());
     }
 }

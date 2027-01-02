@@ -87,6 +87,8 @@ struct InnerApiState {
     current_user: Option<User>,
     current_permissions: Option<UserPermissions>,
     playback_ticket_result: Option<Result<String, String>>,
+    /// The next tickets end like this, before the result above counts.
+    lost_playback_tickets: VecDeque<RepositoryError>,
     film_requests: Vec<FeatureRequest>,
     film_replies: VecDeque<FilmReply>,
     film_looks: VecDeque<Option<FilmReply>>,
@@ -187,6 +189,7 @@ impl TestApiService {
                 current_user: Some(sample_user),
                 current_permissions: Some(sample_permissions),
                 playback_ticket_result: None,
+                lost_playback_tickets: Default::default(),
                 film_requests: Vec::new(),
                 film_replies: VecDeque::new(),
                 film_looks: VecDeque::new(),
@@ -517,6 +520,15 @@ impl TestApiService {
         if let Ok(mut guard) = self.inner.write() {
             guard.playback_ticket_result = Some(Err(message.into()));
         }
+    }
+
+    /// What becomes of the next requests for a ticket, each in its turn.
+    pub fn lose_playback_tickets(
+        &self,
+        errors: impl IntoIterator<Item = RepositoryError>,
+    ) {
+        let mut inner = self.inner.write().expect("lock poisoned");
+        inner.lost_playback_tickets = errors.into_iter().collect();
     }
 
     /// What the server says to the next film requests. It is silent after
@@ -3161,13 +3173,11 @@ impl ApiService for TestApiService {
         &self,
         _media_id: &str,
     ) -> RepositoryResult<crate::services::api::PlaybackTicket> {
-        match self
-            .inner
-            .read()
-            .expect("lock poisoned")
-            .playback_ticket_result
-            .clone()
-        {
+        let mut inner = self.inner.write().expect("lock poisoned");
+        if let Some(error) = inner.lost_playback_tickets.pop_front() {
+            return Err(error);
+        }
+        match inner.playback_ticket_result.clone() {
             Some(Ok(token)) => Ok(crate::services::api::PlaybackTicket {
                 access_token: token,
                 expires_in: 21600,

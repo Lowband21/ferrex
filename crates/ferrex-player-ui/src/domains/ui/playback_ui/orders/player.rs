@@ -6,6 +6,7 @@ use ferrex_player_playback::{
     channel_mode::PlaybackContext,
     contract::{EndReason, PlaybackState},
 };
+use std::time::Duration;
 
 pub(super) fn bound(state: &State) -> bool {
     let Some(current) = state
@@ -249,24 +250,65 @@ pub(super) fn sample(state: &mut State) {
     }
 }
 
+fn opens_video(state: &State, attempt: u64, media: MediaID) -> bool {
+    state.domains.player.state.playback_attempt == attempt
+        && state.orders.opening.as_ref().is_some_and(|o| {
+            o.start.entry.target.video_id() == Some(media)
+                && o.dispatched.is_none_or(|a| a == attempt)
+        })
+}
+
 pub(crate) fn failed_video(
     state: &mut State,
     attempt: u64,
     media: MediaID,
 ) -> bool {
-    if state.domains.player.state.playback_attempt == attempt
-        && state.orders.opening.as_ref().is_some_and(|o| {
-            o.start.entry.target.video_id() == Some(media)
-                && o.dispatched.is_none_or(|a| a == attempt)
-        })
-    {
+    let opens = opens_video(state, attempt, media);
+    if opens {
         fail(state);
-        return true;
     }
-    false
+    opens
+}
+
+/// The server answered, and the answer was no.
+pub(crate) fn refused_video(state: &mut State, attempt: u64, media: MediaID) {
+    if opens_video(state, attempt, media) {
+        give_up(state);
+    }
+}
+
+/// The server is out of reach, or says that it is about to be.
+fn server_away(state: &State) -> bool {
+    !state.connection.network_actions()
+        || state.ordinary_playback.server_away()
+        || crate::remote::server_restarts(state)
+}
+
+/// How long an item waits before it looks for the server again.
+const PAUSE: Duration = Duration::from_secs(3);
+
+/// A server that is away decides nothing about the item. Keep it, and try it
+/// again once the server is back.
+fn hold(state: &mut State) -> bool {
+    let now = Instant::now();
+    let away = server_away(state);
+    let Some(opening) = state.orders.opening.as_mut().filter(|_| away) else {
+        return false;
+    };
+    let waits = opening.waits(now);
+    if waits {
+        opening.again = Some(now + PAUSE);
+    }
+    waits
 }
 
 fn fail(state: &mut State) {
+    if !hold(state) {
+        give_up(state);
+    }
+}
+
+fn give_up(state: &mut State) {
     programme::failed(state);
     if let Some(q) = &mut state.orders.current {
         q.after_open = None;
@@ -368,6 +410,12 @@ fn launch(state: &mut State, next: Launch) -> Task<DomainMessage> {
                 q.order.state().cursor.is_none() && q.writer.revision == 0;
             let wait_library = start.entry.target.video_id().is_some()
                 && !state.domains.library.state.repo_accessor.is_initialized();
+            let away = state
+                .orders
+                .opening
+                .take()
+                .filter(|opening| opening.start == start)
+                .and_then(|opening| opening.away);
             state.orders.opening = Some(Opening {
                 start,
                 requested: Instant::now(),
@@ -376,6 +424,8 @@ fn launch(state: &mut State, next: Launch) -> Task<DomainMessage> {
                 waiting_for_policy: origin.is_some() && !wait_library,
                 waiting_viewing: None,
                 dispatched: None,
+                away,
+                again: None,
             });
             // A recovered queue can arrive before the first ordinary
             // library load. Hydration needs that repository. Wait for
@@ -465,7 +515,10 @@ pub(super) fn verified(
     if matches!(result, Err(Failure::Unavailable | Failure::Changed)) {
         return withdraw(state, true);
     }
-    fail(state);
+    if result.is_err() && hold(state) {
+        return Task::none();
+    }
+    give_up(state);
     state.orders.notice = Some(match result {
         Err(Failure::Disconnected | Failure::Retry) => {
             "Couldn’t check this collection. Reconnect and retry."
@@ -475,6 +528,12 @@ pub(super) fn verified(
         }
     });
     Task::none()
+}
+
+/// The viewer no longer wants the item that waits for the server.
+pub(super) fn cancel_hold(state: &mut State) {
+    give_up(state);
+    state.orders.notice = Some("Start cancelled. Your queue kept its place.");
 }
 
 pub(super) fn resolved(
@@ -540,7 +599,7 @@ pub(super) fn answer_viewing(
     }
     if !retry {
         ordinary::cancel_pending(state);
-        fail(state);
+        give_up(state);
         state.orders.notice =
             Some("Video start cancelled. Your queue kept its place.");
     } else if state.ordinary_playback.retry_available() {
@@ -555,13 +614,35 @@ pub(super) fn answer_viewing(
 }
 
 pub(super) fn accept(state: &mut State) -> Task<DomainMessage> {
-    let Some(opening) = &state.orders.opening else {
+    let now = Instant::now();
+    let away = server_away(state);
+    let Some(opening) = &mut state.orders.opening else {
         return Task::none();
     };
     let p = &state.domains.player.state;
     if !opening.current(p.playback_attempt) {
         return withdraw(state, false);
     }
+    let waits = away && opening.waits(now);
+    if let Some(again) = opening.again {
+        if now < again {
+            return Task::none();
+        }
+        if waits {
+            opening.again = Some(now + PAUSE);
+            return crate::connection::hurry(state);
+        }
+        opening.again = None;
+        let start = opening.start;
+        return launch(state, Launch::Start(start));
+    }
+    if waits {
+        // The time for an answer begins once the server is back.
+        opening.requested = now;
+    }
+    let Some(opening) = &state.orders.opening else {
+        return Task::none();
+    };
     let fresh_attempt = !opening.waiting_for_policy
         && opening.dispatched == Some(p.playback_attempt)
         && p.playback_attempt != opening.previous_attempt;
@@ -578,10 +659,12 @@ pub(super) fn accept(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     }
     if opening.waiting_viewing.is_some() {
-        // A retry from the general playback alert can also settle Begin.
+        // A retry from the general playback alert can also settle Begin, and
+        // so can a server that is back. The question is answered then.
         let opening = state.orders.opening.as_mut().unwrap();
         opening.requested = Instant::now();
         opening.waiting_viewing = None;
+        state.orders.panel = Panel::Closed;
         return Task::none();
     }
     if fresh_attempt
@@ -833,11 +916,11 @@ pub(super) fn handoff(state: &mut State) -> Task<DomainMessage> {
     if !matches!(state.orders.pending, Some(Launch::Start(_)))
         && let Some(q) = &state.orders.current
     {
-        if q.writer.failure.is_some() {
+        let failed = q.writer.failure.is_some();
+        if failed {
             state.orders.panel = Panel::Current;
-            return Task::none();
         }
-        if !q.order.state().entries.is_empty() && !q.clean(false) {
+        if failed || !q.order.state().entries.is_empty() && !q.clean(false) {
             return persistence::save(state, true, false);
         }
     }
@@ -925,10 +1008,36 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     group::register(state);
     Task::batch([
         progress,
+        wake(&mut state.orders),
         cards::synchronize(state),
         shuffle::synchronize(state),
         crate::domains::ui::collections::ordered::refresh_group(state),
     ])
+}
+
+/// Between two items nothing else makes sure that an update comes when it is
+/// time to ask the server again.
+fn wake(orders: &mut Controller) -> Task<DomainMessage> {
+    let next = match &orders.opening {
+        Some(opening) => opening.again,
+        None => orders
+            .station
+            .asks_again()
+            .or_else(|| orders.current.as_ref()?.saves_again()),
+    };
+    let Some(next) = next else {
+        return Task::none();
+    };
+    let now = Instant::now();
+    let next = next.max(now + Duration::from_secs(1));
+    if orders.alarm.is_some_and(|set| now < set && set <= next) {
+        return Task::none();
+    }
+    orders.alarm = Some(next);
+    Task::perform(
+        async move { tokio::time::sleep_until(next.into()).await },
+        |()| DomainMessage::NoOp,
+    )
 }
 
 fn advance(state: &mut State) -> Task<DomainMessage> {

@@ -8,7 +8,10 @@
 //! journeys keep away hid behind fixtures that held the whole library, and
 //! behind tests that began with a player already at work.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
 
 use anyhow::{bail, ensure};
 use ferrex_core::{
@@ -22,6 +25,13 @@ use ferrex_core::{
             ResolvedMediaReference,
         },
     },
+    domain::watch::{
+        BeginOrdinaryViewingRequest, CanonicalMediaKey, ChannelProgressPolicy,
+        GLOBAL_WATCH_VERSION, GlobalWatchItem, GlobalWatchQuery,
+        GlobalWatchResponse, OrdinaryViewingBinding,
+        OrdinaryViewingObservationRequest, OrdinaryViewingReceipt,
+        OrdinaryViewingTerminal,
+    },
     player_prelude::{
         EpisodeID, Library, LibraryId, Media, MediaID, MediaOps, SeasonID,
         SeriesID, SortBy, SortOrder,
@@ -29,16 +39,20 @@ use ferrex_core::{
 };
 use ferrex_model::{
     LibraryLikeMut,
+    channels::CanonicalProvider,
     watch::{EpisodeKey, NextEpisode, NextReason},
 };
+use ferrex_player_auth::service::AuthService;
 use ferrex_player_playback::{
     contract::{
-        EndReason, PlaybackCapabilities, PlaybackSnapshot, PlaybackState,
-        PlaybackTarget,
+        EndReason, EventSequence, PlaybackCapabilities,
+        PlaybackPositionObservation, PlaybackSnapshot, PlaybackSource,
+        PlaybackState, PlaybackTarget,
     },
     state::SeriesEpisodes,
 };
 use ferrex_player_repository::{Accessor, ReadWrite};
+use ferrex_presentation::connection_lifecycle::ConnectionFailure;
 use ferrex_remote_core::{party::PartyMedia, wire::Text};
 use futures::{
     StreamExt,
@@ -50,18 +64,21 @@ use uuid::Uuid;
 use crate::{
     activity::{Activity, activity, contradictions},
     common::messages::{ContentTaskAuthority, DomainMessage},
+    connection,
     domains::{
         library::{
             series::{self, SeriesStatus},
             startup,
         },
-        player::messages::PlayerMessage,
+        player::{self, messages::PlayerMessage},
         ui::{
+            channels::authoring::personal::commands::directory_tests::directory_capabilities,
+            feedback_ui::alerts,
             home_rows::{
                 actions::{self, Action},
                 runtime::layout::{
                     self,
-                    tests::{self as home, AnsweringServer},
+                    tests::{self as home, Answer, AnsweringServer},
                 },
             },
             library_ui::{
@@ -70,7 +87,7 @@ use crate::{
             },
             menu::{MenuButton, PosterMenuMessage},
             messages::UiMessage,
-            playback_ui::{PlaybackMessage, ordinary},
+            playback_ui::{PlaybackMessage, orders, ordinary},
             shell_ui::{Scope, UiShellMessage, navigation},
             tabs::{TabId, TabState},
             types::ViewState,
@@ -179,7 +196,9 @@ struct App {
     handled: Vec<&'static str>,
     /// What this screen said of itself that cannot be true together.
     contradictions: Vec<String>,
-    _server: AnsweringServer,
+    /// The server admits each title first, and hears how it goes.
+    reports: bool,
+    server: AnsweringServer,
 }
 
 fn reference(id: MediaID) -> Option<Media> {
@@ -197,8 +216,94 @@ fn reference(id: MediaID) -> Option<Media> {
     }
 }
 
+/// What a server knows that keeps account of what plays.
+#[derive(Default)]
+struct Account {
+    device: OnceLock<Uuid>,
+    /// Each command to begin a title, as often as it came.
+    begins: Mutex<Vec<(Uuid, MediaID)>>,
+    /// The titles that were played to their end.
+    ends: Mutex<Vec<MediaID>>,
+}
+
+impl Account {
+    fn answer(&self, line: &str, body: &[u8]) -> Answer {
+        let key = |media: MediaID| CanonicalMediaKey::Episode {
+            provider: CanonicalProvider::Tmdb,
+            series_id: 1,
+            season_number: 1,
+            episode_number: if media == MediaID::Episode(FIRST) {
+                1
+            } else {
+                2
+            },
+        };
+        let data = if line.contains("/channels/capabilities ") {
+            serde_json::to_value(directory_capabilities())
+        } else if line.contains("/watch/global/query ") {
+            let asked: GlobalWatchQuery = serde_json::from_slice(body).unwrap();
+            let items =
+                asked.media_ids.into_iter().map(|media_id| GlobalWatchItem {
+                    media_id,
+                    canonical_media_key: key(media_id),
+                    is_watched: false,
+                    completion_count: 0,
+                    revision: 1,
+                    last_completed_at: None,
+                });
+            serde_json::to_value(GlobalWatchResponse {
+                version: GLOBAL_WATCH_VERSION,
+                items: items.collect(),
+                watch_revision: 1,
+            })
+        } else if line.contains("/observations") {
+            let asked: OrdinaryViewingObservationRequest =
+                serde_json::from_slice(body).unwrap();
+            let ended = asked.terminal == OrdinaryViewingTerminal::Eof;
+            if ended {
+                self.ends.lock().unwrap().push(asked.binding.media_id);
+            }
+            serde_json::to_value(OrdinaryViewingReceipt {
+                command_id: asked.command_id,
+                viewing_id: asked.binding.viewing_id,
+                accepted_event_sequence: asked.event_sequence,
+                viewing_revision: asked.expected_viewing_revision + 1,
+                ordinary_watch_revision: 1,
+                global_watch_revision: 1,
+                completion_applied: ended,
+                playback_closed: asked.terminal
+                    != OrdinaryViewingTerminal::Heartbeat,
+            })
+        } else if line.contains("/watch/viewings") {
+            let asked: BeginOrdinaryViewingRequest =
+                serde_json::from_slice(body).unwrap();
+            let mut begins = self.begins.lock().unwrap();
+            begins.push((asked.command_id, asked.media_id));
+            // The same command gets the same answer.
+            let id = asked.command_id.as_u128();
+            serde_json::to_value(OrdinaryViewingBinding {
+                version: 1,
+                viewing_id: Uuid::from_u128(id ^ 1),
+                media_id: asked.media_id,
+                canonical_media_key: key(asked.media_id),
+                device_id: *self.device.get().unwrap(),
+                delivery_id: Uuid::from_u128(id ^ 2),
+                server_generation: 1,
+                revision: 1,
+                progress_policy: ChannelProgressPolicy::Ordinary,
+            })
+        } else if line.contains("/ticket ") {
+            Ok(serde_json::json!({"access_token": "ticket", "expires_in": 900}))
+        } else {
+            return answer(line, body);
+        };
+        let data = serde_json::to_vec(&ApiResponse::success(data.unwrap()));
+        Some(("application/json", data.unwrap()))
+    }
+}
+
 /// The server knows one library, with one series of two episodes.
-fn answer(line: &str, body: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+fn answer(line: &str, body: &[u8]) -> Answer {
     if line.contains("/libraries ") {
         let mut library =
             Library::new("Series".into(), LibraryType::Series, vec![]);
@@ -251,6 +356,28 @@ impl App {
     /// The desktop on Home, once its own startup has read which libraries
     /// there are. It holds no title but those that `series_held` adds.
     async fn launch(series_held: bool) -> Self {
+        Self::launch_on(series_held, answer).await
+    }
+
+    /// The same with a server that keeps account of what plays.
+    async fn launch_reporting() -> (Self, Arc<Account>) {
+        let account = Arc::new(Account::default());
+        let server = account.clone();
+        let mut app =
+            Self::launch_on(true, move |line, body| server.answer(line, body))
+                .await;
+        let login = crate::infra::preset_stubs::StubAuthService::new();
+        let device = login.current_device_id().await.unwrap();
+        account.device.set(device).unwrap();
+        app.state.domains.auth.state.auth_service = Arc::new(login);
+        app.reports = true;
+        (app, account)
+    }
+
+    async fn launch_on(
+        series_held: bool,
+        answer: impl Fn(&str, &[u8]) -> Answer + Send + Sync + 'static,
+    ) -> Self {
         let (mut state, server) = home::fixture_answering(
             |wire| {
                 let item = &mut wire.rows[0].items[2];
@@ -286,7 +413,8 @@ impl App {
             started: vec![],
             handled: vec![],
             contradictions: vec![],
-            _server: server,
+            reports: false,
+            server,
         };
         // What the connection says once this device may read them.
         let startup = startup::Message::AccessChanged;
@@ -475,7 +603,14 @@ impl App {
         match message {
             DomainMessage::Ui(UiMessage::Playback(
                 PlaybackMessage::Ordinary(ordinary::Message::Start(start)),
-            )) => self.play(start),
+            )) if !self.reports => self.play(start),
+            DomainMessage::Player(PlayerMessage::StreamSourceResolved {
+                attempt,
+                result,
+            }) if self.reports => match result {
+                Ok(source) => self.open(attempt, source),
+                Err(refusal) => panic!("no source: {}", refusal.message),
+            },
             message => self.send(message),
         }
     }
@@ -486,9 +621,26 @@ impl App {
         if start.attempt != player.playback_attempt {
             return;
         }
-        let id = start.media.media_id;
-        player.current_media_id = Some(id);
+        player.current_media_id = Some(start.media.media_id);
         player.current_media = Some(start.media);
+        self.show(None);
+    }
+
+    /// In place of the decoder, for a title that the server has admitted.
+    fn open(&mut self, attempt: u64, source: PlaybackSource) {
+        let player = &mut self.state.domains.player.state;
+        if player.pending_source_attempt != Some(attempt) {
+            return;
+        }
+        player.pending_source_attempt = None;
+        player.is_resolving_stream_url = false;
+        player.set_playback_source(source);
+        self.show(Some(EventSequence::FIRST));
+    }
+
+    /// The first picture of the title. A decoder counts what it reports.
+    fn show(&mut self, event: Option<EventSequence>) {
+        let player = &mut self.state.domains.player.state;
         player.playback_generation = player.playback_generation.next().unwrap();
         let mut snapshot = PlaybackSnapshot::new(
             player.playback_generation,
@@ -496,10 +648,48 @@ impl App {
             PlaybackCapabilities::default(),
         );
         snapshot.state = PlaybackState::Playing;
+        snapshot.last_sequence = event;
+        snapshot.last_position_sequence = event;
+        snapshot.first_playing_position = event.map(|sequence| {
+            let position = snapshot.position;
+            PlaybackPositionObservation { sequence, position }
+        });
         player.test_snapshot = Some(snapshot);
+        let id = player.current_media_id.unwrap();
         self.state.domains.ui.state.view = ViewState::Player;
         self.started.push(id);
         self.send(DomainMessage::Player(PlayerMessage::ShowControls));
+    }
+
+    /// Nobody answers any more, which the connection notices by itself.
+    fn lose_the_server(&mut self) {
+        self.server.away(true);
+        let lost = Err(ConnectionFailure::Network);
+        let task = connection::testing::reverify(&mut self.state, lost);
+        self.watch(task);
+        assert!(self.state.connection.away());
+    }
+
+    fn find_the_server(&mut self) {
+        self.server.away(false);
+        let access = self.state.content_access.as_deref().cloned().unwrap();
+        let task = connection::testing::reverify(&mut self.state, Ok(access));
+        self.watch(task);
+        assert!(self.state.connection.network_actions());
+    }
+
+    /// What this screen tells the viewer without being asked.
+    fn says(&self) -> Vec<&str> {
+        let news = &self.state.domains.ui.state.toast_manager;
+        let mut said: Vec<_> =
+            news.toasts.iter().map(|t| t.message.as_str()).collect();
+        if alerts::count(&self.state) > 0 {
+            said.push("a sign for warnings");
+        }
+        if self.state.ordinary_playback.retry_available() {
+            said.push("a sign for playback");
+        }
+        said
     }
 
     /// Runs the application until `done`, and then until it is quiet. Whether
@@ -535,10 +725,11 @@ impl App {
         let snapshot = player.test_snapshot.as_mut().unwrap();
         snapshot.state = PlaybackState::Ended;
         snapshot.end_reason = Some(EndReason::Eof);
+        snapshot.last_sequence = snapshot.last_sequence.and_then(|s| s.next());
         let ended = PlayerMessage::PlaybackEnded {
             attempt,
             generation: snapshot.generation,
-            sequence: 0,
+            sequence: snapshot.last_sequence.map_or(0, |s| s.get()),
         };
         player.pending_eof = Some((attempt, snapshot.clone()));
         self.send(DomainMessage::Player(ended));
@@ -711,6 +902,59 @@ async fn an_episode_plays_the_same_wherever_it_is_started() {
         .collect()
         .await;
     assert!(failed.is_empty(), "failed:\n{}", failed.join("\n"));
+}
+
+/// The server restarts while an episode plays or just as it ends. So it hears
+/// late of the end, and admits the next episode only after that. Until then
+/// the viewer learns what the player waits for, and has nothing to do.
+#[tokio::test]
+async fn the_next_episode_follows_when_the_server_restarts() {
+    let first = MediaID::Episode(FIRST);
+    let second = MediaID::Episode(SECOND);
+    let loads = |app: &App| player::view::starts_soon(&app.state);
+    for noticed in [true, false] {
+        let (mut app, account) = App::launch_reporting().await;
+        app.press(StartFrom::EpisodePage);
+        app.run_until(|app| app.series_is_here() && orders::owns(&app.state))
+            .await
+            .unwrap();
+        assert_eq!(app.started, [first], "{:?}", app.handled);
+        assert!(orders::owns(&app.state), "the queue goes on by itself");
+
+        if noticed {
+            // It plays on, so this is nobody's business.
+            app.lose_the_server();
+            app.run_until(|_| true).await.unwrap();
+            assert!(app.says().is_empty(), "{:?}", app.says());
+            assert!(!loads(&app));
+        } else {
+            app.server.away(true);
+        }
+        app.reach_the_end();
+        app.run_until(|_| true).await.unwrap();
+        if !noticed {
+            app.lose_the_server();
+        }
+        // More than one attempt passes.
+        app.run_until(|app| !app.says().is_empty()).await.unwrap();
+        assert_eq!(app.says(), ["Waiting for the server…"]);
+        assert!(loads(&app), "the picture stays black");
+        assert_eq!(app.started, [first]);
+        assert!(!app.left_the_player());
+
+        app.find_the_server();
+        app.run_until(|app| app.started.len() > 1).await.unwrap();
+        assert_eq!(app.started, [first, second], "{:?}", app.handled);
+        assert!(app.says().is_empty(), "{:?}", app.says());
+        assert!(orders::owns(&app.state), "the queue goes on");
+
+        // Each of them began once, and the end counts once.
+        let mut begins = account.begins.lock().unwrap().clone();
+        begins.dedup();
+        let begun: Vec<_> = begins.iter().map(|(_, media)| *media).collect();
+        assert_eq!(begun, [first, second]);
+        assert_eq!(*account.ends.lock().unwrap(), [first]);
+    }
 }
 
 /// Stop once and a persistent preference both hold the same ordinary

@@ -71,6 +71,18 @@ fn map_query_with_status(error: anyhow::Error) -> RepositoryError {
     }
 }
 
+/// The same, and whether there was an answer at all.
+fn map_answer(error: anyhow::Error) -> RepositoryError {
+    let lost = error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|error| !error.is_builder() && !error.is_decode());
+    if lost {
+        RepositoryError::Unanswered(error.to_string())
+    } else {
+        map_query_with_status(error)
+    }
+}
+
 // Preserve the distinction between transport, HTTP, and invalid artwork.
 // A URL or a server error body must not escape into image logs.
 fn map_image_error(error: anyhow::Error) -> RepositoryError {
@@ -1841,10 +1853,7 @@ impl ApiService for ApiClientAdapter {
         media_id: &str,
     ) -> RepositoryResult<crate::services::api::PlaybackTicket> {
         let path = replace_param(v1::stream::PLAYBACK_TICKET, "{id}", media_id);
-        self.client
-            .get(&path)
-            .await
-            .map_err(map_collection_query_error)
+        self.client.get(&path).await.map_err(map_answer)
     }
 
     async fn send_film_request(

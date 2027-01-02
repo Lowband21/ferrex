@@ -952,6 +952,7 @@ async fn play_uses_the_servers_completion_threshold_for_a_saved_start() {
     let intent::Outcome::Launch(id, decision) = intent::activate(
         &mut state,
         intent::Request::Media(media, StartRequest::Saved),
+        false,
     ) else {
         panic!("a verified 96% bookmark should still resume");
     };
@@ -1126,6 +1127,7 @@ async fn desktop_start_decisions_match_every_play_intent_fixture() {
         let outcome = intent::activate(
             &mut state,
             intent::Request::Media(id, request.start),
+            false,
         );
         match (outcome, expected.effects.as_slice(), expected.view) {
             (

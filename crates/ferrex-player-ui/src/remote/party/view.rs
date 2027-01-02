@@ -1262,7 +1262,9 @@ pub(in crate::remote) fn indicator<'a>(
     if v.browsing {
         return content;
     }
-    let important = v.reconnecting || room.waiting;
+    // A film that goes on needs no word about the connection.
+    let important =
+        room.waiting || v.reconnecting && restart::stands_still(state);
     if !important && !p.controls {
         return content;
     }

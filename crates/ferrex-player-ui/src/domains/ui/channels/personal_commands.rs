@@ -1441,7 +1441,7 @@ fn global(item: watch::GlobalWatchItem) -> GlobalItem {
 }
 
 #[cfg(test)]
-mod directory_tests {
+pub(crate) mod directory_tests {
     use super::*;
     use ferrex_player_api::{
         ApiClient,
@@ -1756,7 +1756,7 @@ mod directory_tests {
         } if channels.len() == 20));
     }
 
-    fn directory_capabilities() -> wire::ChannelCapabilities {
+    pub(crate) fn directory_capabilities() -> wire::ChannelCapabilities {
         wire::ChannelCapabilities {
             personal_channels: Some(wire::PersonalChannelsCapability {
                 version: 1,

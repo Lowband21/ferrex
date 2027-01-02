@@ -410,6 +410,41 @@ async fn playback_stays_as_it_is_when_nothing_is_better() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_film_waits_for_a_server_that_restarts() {
+    let lost = || RepositoryError::Unanswered("connection refused".into());
+    let says = |status| RepositoryError::HttpStatus {
+        status,
+        detail: String::new(),
+    };
+    let api = api();
+    let begun = tokio::time::Instant::now();
+    api.lose_playback_tickets([lost(), lost(), says(502), says(503)]);
+    let source = opened(&api, plays(Some("a"), json!([]))).await.unwrap();
+    // The server says how to play it once it is back.
+    assert_eq!(source.uri().as_str(), stream("a"));
+    assert_eq!(begun.elapsed().as_secs(), 1 + 2 + 4 + 5);
+
+    // It decides about these, so nobody waits.
+    for error in [says(401), says(403), says(404), says(501)] {
+        let begun = tokio::time::Instant::now();
+        let expired =
+            matches!(&error, RepositoryError::HttpStatus { status: 401, .. });
+        api.lose_playback_tickets([error]);
+        let refusal = opened(&api, plays(None, json!([]))).await.unwrap_err();
+        assert_eq!(begun.elapsed(), Duration::ZERO);
+        assert_eq!(refusal.message == EXPIRED, expired);
+    }
+
+    // It does not come back.
+    let begun = tokio::time::Instant::now();
+    api.lose_playback_tickets(std::iter::repeat_with(lost).take(100));
+    let refusal = opened(&api, plays(None, json!([]))).await.unwrap_err();
+    assert!(refusal.message.contains("Check your connection"));
+    let waited = begun.elapsed();
+    assert!(waited >= PATIENCE && waited < PATIENCE * 2, "{waited:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn what_mpv_is_not_admitted_to_does_not_play() {
     let api = api();
     let source = opened(&api, plays(None, json!([]))).await.unwrap();

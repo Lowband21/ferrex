@@ -159,7 +159,8 @@ pub fn playback_status_overlay(
     playback_status_overlay_at_scale(status, 1.0)
 }
 
-fn playback_status_overlay_at_scale(
+/// The same for an interface drawn at `scale`.
+pub fn playback_status_overlay_at_scale(
     status: PlaybackSurfaceStatus,
     scale: f32,
 ) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {

@@ -216,7 +216,12 @@ pub(in super::super) fn update(
         Guide(key, result) => station.receive(key, result),
         Receipt(key, answer) => return received(state, key, answer),
         Display(key, answer) => display_received(state, key, answer),
-        RetryControl => return send(state),
+        RetryControl => {
+            if let Some(live) = &mut state.orders.station.live {
+                live.failure = None;
+            }
+            return send(state);
+        }
         Arrived(key, result) => return arrive(state, key, result),
         Back => {
             station.screen = None;

@@ -270,20 +270,27 @@ pub(super) fn start_from(
     // Every Play activation asks the shared controller first: the launch gate
     // (D8), the explicit-position refusal and the start decision come from Rust
     // before any host side effect.
+    let queued = matches!(point, super::start::Point::Queue { .. });
     let activation = match super::intent::Request::of(&message) {
         None => None,
-        Some(request) => match super::intent::activate(state, request) {
-            super::intent::Outcome::Launch(_, decision) => Some(Ok(decision)),
-            super::intent::Outcome::Pending(task) => Some(Err(task)),
-            super::intent::Outcome::Refused(copy) => {
-                state.domains.ui.state.error_message = Some(copy);
-                return DomainUpdateResult::task(Task::none());
+        Some(request) => {
+            match super::intent::activate(state, request, queued) {
+                super::intent::Outcome::Launch(_, decision) => {
+                    Some(Ok(decision))
+                }
+                super::intent::Outcome::Pending(task) => Some(Err(task)),
+                super::intent::Outcome::Refused(copy) => {
+                    state.domains.ui.state.error_message = Some(copy);
+                    return DomainUpdateResult::task(Task::none());
+                }
+                super::intent::Outcome::Unavailable => {
+                    return unavailable(state);
+                }
+                super::intent::Outcome::Dropped => {
+                    return DomainUpdateResult::task(Task::none());
+                }
             }
-            super::intent::Outcome::Unavailable => return unavailable(state),
-            super::intent::Outcome::Dropped => {
-                return DomainUpdateResult::task(Task::none());
-            }
-        },
+        }
     };
     let ordinary = matches!(
         &message,

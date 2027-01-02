@@ -245,6 +245,18 @@ impl ConnectionHost {
         self.view.as_ref().is_some_and(|view| view.network_actions)
     }
 
+    /// The session holds, and only the server is out of reach for now.
+    pub(crate) fn away(&self) -> bool {
+        matches!(
+            self.state(),
+            Some(ConnectionState::Unavailable {
+                authority: Some(_),
+                cached: true,
+                ..
+            })
+        )
+    }
+
     /// The setup status the lifecycle's last answered probe read, for the
     /// login flow (D6: one reachability check, the lifecycle's).
     pub fn setup_status(&self) -> Option<&ferrex_player_api::SetupStatus> {
@@ -700,6 +712,20 @@ pub fn step(state: &mut State, event: ConnectionEvent) -> DomainUpdateResult {
     step_at(state, event, crate::host_now())
 }
 
+/// Something waits for a server that is away. Look for it now, instead of
+/// after the pause between two checks.
+pub(crate) fn hurry(state: &mut State) -> Task<DomainMessage> {
+    if !state.connection.away() {
+        return Task::none();
+    }
+    let result = step(state, ConnectionEvent::NetworkAvailable);
+    let events = result
+        .events
+        .into_iter()
+        .map(|event| Task::done(DomainMessage::Event(event)));
+    Task::batch(std::iter::once(result.task).chain(events))
+}
+
 fn step_at(
     state: &mut State,
     event: ConnectionEvent,
@@ -976,6 +1002,8 @@ fn resumed() -> Task<DomainMessage> {
 /// equal one is a no-op that keeps the user's page; a new corpus revision is
 /// read back), and the reads on screen are refreshed: the watch cache a
 /// detail page's progress shows, the personal shelves and the library index.
+/// Playback reports without an answer are sent again at once, and so is what a
+/// page could not read meanwhile.
 fn restored(state: &mut State, authority: Authority) -> DomainUpdateResult {
     state.connection.authority = Some(authority);
     // The reads below capture the receipt: the restored one, not the
@@ -989,6 +1017,8 @@ fn restored(state: &mut State, authority: Authority) -> DomainUpdateResult {
     DomainUpdateResult::task(Task::batch([
         resumed(),
         bind,
+        crate::domains::ui::feedback_ui::alerts::read_again(state),
+        crate::domains::ui::playback_ui::ordinary::server_answers(state),
         crate::domains::ui::playback_ui::ordinary::read_after_invalidation(
             state,
         ),

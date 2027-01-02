@@ -616,6 +616,7 @@ pub fn update(
     if !applied && state.domains.ui.state.channels.upcoming_applied {
         state.domains.ui.state.toast_manager.success("Upcoming changes applied to this session. The saved channel program is unchanged.");
     }
+    tasks.push(crate::remote::explain_wait(state));
     crate::domains::ui::feedback_ui::alerts::reconcile(state);
     crate::domains::ui::shell_ui::tenfoot::synchronize_controller(state);
     let generation = state.focus.input_generation();

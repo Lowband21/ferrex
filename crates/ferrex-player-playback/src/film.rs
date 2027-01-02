@@ -17,6 +17,7 @@ use ferrex_client_core::playback::{
     FilmSubtitleSource, FilmTrouble, FilmVideoSupport,
 };
 use ferrex_player_api::services::api::{ApiService, FilmReply, PlaybackTicket};
+use ferrex_player_foundation::repository::RepositoryError;
 use log::{info, warn};
 use std::{
     collections::HashMap,
@@ -51,6 +52,10 @@ const SIZES: [(u32, u32); 5] = [
 /// next film starts from there. It is forgotten with the process, because the
 /// computer may only have been busy.
 static LARGEST: AtomicUsize = AtomicUsize::new(0);
+
+/// So long does playback wait for a server that is away. One that restarts is
+/// back within a minute or so.
+pub const PATIENCE: Duration = Duration::from_secs(120);
 
 /// What the viewer has to do about a login that has run out.
 const EXPIRED: &str =
@@ -163,6 +168,14 @@ pub(crate) struct Settling {
     task: AbortHandle,
 }
 
+/// The server gave no access to a file.
+struct NoTicket {
+    /// For the viewer.
+    message: String,
+    /// It did not decide about it. Asking again can help.
+    passes: bool,
+}
+
 /// What came back from the server, and what the viewer had chosen by then.
 struct Reply {
     reply: Option<FilmReply>,
@@ -225,8 +238,7 @@ pub(crate) async fn open(
         together: AtomicBool::new(together),
         fastest: AtomicU64::new(0),
     });
-    let reply = async { Ok(film.ask(position, &languages).await) };
-    let (ticket, reply) = tokio::try_join!(film.ticket(), reply)?;
+    let (ticket, reply) = film.admitted(position, &languages).await?;
     let open = match film.read(reply, true) {
         Asked::Play { open, .. } => open,
         Asked::Unplayable(message) => {
@@ -580,15 +592,39 @@ impl Film {
         milliseconds(at.saturating_duration_since(self.since))
     }
 
-    async fn ticket(&self) -> Result<PlaybackTicket, String> {
+    /// Access to the film, and how to play it. A server that is away for a
+    /// moment gets asked for both again.
+    async fn admitted(
+        &self,
+        position: Duration,
+        languages: &FilmLanguages,
+    ) -> Result<(PlaybackTicket, Reply), String> {
+        let end = tokio::time::Instant::now() + PATIENCE;
+        let mut pause = 1;
+        loop {
+            let reply = async { Ok(self.ask(position, languages).await) };
+            match tokio::try_join!(self.ticket(), reply) {
+                Ok(answers) => return Ok(answers),
+                Err(NoTicket { passes: true, .. })
+                    if tokio::time::Instant::now() < end => {}
+                Err(refused) => return Err(refused.message),
+            }
+            sleep(Duration::from_secs(pause)).await;
+            pause = (pause * 2).min(5);
+        }
+    }
+
+    async fn ticket(&self) -> Result<PlaybackTicket, NoTicket> {
         let ticket = self.api.fetch_playback_ticket(&self.media).await;
         ticket.map_err(|error| {
-            let error = error.to_string();
             warn!(
                 "Failed to authorize playback stream: {}",
-                redact_playback_url(&error)
+                redact_playback_url(&error.to_string())
             );
-            ticket_failure_message(&error)
+            NoTicket {
+                message: ticket_failure_message(&error),
+                passes: passes(&error),
+            }
         })
     }
 
@@ -759,8 +795,8 @@ impl Film {
                     }
                     return Verdict::GiveUp(Some(message));
                 }
-                (Err(message), Asked::Refused) => {
-                    return Verdict::GiveUp(Some(message));
+                (Err(refused), Asked::Refused) => {
+                    return Verdict::GiveUp(Some(refused.message));
                 }
                 (_, Asked::Refused) => return Verdict::GiveUp(said),
                 (Ok(_), Asked::Play { open, same })
@@ -790,7 +826,8 @@ impl Film {
                 }
                 _ if optional => return Verdict::GiveUp(None),
                 (ticket, _) => {
-                    said = ticket.err().filter(|message| message == EXPIRED);
+                    let refused = ticket.err().map(|refused| refused.message);
+                    said = refused.filter(|message| message == EXPIRED);
                     trouble = Some(FilmTrouble::Network);
                 }
             }
@@ -1012,9 +1049,21 @@ fn complaint(trouble: &FilmTrouble) -> Option<String> {
     Some(sentence.into())
 }
 
-fn ticket_failure_message(error: &str) -> String {
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("unauthorized")
+/// The server is away or starting, or cannot answer just now.
+fn passes(error: &RepositoryError) -> bool {
+    match error {
+        RepositoryError::Unanswered(_) => true,
+        RepositoryError::HttpStatus { status, .. } => {
+            matches!(status, 408 | 425 | 429 | 500 | 502..=599)
+        }
+        _ => false,
+    }
+}
+
+fn ticket_failure_message(error: &RepositoryError) -> String {
+    let lower = error.to_string().to_ascii_lowercase();
+    if matches!(error, RepositoryError::HttpStatus { status: 401, .. })
+        || lower.contains("unauthorized")
         || lower.contains("please login")
         || lower.contains("login again")
         || lower.contains("token refresh")
