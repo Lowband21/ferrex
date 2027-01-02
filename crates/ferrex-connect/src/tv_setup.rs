@@ -135,10 +135,20 @@ impl SetupInvite {
         ensure!(
             self.addresses.iter().all(|a| a.port() != 0
                 && !a.ip().is_unspecified()
-                && !a.ip().is_multicast()),
+                && !a.ip().is_multicast()
+                && !is_broadcast(a.ip())),
             "invalid TV address"
         );
         Ok(())
+    }
+}
+
+/// Whether `ip` is the IPv4 broadcast address, plain or IPv4-mapped in IPv6.
+/// A phone cannot dial broadcast to reach the one TV that showed the invite.
+fn is_broadcast(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_broadcast(),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(|v4| v4.is_broadcast()),
     }
 }
 
