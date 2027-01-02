@@ -154,6 +154,7 @@ mod tests {
                 code: -8,
                 description: "",
             }),
+            received_at: std::time::Instant::now(),
         }
     }
 

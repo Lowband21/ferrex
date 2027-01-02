@@ -682,6 +682,7 @@ pub(crate) mod tests {
             kind: ferrex_player_mpv::MpvRequestKind::GetProperty,
             cancellation_requested: false,
             result: Ok(Some(MpvNode::String("no".into()))),
+            received_at: std::time::Instant::now(),
         }));
         let witness = adapter
             .take_companion_control(correlation)
@@ -725,6 +726,7 @@ pub(crate) mod tests {
                 },
                 cancellation_requested: false,
                 result: Ok(Some(MpvNode::Double(59.99))),
+                received_at: std::time::Instant::now(),
             }));
             let witness = adapter.take_companion_control(correlation).unwrap();
             if valid_kind {
@@ -768,6 +770,7 @@ pub(crate) mod tests {
             kind: ferrex_player_mpv::MpvRequestKind::GetProperty,
             cancellation_requested: false,
             result: Ok(Some(MpvNode::Double(59.99))),
+            received_at: std::time::Instant::now(),
         }));
         adapter.handle_event(MpvEvent::PropertyChanged(MpvPropertyChange {
             id: MpvObservationId::new(2),
@@ -887,12 +890,12 @@ pub(crate) mod tests {
             let (query, value) = match action {
                 NativeAction::Volume(_) => {
                     probe.queried(Query::Volume, MpvRequestId::new(2));
-                    assert_eq!(probe.advance(&MpvAsyncReply {id:MpvRequestId::new(2),kind:ferrex_player_mpv::MpvRequestKind::GetProperty,cancellation_requested:false,result:Ok(Some(MpvNode::Double(50.0)))},Instant::now()),PropertyStep::Query(Query::Muted));
+                    assert_eq!(probe.advance(&MpvAsyncReply {id:MpvRequestId::new(2),kind:ferrex_player_mpv::MpvRequestKind::GetProperty,cancellation_requested:false,result:Ok(Some(MpvNode::Double(50.0))), received_at: std::time::Instant::now(),},Instant::now()),PropertyStep::Query(Query::Muted));
                     (Query::Muted, MpvNode::Bool(true))
                 }
                 NativeAction::Muted(_) => {
                     probe.queried(Query::Muted, MpvRequestId::new(2));
-                    assert_eq!(probe.advance(&MpvAsyncReply {id:MpvRequestId::new(2),kind:ferrex_player_mpv::MpvRequestKind::GetProperty,cancellation_requested:false,result:Ok(Some(MpvNode::Bool(true)))},Instant::now()),PropertyStep::Query(Query::Volume));
+                    assert_eq!(probe.advance(&MpvAsyncReply {id:MpvRequestId::new(2),kind:ferrex_player_mpv::MpvRequestKind::GetProperty,cancellation_requested:false,result:Ok(Some(MpvNode::Bool(true))), received_at: std::time::Instant::now(),},Instant::now()),PropertyStep::Query(Query::Volume));
                     (Query::Volume, MpvNode::Double(50.0))
                 }
                 NativeAction::Audio(_) => (Query::Audio, MpvNode::Int(1)),
@@ -911,6 +914,7 @@ pub(crate) mod tests {
                 kind: ferrex_player_mpv::MpvRequestKind::GetProperty,
                 cancellation_requested: false,
                 result: Ok(Some(value)),
+                received_at: std::time::Instant::now(),
             }));
             let witness = adapter
                 .take_companion_control(correlation)
@@ -931,6 +935,7 @@ pub(crate) mod tests {
             kind: ferrex_player_mpv::MpvRequestKind::SetProperty,
             cancellation_requested: false,
             result: Ok(None),
+            received_at: std::time::Instant::now(),
         })
     }
     #[test]
@@ -987,6 +992,7 @@ pub(crate) mod tests {
             kind: ferrex_player_mpv::MpvRequestKind::Command,
             cancellation_requested: true,
             result: Ok(None),
+            received_at: std::time::Instant::now(),
         }));
         assert!(
             !adapter.companion_requests_quiescent(),
@@ -1005,6 +1011,7 @@ pub(crate) mod tests {
             kind: ferrex_player_mpv::MpvRequestKind::GetProperty,
             cancellation_requested: false,
             result: Ok(Some(MpvNode::Double(60.0))),
+            received_at: std::time::Instant::now(),
         }));
         assert!(adapter.companion_requests_quiescent());
         assert!(adapter.companion_control_result.is_none());
@@ -1024,6 +1031,7 @@ pub(crate) mod tests {
             kind: ferrex_player_mpv::MpvRequestKind::Command,
             cancellation_requested: false,
             result: Ok(None),
+            received_at: std::time::Instant::now(),
         }));
         adapter.handle_event(MpvEvent::QueueOverflow);
         adapter.handle_event(MpvEvent::Shutdown);

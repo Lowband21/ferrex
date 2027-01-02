@@ -118,6 +118,7 @@ mod tests {
             kind,
             cancellation_requested: false,
             result: Ok(value),
+            received_at: std::time::Instant::now(),
         }
     }
     #[test]

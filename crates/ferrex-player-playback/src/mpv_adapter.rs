@@ -45,6 +45,13 @@ mod stereo_analysis;
     target_os = "linux"
 ))]
 mod audio_only_tests;
+#[cfg(all(
+    test,
+    feature = "mpv",
+    feature = "test-support",
+    target_os = "linux"
+))]
+mod film_sound_tests;
 
 #[cfg(feature = "mpv-vulkan-composited")]
 use crate::vulkan_compositor::{
@@ -173,7 +180,10 @@ enum PendingAction {
     Stop,
     Seek,
     SeekPosition(MpvRequestId),
-    PositionSample(std::time::Instant),
+    PositionSample {
+        sent: std::time::Instant,
+        sound: bool,
+    },
     Spectrum,
     StereoAnalysis,
     Control(&'static str),
@@ -1902,21 +1912,34 @@ impl MpvPlaybackAdapter {
         self.mapper.story_position_ready(&self.snapshot)
     }
 
+    /// Where a film is, by its sound. mpv counts `time-pos` by the picture
+    /// that it hands over next, which is up to 50 ms before that picture is
+    /// due. Screens in one room that go by it are heard apart.
     pub(crate) fn request_position_sample(&mut self) {
         if self
             .pending
             .values()
-            .any(|p| matches!(p, PendingAction::PositionSample(_)))
+            .any(|p| matches!(p, PendingAction::PositionSample { .. }))
         {
             return;
         }
+        // Without a picture `time-pos` is the sound already. A film that
+        // stands still has only its picture.
+        self.query_position(
+            !self.snapshot.target.is_audio_only()
+                && self.snapshot.is_playing()
+                && self.snapshot.tracks.selected_audio.is_some(),
+        );
+    }
+
+    fn query_position(&mut self, sound: bool) {
+        let name = if sound { "audio-pts" } else { "time-pos" };
         let sent = std::time::Instant::now();
-        if let Ok(worker) = self.worker() {
-            if let Ok(id) =
-                worker.get_property_async("time-pos", MpvFormat::Double)
-            {
-                self.pending.insert(id, PendingAction::PositionSample(sent));
-            }
+        if let Ok(worker) = self.worker()
+            && let Ok(id) = worker.get_property_async(name, MpvFormat::Double)
+        {
+            self.pending
+                .insert(id, PendingAction::PositionSample { sent, sound });
         }
     }
 
@@ -2030,7 +2053,9 @@ impl MpvPlaybackAdapter {
                     );
                     return;
                 }
-                if let Some(PendingAction::PositionSample(sent)) = action {
+                if let Some(PendingAction::PositionSample { sent, sound }) =
+                    action
+                {
                     if let Some(position) = reply
                         .result
                         .as_ref()
@@ -2038,14 +2063,19 @@ impl MpvPlaybackAdapter {
                         .and_then(|node| node_nonnegative_f64(node.as_ref()))
                         .and_then(|p| Duration::try_from_secs_f64(p).ok())
                     {
-                        let elapsed = sent.elapsed();
+                        let taken =
+                            reply.received_at.saturating_duration_since(sent);
                         self.snapshot.native_sample =
                             Some(crate::contract::NativePositionSample {
                                 requested_at: sent,
                                 position,
-                                sampled_at: sent + elapsed / 2,
-                                uncertainty: elapsed / 2,
+                                sampled_at: sent + taken,
+                                uncertainty: taken / 2,
                             });
+                    } else if sound {
+                        // The sound starts after the picture or ends first.
+                        self.query_position(false);
+                        return;
                     }
                     // An outstanding probe from the previous source may have
                     // prevented the paused replacement's one-shot query.
@@ -2134,7 +2164,7 @@ impl MpvPlaybackAdapter {
                         self.finish_startup_diagnostics();
                     } else {
                         let operation = match action {
-                            Some(PendingAction::PositionSample(_)) => {
+                            Some(PendingAction::PositionSample { .. }) => {
                                 "sample position"
                             }
                             Some(
@@ -4880,6 +4910,7 @@ mod tests {
             kind: ferrex_player_mpv::MpvRequestKind::GetProperty,
             cancellation_requested: false,
             result: Ok(Some(MpvNode::Double(position))),
+            received_at: std::time::Instant::now(),
         }
     }
 

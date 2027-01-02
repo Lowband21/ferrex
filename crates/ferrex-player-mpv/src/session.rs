@@ -627,6 +627,9 @@ pub struct MpvAsyncReply {
     pub cancellation_requested: bool,
     /// Native result or copied command/property value.
     pub result: Result<Option<MpvNode>, MpvError>,
+    /// When mpv's answer reached the thread that owns it, and not when
+    /// somebody got round to reading it. mpv reads a property right before.
+    pub received_at: std::time::Instant,
 }
 
 /// Copied property observation event.
@@ -1557,6 +1560,7 @@ impl MpvSession {
             kind: pending.kind,
             cancellation_requested: pending.cancelled,
             result,
+            received_at: std::time::Instant::now(),
         }))
     }
 

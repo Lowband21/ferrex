@@ -103,7 +103,7 @@ fn open(
     )
 }
 
-fn until(
+pub(super) fn until(
     session: &mut PlaybackSession,
     what: &str,
     mut done: impl FnMut(&mut PlaybackSession) -> bool,
@@ -123,12 +123,12 @@ fn until(
     }
 }
 
-fn plays(session: &mut PlaybackSession) -> bool {
+pub(super) fn plays(session: &mut PlaybackSession) -> bool {
     session.snapshot().state == PlaybackState::Playing
         && session.snapshot().first_playing_position.is_some()
 }
 
-fn null_output() {
+pub(super) fn null_output() {
     assert_eq!(std::env::var("FERREX_TEST_NULL_OUTPUT").as_deref(), Ok("1"));
 }
 
