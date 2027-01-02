@@ -3,6 +3,8 @@
 mod edge;
 mod form;
 mod shown;
+mod status;
+pub use status::ScanStatus;
 
 pub use edge::{Edge, Frame};
 pub use form::{Draft, Field, Flag, KINDS, Row, Settings, name, time};
@@ -13,11 +15,13 @@ pub use shown::{
 
 use super::{About, Ask, Method, Request, Trouble};
 use ferrex_api_types::api::routes::v1::admin::playback_markers::{
-    FILE, LIBRARY,
+    FILE, LIBRARY, STATUS,
 };
 pub use ferrex_api_types::api::types::playback::markers::{
-    CueKind, EditMarkers, Evidence, MarkerChange, MarkerFile, MarkerLibrary,
-    MarkerMaintenance, MarkerMap, MarkerPolicy, MarkerReview, MarkerSeason,
+    CueKind, EditMarkers, Evidence, MarkerActive, MarkerChange, MarkerFailure,
+    MarkerFile, MarkerJobInfo, MarkerJobState, MarkerKind, MarkerLibrary,
+    MarkerMaintenance, MarkerMap, MarkerPolicy, MarkerReview, MarkerRun,
+    MarkerScope, MarkerSeason, MarkerStage, MarkerStatus, MarkerWorker,
     ReportedTiming, ScanMarkers, Segment, SegmentKind, Suggestion, TimingIssue,
 };
 use ferrex_model::playback::cues::{MAX_CUES, PlaybackCues};
@@ -26,7 +30,7 @@ use uuid::Uuid;
 #[cfg(test)]
 mod tests;
 
-/// Commands from the two Review hosts.
+/// Commands from the web and desktop consoles.
 #[derive(Debug, Clone)]
 #[allow(missing_docs)]
 pub enum Action {
@@ -37,6 +41,9 @@ pub enum Action {
     Next,
     Select(Uuid),
     Refresh,
+    Pause(bool),
+    Failures(bool),
+    RetryFailed,
     Toggle(Flag, bool),
     Type(Field, String),
     Audition(Field),
@@ -75,6 +82,7 @@ impl Action {
                 | Self::Next
                 | Self::Select(_)
                 | Self::Refresh
+                | Self::Failures(_)
         )
     }
 }
@@ -85,6 +93,7 @@ impl Action {
 struct Page {
     query: String,
     after: Option<Uuid>,
+    failed: bool,
 }
 
 impl Page {
@@ -96,6 +105,9 @@ impl Page {
         }
         if let Some(after) = self.after {
             params.push(format!("after={after}"));
+        }
+        if self.failed {
+            params.push("failed=true".to_owned());
         }
         if !params.is_empty() {
             path.push('?');
@@ -122,6 +134,7 @@ enum Pending {
 #[derive(Debug)]
 enum Confirmation {
     Library(ScanMarkers),
+    RetryFailed,
     Season {
         ticket: u64,
         file: MarkerFile,
@@ -146,7 +159,9 @@ struct Preview {
 #[derive(Default, Debug)]
 pub struct Editor {
     serial: u64,
+    poll: status::Poll,
     library: Option<Uuid>,
+    suspended: bool,
     series: bool,
     pending: Option<Pending>,
     confirm: Option<Confirmation>,
@@ -175,9 +190,31 @@ pub struct Editor {
 impl Editor {
     pub(crate) fn close(&mut self) {
         *self = Self {
+            poll: self.poll.reset(),
             serial: self.serial.wrapping_add(1),
             ..Self::default()
         };
+    }
+
+    /// Losing a library retires its requests immediately. Keep any unsaved
+    /// edits subject to the normal discard question before switching.
+    pub(crate) fn suspend(&mut self) {
+        if !self.modified {
+            self.close();
+        } else {
+            self.serial = self.serial.wrapping_add(1);
+            self.poll.cancel();
+            self.pending = None;
+            self.confirm = None;
+            self.edge = None;
+            self.preview = None;
+        }
+        self.suspended = true;
+    }
+
+    /// A later directory refresh must not silently select another library.
+    pub(crate) fn suspended(&self) -> bool {
+        self.suspended
     }
 
     pub(super) fn open(&mut self, library: Uuid, series: bool) -> Vec<Request> {
@@ -299,6 +336,7 @@ impl Editor {
         pending: Pending,
     ) -> Request {
         self.serial = self.serial.wrapping_add(1);
+        self.poll.cancel();
         self.pending = Some(pending);
         Request {
             ask: Ask::Review(self.serial, about),
@@ -442,6 +480,51 @@ impl Editor {
                     Pending::List(self.current.clone()),
                 )));
             }
+            Action::Pause(paused) => {
+                let Some(status) =
+                    self.page.as_ref().and_then(|p| p.status.as_ref())
+                else {
+                    return Ok(None);
+                };
+                if self.modified
+                    || self.selected.is_some()
+                    || status.policy.paused == paused
+                {
+                    return Ok(None);
+                }
+                return self
+                    .maintain(MarkerMaintenance::Pause { paused })
+                    .map(Some);
+            }
+            Action::RetryFailed => {
+                if !self.modified
+                    && self.selected.is_none()
+                    && self
+                        .page
+                        .as_ref()
+                        .is_some_and(|p| p.failed > 0 && p.status.is_some())
+                {
+                    self.confirm = Some(Confirmation::RetryFailed);
+                }
+            }
+            Action::Failures(enabled) => {
+                if enabled && !self.can_filter_failures() {
+                    return Ok(None);
+                }
+                // A failed file may be outside the current search or page.
+                let page = Page {
+                    failed: enabled,
+                    ..Default::default()
+                };
+                self.query.clear();
+                self.clear_form();
+                return Ok(Some(self.request(
+                    About::MarkerLibrary,
+                    page.path(library),
+                    None,
+                    Pending::List(page),
+                )));
+            }
             Action::Find | Action::Next => {
                 let more = matches!(action, Action::Next);
                 let query = self.query.trim().to_owned();
@@ -460,7 +543,11 @@ impl Editor {
                 } else {
                     None
                 };
-                let page = Page { query, after };
+                let page = Page {
+                    query,
+                    after,
+                    failed: self.current.failed,
+                };
                 self.clear_form();
                 return Ok(Some(self.request(
                     About::MarkerLibrary,
@@ -497,9 +584,13 @@ impl Editor {
                 if self.selected.is_none() && self.page.is_some() =>
             {
                 let policy = self.settings.read()?;
-                return self
-                    .maintain(MarkerMaintenance::Settings { policy })
-                    .map(Some);
+                let change =
+                    if self.page.as_ref().is_some_and(|p| p.status.is_some()) {
+                        MarkerMaintenance::Configure { policy }
+                    } else {
+                        MarkerMaintenance::Settings { policy }
+                    };
+                return self.maintain(change).map(Some);
             }
             Action::Season(
                 mode @ (ScanMarkers::Analyze | ScanMarkers::Cancel),
@@ -531,6 +622,11 @@ impl Editor {
                 self.confirm = Some(Confirmation::Library(mode));
             }
             Action::Confirm => match self.confirm.take() {
+                Some(Confirmation::RetryFailed) => {
+                    return self
+                        .maintain(MarkerMaintenance::RetryFailed)
+                        .map(Some);
+                }
                 Some(Confirmation::Library(mode)) => {
                     return self
                         .maintain(MarkerMaintenance::Scan {
@@ -664,7 +760,7 @@ impl Editor {
 
     fn failure(&mut self, error: Trouble) {
         if error.is_denied() {
-            self.close();
+            self.suspend();
         } else if error.status == Some(409) {
             self.file_conflict = self.review.is_some();
             self.preview = None;
@@ -729,7 +825,9 @@ impl Editor {
         } else if let Some(Pending::Maintenance(change)) = pending {
             self.notice = Some(
                 match change {
-                    MarkerMaintenance::Settings { .. } => {
+                    MarkerMaintenance::Pause{..} => "Scan setting saved. Your queue is preserved.",
+                    MarkerMaintenance::RetryFailed => "Retry requested for failed files. Other work stays in place.",
+                    MarkerMaintenance::Settings { .. } | MarkerMaintenance::Configure { .. } => {
                         self.modified = false;
                         "Settings saved for this library."
                     }
@@ -738,18 +836,19 @@ impl Editor {
                         ..
                     } => "Cancellation requested.",
                     MarkerMaintenance::Scan { .. } => {
-                        "Scan requested. Refresh to see progress."
+                        "Scan requested."
                     }
                     MarkerMaintenance::Season { mode: ScanMarkers::Cancel, .. } => {
                         "Season cancellation requested. Existing results stay in place."
                     }
                     MarkerMaintenance::Season { .. } => {
-                        "Season analysis requested. Refresh to see progress."
+                        "Season analysis requested."
                     }
                 }
                 .into(),
             );
         }
+        self.poll.received_page();
         self.settings = page.policy.clone().into();
         self.page = Some(page);
         let Some(selected) = &self.selected else {

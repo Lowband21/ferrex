@@ -127,6 +127,138 @@ pub struct MarkerSeason {
     pub estimated_read_bytes: u64,
 }
 
+/// Worker phases are observations, not a speculative percentage of one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerStage {
+    Reading,
+    Chapters,
+    Opening,
+    Credits,
+    Matching,
+    Saving,
+}
+
+/// A small vocabulary keeps diagnostic data independent of paths and decoder logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerFailure {
+    Source,
+    Changed,
+    Header,
+    Sidecar,
+    Decode,
+    Opening,
+    Credits,
+    Storage,
+    Timeout,
+    Unavailable,
+    Interrupted,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerKind {
+    Import,
+    Chapters,
+    Analyze,
+    Match,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerWorker {
+    Ready,
+    Playback,
+    Converting,
+    Testing,
+    OtherWork,
+    Storage,
+    Offline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerJobState {
+    Waiting,
+    Leased,
+    Retrying,
+    Indexing,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkerJobInfo {
+    pub file_id: Uuid,
+    pub kind: MarkerKind,
+    pub state: MarkerJobState,
+    pub attempts: u8,
+    pub issue: Option<MarkerFailure>,
+    pub delay_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkerActive {
+    pub file_id: Uuid,
+    pub name: String,
+    pub stage: MarkerStage,
+    pub elapsed_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerScope {
+    Library,
+    Season,
+    File,
+}
+
+/// The latest explicit request of each scope, independent of the file filter.
+/// A file which was cancelled or superseded never counts as a success.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkerRun {
+    /// Together with scope, identifies a request even if its counts repeat.
+    pub requested_at_us: i64,
+    pub scope: MarkerScope,
+    pub kind: MarkerKind,
+    pub total: u64,
+    pub completed: u64,
+    pub pending: u64,
+    pub failed: u64,
+    pub elapsed_secs: u64,
+    pub carried_over: bool,
+}
+
+/// A bounded poll. No catalog-wide pricing or file inspection is necessary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkerStatus {
+    pub library_id: Uuid,
+    pub policy: MarkerPolicy,
+    pub worker: MarkerWorker,
+    pub active: Option<MarkerActive>,
+    /// Present only when the maintenance window is closed.
+    pub opens_in_secs: Option<u64>,
+    /// Waiting includes freshly submitted and briefly yielded work.
+    pub waiting: u64,
+    pub leased: u64,
+    pub retrying: u64,
+    pub indexing: u64,
+    pub failed: u64,
+    pub next_retry_secs: Option<u64>,
+    pub oldest_secs: Option<u64>,
+    pub example_issue: Option<MarkerFailure>,
+    pub runs: Vec<MarkerRun>,
+    /// Visible jobs plus the current file, even when it is off this page.
+    pub jobs: Vec<MarkerJobInfo>,
+}
+
+impl MarkerStatus {
+    pub fn pending(&self) -> u64 {
+        self.waiting + self.leased + self.retrying + self.indexing
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkerFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +272,8 @@ pub struct MarkerFile {
     pub suggestions: u32,
     pub edited: bool,
     #[serde(default)]
+    pub analyzed: bool,
+    #[serde(default)]
     pub reported: bool,
     pub queued: bool,
     pub failed: bool,
@@ -147,6 +281,12 @@ pub struct MarkerFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkerLibrary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<MarkerStatus>,
+    #[serde(default)]
+    pub checked: u64,
+    #[serde(default)]
+    pub analyzed: u64,
     pub library_id: Uuid,
     pub policy: MarkerPolicy,
     pub files: Vec<MarkerFile>,
@@ -201,6 +341,16 @@ pub struct EditMarkers {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MarkerMaintenance {
+    /// Change only the pause switch. Never overwrite concurrent schedule edits.
+    Pause {
+        paused: bool,
+    },
+    RetryFailed,
+    /// Save scheduling and playback choices without changing the live pause.
+    Configure {
+        policy: MarkerPolicy,
+    },
+    /// Earlier consoles edit the pause switch on the settings form.
     Settings {
         policy: MarkerPolicy,
     },

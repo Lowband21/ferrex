@@ -80,7 +80,7 @@ A library needs at least one folder, unless [a source is connected](/operator/so
 ## Correct an opening or the end of a film
 
 To add an intro, set a finish point or mark a scene after the credits,
-[review the file’s playback markers](/operator/playback-markers/). You can
+open [Playback markers](/operator/playback-markers/) in the console. You can
 check chapters on an existing library without matching its titles again.
 
 ## How Ferrex chooses a title

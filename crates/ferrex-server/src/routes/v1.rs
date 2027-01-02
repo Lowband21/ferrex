@@ -941,6 +941,10 @@ pub(crate) fn admin_routes() -> Router<AppState> {
                 .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
         )
         .route(
+            v1::admin::playback_markers::STATUS,
+            get(admin_markers::status),
+        )
+        .route(
             v1::admin::playback_markers::FILE,
             get(admin_markers::file)
                 .post(admin_markers::edit)

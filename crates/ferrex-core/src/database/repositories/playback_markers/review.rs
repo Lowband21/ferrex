@@ -22,13 +22,26 @@ impl PlaybackMarkers {
         q: Option<&str>,
         after: Option<Uuid>,
     ) -> Result<MarkerLibrary> {
+        self.library_page(account, library_id, q, after, false)
+            .await
+    }
+
+    pub async fn library_page(
+        &self,
+        account: Uuid,
+        library_id: Uuid,
+        q: Option<&str>,
+        after: Option<Uuid>,
+        failed_only: bool,
+    ) -> Result<MarkerLibrary> {
         Self::validate_search(q)?;
         let rows = sqlx::query_file!(
             "src/database/repositories/playback_markers/files.sql",
             account,
             library_id,
             q,
-            after
+            after,
+            failed_only
         )
         .fetch_all(&self.pool)
         .await?;
@@ -82,6 +95,7 @@ impl PlaybackMarkers {
                 recognized: row.recognized as u32,
                 suggestions: row.suggestions as u32,
                 edited: row.edited,
+                analyzed: row.analyzed,
                 reported: row.reported,
                 queued: row.queued,
                 failed: row.failed,
@@ -89,6 +103,9 @@ impl PlaybackMarkers {
             .collect();
         Ok(MarkerLibrary {
             library_id,
+            status: None,
+            checked: totals.checked as u64,
+            analyzed: totals.analyzed as u64,
             policy: policy(totals.policy)?,
             next: files.last().filter(|_| more).map(|f| f.file_id),
             files,
@@ -117,8 +134,36 @@ impl PlaybackMarkers {
               AND ferrex.content_account_can_read_library(u.id,l.id) FOR SHARE OF l",
             account, library
         ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
+        let configure = matches!(&request, MarkerMaintenance::Configure { .. });
         match request {
-            MarkerMaintenance::Settings { policy } => {
+            MarkerMaintenance::Pause { paused } => {
+                // This control changes just one bit even if somebody adjusted
+                // the schedule in a second console between refreshes.
+                let policy = MarkerPolicy {
+                    paused,
+                    ..MarkerPolicy::default()
+                };
+                let settings = serde_json::to_value(policy)?;
+                sqlx::query!(
+                    "INSERT INTO playback_marker_settings AS p(library_id,policy) VALUES ($1,$2)
+                     ON CONFLICT(library_id) DO UPDATE
+                     SET policy=jsonb_set(p.policy,'{paused}',excluded.policy->'paused')",
+                    library, settings
+                ).execute(&mut *tx).await?;
+            }
+            MarkerMaintenance::RetryFailed => {
+                sqlx::query!(
+                    "UPDATE playback_marker_jobs SET token=gen_random_uuid(),
+                        attempts=0,available_at=now(),failure=NULL
+                     WHERE library_id=$1 AND attempts>=4 AND (failure IS NOT NULL OR available_at<=now())",
+                    library
+                ).execute(&mut *tx).await?;
+            }
+            MarkerMaintenance::Settings { mut policy }
+            | MarkerMaintenance::Configure { mut policy } => {
+                if configure {
+                    policy.paused = MarkerPolicy::default().paused;
+                }
                 if policy.from_hour > 23
                     || policy.until_hour > 23
                     || policy.cache_mib > 16_384
@@ -127,9 +172,11 @@ impl PlaybackMarkers {
                 }
                 let settings = serde_json::to_value(&policy)?;
                 sqlx::query!(
-                    "INSERT INTO playback_marker_settings(library_id,policy) VALUES ($1,$2)
-                     ON CONFLICT (library_id) DO UPDATE SET policy=excluded.policy",
-                    library, settings
+                    "INSERT INTO playback_marker_settings AS p(library_id,policy) VALUES ($1,$2)
+                     ON CONFLICT (library_id) DO UPDATE SET policy=CASE WHEN $3 THEN
+                        jsonb_set(excluded.policy,'{paused}',coalesce(p.policy->'paused','false'::jsonb))
+                        ELSE excluded.policy END",
+                    library, settings, configure
                 ).execute(&mut *tx).await?;
                 trim(&mut tx, library, policy.cache_mib).await?;
             }
@@ -177,17 +224,15 @@ impl PlaybackMarkers {
                 } else {
                     "chapters"
                 };
-                let count = sqlx::query!(
-                    "INSERT INTO playback_marker_jobs (file_id,library_id,kind,priority)
-                     SELECT file_id,library_id,$3,CASE WHEN $2::uuid IS NULL THEN 1 ELSE 3 END
-                     FROM playback_marker_sources WHERE library_id=$1
-                     AND ($2 IS NULL OR file_id=$2) ORDER BY file_id
-                     ON CONFLICT (file_id) DO UPDATE SET token=gen_random_uuid(),
-                       kind=excluded.kind,priority=excluded.priority,requested_at=now(),
-                       attempts=0,available_at=now(),failure=NULL,opening_retry_stamp=NULL
-                     WHERE playback_marker_jobs.library_id=excluded.library_id",
-                    library, file_id, kind
-                ).execute(&mut *tx).await?.rows_affected();
+                let count = sqlx::query_file!(
+                    "src/database/repositories/playback_markers/scan.sql",
+                    library,
+                    file_id,
+                    kind
+                )
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
                 if count == 0 && file_id.is_some() {
                     return Err(missing());
                 }

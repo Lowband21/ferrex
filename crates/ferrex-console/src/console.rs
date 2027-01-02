@@ -28,7 +28,7 @@ use crate::{
     viewing::{self, History, Statistics, Viewing},
 };
 use ferrex_api_types::api::{
-    routes::v1::admin::playback as playback_routes,
+    routes::v1::admin::{playback as playback_routes, playback_markers},
     types::playback::{PlaybackActivity, PlaybackCoverage, PlaybackDevice},
 };
 use ferrex_settings::wire::{self, HistoryEntry, SettingsView};
@@ -344,6 +344,39 @@ impl Console {
         all.filter(|one| one.scan.is_some())
     }
 
+    /// Show a retry action if the first library directory failed to load.
+    pub fn waiting_for_libraries(&self) -> bool {
+        self.libraries.is_none()
+            && self.feeds.get(&Feed::Libraries).is_none_or(|timing| {
+                timing.failed == 0 || timing.asked_at.is_some()
+            })
+    }
+
+    /// Only enabled video libraries support playback marker analysis.
+    pub(crate) fn marker_libraries(&self) -> impl Iterator<Item = &Library> {
+        self.libraries
+            .iter()
+            .flat_map(|all| &all.all)
+            .filter(|lib| {
+                lib.on
+                    && matches!(
+                        lib.kind,
+                        libraries::Kind::Films | libraries::Kind::Series
+                    )
+            })
+    }
+
+    /// Check the same selection before displaying, polling or editing it.
+    pub(crate) fn has_marker_library(&self) -> bool {
+        let editor = &self.review.markers;
+        self.page == Page::PlaybackMarkers
+            && !editor.suspended()
+            && !self.is_denied(Page::PlaybackMarkers)
+            && editor.library().is_some_and(|id| {
+                self.marker_libraries().any(|lib| lib.id == id)
+            })
+    }
+
     fn due(&mut self) -> Vec<Request> {
         let now = self.clock.now_ms();
         let mut requests = Vec::new();
@@ -373,6 +406,11 @@ impl Console {
             };
             requests.push(get(feed.ask(), path));
         }
+        if self.has_marker_library()
+            && self.access.reads(playback_markers::STATUS)
+        {
+            requests.extend(self.review.markers.poll(now));
+        }
         if self.page == Page::Sources {
             requests.extend(self.sources.news(self.clock));
             requests.extend(self.sharing.news(self.clock));
@@ -396,6 +434,12 @@ impl Console {
                     requests = self.sources.hear_libraries(all);
                 }
                 self.heard(Feed::Libraries, trouble);
+                if self.review.markers.library().is_some()
+                    && !self.review.markers.suspended()
+                    && !self.has_marker_library()
+                {
+                    self.review.markers.suspend();
+                }
                 return requests;
             }
             Ask::Connections => put(&mut self.connections, answer),
@@ -468,6 +512,21 @@ impl Console {
                         return self
                             .review
                             .progress_answer(*number, read(answer));
+                    }
+                    About::MarkerStatus => {
+                        self.review.markers.hear_status(
+                            *number,
+                            read(answer),
+                            self.clock.now_ms(),
+                        );
+                        return Vec::new();
+                    }
+                    About::MarkerCoverage => {
+                        return self.review.markers.hear_coverage(
+                            *number,
+                            read(answer),
+                            self.clock.now_ms(),
+                        );
                     }
                     About::MarkerLibrary => {
                         return self
@@ -628,7 +687,7 @@ impl Console {
             Page::Backups => Feed::Backups,
             Page::Jobs => Feed::Jobs,
             Page::People => Feed::People,
-            Page::Libraries => Feed::Libraries,
+            Page::Libraries | Page::PlaybackMarkers => Feed::Libraries,
             Page::Connections => Feed::Connections,
             Page::Sources => Feed::Sources,
             _ => Feed::Settings,

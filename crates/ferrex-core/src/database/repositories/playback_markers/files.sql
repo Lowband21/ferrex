@@ -5,14 +5,17 @@ SELECT f.file_id AS "file_id!", f.series_id AS "series?", f.season AS "season?",
        coalesce(jsonb_array_length(m.recognized),0) AS "recognized!",
        coalesce(jsonb_array_length(m.suggestions),0) AS "suggestions!",
        m.edited IS NOT NULL AS "edited!",
+       coalesce(m.analyzed,false) AS "analyzed!",
        coalesce(m.reports<>'[]',false) AS "reported!",
-       coalesce(j.attempts<4 OR (j.failure IS NULL AND j.available_at>now()),false) AS "queued!", coalesce(j.attempts>=4 AND (j.failure IS NOT NULL OR j.available_at<=now()),false) AS "failed!"
+       coalesce(j.job_state<>'failed',false) AS "queued!",
+       coalesce(j.job_state='failed',false) AS "failed!"
 FROM playback_marker_sources f
 LEFT JOIN movie_references mv ON f.is_movie AND mv.id=f.media_id AND mv.library_id=f.library_id
 LEFT JOIN series tv ON tv.id=f.series_id AND tv.library_id=f.library_id
 LEFT JOIN playback_markers m ON m.file_id=f.file_id AND m.media_id=f.media_id AND NOT m.stale
-LEFT JOIN playback_marker_jobs j ON j.file_id=f.file_id
+LEFT JOIN playback_marker_queue j ON j.file_id=f.file_id
 WHERE f.library_id=$2 AND (SELECT ferrex.content_account_can_read_library($1,$2))
+  AND (NOT $5::boolean OR j.job_state='failed')
   AND ($3::text IS NULL OR strpos(lower(f.filename),lower($3))>0
        OR strpos(lower(coalesce(mv.title,tv.title)),lower($3))>0)
   -- Reports first. Resolve the cursor's group only within this library.

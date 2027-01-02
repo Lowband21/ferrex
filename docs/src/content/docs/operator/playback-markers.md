@@ -1,21 +1,56 @@
 ---
-title: Review playback markers
+title: Manage playback markers
 description: Inspect chapter coverage, schedule local analysis and correct the opening, credits or last scene for one file.
 sidebar:
   label: Playback markers
 ---
 
-Open **Review → Playback markers** in the web or desktop console and
-choose a Films or Series library you manage. Each entry represents one
+Open **Playback markers** under **Manage** in the web or desktop console.
+Choose a Films or Series library you can edit. Each entry represents one
 playable file. A different release can have different chapter times.
 Anime's split episodes keep their existing marker controls.
+
+## Follow a scan
+
+The panel at the top of **Library overview** updates automatically.
+The bar shows how many files in one request have finished, including
+failed attempts that exhausted all four tries. The numbers below separate
+successes and failures. Files cancelled or replaced by a later request
+are listed separately and leave the total. A file or season rescan can run
+ahead of the library scan while its progress bar stays visible. The bar is
+omitted when the remaining scope has no files. For work carried over from an earlier server, the total starts at
+the files still outstanding when the server was upgraded.
+
+The queue counts cover the whole library. A file can be waiting, running,
+waiting for indexing, due for a retry or failed. A running file shows
+the step and time spent on it. Select a file to inspect its current attempt.
+**Library coverage** counts the latest usable results across all files.
+A successful chapter check may find no named chapters or skip points.
+
+| State | What to do |
+| --- | --- |
+| Scans paused | Choose **Resume scans**. The queue is saved, including chapter checks and manual analysis. You do not need to submit it again. |
+| Outside scan hours | Check the next opening in UTC. To allow work all day, set both hours to the same value and save the library settings. |
+| Waiting for playback, conversion or a hardware test | Scans resume automatically. Recent playback can take up to two minutes to clear. |
+| Working on another library | The server shares one worker across libraries. Leave the page at any time. |
+| Waiting for indexing | Check the library scan and the file’s catalog match. A file spanning several episodes may lack a unique timing reference. |
+| Waiting to retry | Check the error and the next eligible retry time. A pause or a closed window still applies. |
+| Scans need attention | Choose **Show failed** and open a file for the reason. After correcting the problem, use **Retry failed** to retry only failed files. |
+| Scan status out of date | The console lost contact. It retries automatically. Use **Refresh** for a new snapshot. |
+| Scan worker unavailable | The console reached Ferrex but the worker has stopped reporting. Check the server logs. |
+
+**Pause scans** stops new work in the selected library and lets the worker
+give up an active claim. Published results remain available. **Cancel
+library scans** removes outstanding work instead. Starting another scan
+for the same files replaces their pending work.
 
 ## Start with chapters
 
 New files supply chapter names and times during background inspection.
 For a library that was already present, use **Check library chapters**.
-For one missing file, choose **Check chapters** on the file. Refresh to
-see the coverage counts, progress and files needing another look.
+For one missing file, choose **Check chapters** on the file. This checks
+chapter names and sidecars. **Analyze file** also examines sound and
+pictures. Use **Library overview** to return to the whole queue.
 
 Names such as *End Credits*, *Closing Credits*, *After Credits Scene* and
 *Mid-Credits Scene* have distinct meanings. In an episode, a plausibly
@@ -88,7 +123,7 @@ an ambiguous short name.
 The console's saved list takes precedence. Run **Check chapters** to read
 a changed sidecar. Replacing a file can leave old times in a sidecar.
 Ferrex holds those times for review if they match the previous cut.
-Update the ranges, or check and save them for this file in Review.
+Update the ranges, or check and save them for this file in **Playback markers**.
 
 ```json
 {
@@ -135,9 +170,11 @@ with that list, Ferrex skips automatic analysis. You can still request
 it explicitly. Episodes can still contribute to a shared theme.
 
 If the opening or ending scan fails, Ferrex can keep useful findings
-from the other end while the job retries. Check **Refresh** for the latest counts. After four failed
-attempts, check that the server can read and decode the file before
-trying **Analyze file** again.
+from the other end while the job retries. Automatic retries become
+eligible after one, four and nine minutes. After four failed attempts,
+the file stays in **Show failed** until you retry, replace or cancel the
+job. A failed probe and a readable file with no chapters are different
+results.
 
 Inspect suggested scenes and credits before saving them. An uncertain
 region is a reason to keep playing. A possible return to the story after

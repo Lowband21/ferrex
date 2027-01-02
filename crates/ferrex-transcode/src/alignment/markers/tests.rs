@@ -2,6 +2,62 @@ use super::*;
 use crate::tools::Tools;
 use std::{fs::File, time::Duration};
 
+/// Common releases carry reordered pictures, a fractional frame cadence,
+/// AAC priming and containers which round track clocks differently. A
+/// successful probe alone cannot establish that either edge decodes.
+#[tokio::test]
+async fn fractional_video_and_aac_produce_both_edges_in_mp4_and_matroska() {
+    let tools = Tools::new("ffmpeg", "ffprobe");
+    let dir = tempfile::tempdir().unwrap();
+    let mp4 = dir.path().join("video.mp4");
+    let mkv = dir.path().join("video.mkv");
+    let mut encode = tools.ffmpeg();
+    encode
+        .args(["-v", "error", "-nostdin", "-xerror"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=96x72:r=24000/1001:d=122.57",
+        ])
+        .args(["-f", "lavfi", "-i", "sine=r=48000:d=122.57"])
+        .args(["-c:v", "libx264", "-preset", "veryfast", "-g", "47"])
+        .args(["-threads:v", "1", "-bf", "2", "-c:a", "aac"])
+        .arg(&mp4);
+    let limit = Duration::from_secs(45);
+    Tools::output(encode, 4096, limit).await.unwrap();
+    let mut remux = tools.ffmpeg();
+    remux
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(&mp4)
+        .args(["-c", "copy"])
+        .arg(&mkv);
+    Tools::output(remux, 4096, limit).await.unwrap();
+
+    for path in [mp4, mkv] {
+        let file = File::open(&path).unwrap();
+        let chapters = crate::inspect::chapters_from_handle(&tools, &file)
+            .await
+            .unwrap();
+        assert!(chapters.is_empty());
+        let facts = crate::inspect::from_handle(&tools, &file).await.unwrap();
+        let duration = (facts.duration.unwrap() * 1000.).round() as u64;
+        let analyzer = Analyzer::new(&tools, &file, duration).await.unwrap();
+        let opening = analyzer.extract(Role::Opening).await;
+        let ending = analyzer.analyze_ending().await;
+        assert!(
+            opening.is_ok() && ending.is_ok(),
+            "{path:?} at {duration} ms, opening {:?}, ending {:?}",
+            opening.err(),
+            ending.as_ref().err()
+        );
+        let (tail, feature) = ending.unwrap();
+        assert!(feature.is_some());
+        assert!(tail.coverage.start.abs_diff(duration - duration / 3) < 50);
+        assert!(tail.coverage.end.abs_diff(duration) < 100);
+    }
+}
+
 #[test]
 fn short_titles_and_variable_rate_landings_stay_in_bounds() {
     assert_eq!(window(180_000, Role::Opening, 240_000).unwrap(), 0..60_000);

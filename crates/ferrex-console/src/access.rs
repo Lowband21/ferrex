@@ -171,6 +171,7 @@ const TABLE: &[Row] = &[
         Get,
         &[
             admin::playback_markers::LIBRARY,
+            admin::playback_markers::STATUS,
             admin::playback_markers::FILE,
         ],
         &["libraries:update"],
@@ -932,12 +933,21 @@ mod tests {
 
     #[test]
     fn the_menu_has_the_pages_that_open() {
-        let cases: [(&[&str], &[Page]); 6] = [
+        let cases: [(&[&str], &[Page]); 7] = [
             (&["media:stream", "libraries:read"], &[]),
             (&["users:read"], &[Page::People]),
             (
                 &["libraries:scan"],
                 &[Page::Overview, Page::Libraries, Page::Review],
+            ),
+            (
+                &["libraries:update"],
+                &[
+                    Page::Overview,
+                    Page::Libraries,
+                    Page::Review,
+                    Page::PlaybackMarkers,
+                ],
             ),
             (
                 &["server:manage_tasks"],

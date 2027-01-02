@@ -4,7 +4,9 @@ use crate::{
     backup, connections, day, health, jobs, libraries, log, machine, origins,
     people, review, shares, viewing,
 };
-use ferrex_api_types::api::routes::v1::admin::{CHANGES, playback::ACTIVITY};
+use ferrex_api_types::api::routes::v1::admin::{
+    CHANGES, playback::ACTIVITY, playback_markers,
+};
 use ferrex_settings::wire::SETTINGS;
 
 /// One page.
@@ -26,6 +28,8 @@ pub enum Page {
     Sources,
     /// Files whose match is missing or doubtful.
     Review,
+    /// Chapter checks, analysis and playback timing for films and series.
+    PlaybackMarkers,
     /// Accounts, roles, devices and changes.
     People,
     /// Conversion hardware and limits.
@@ -206,6 +210,7 @@ pub const MENU: [Group; 3] = [
             Page::Libraries,
             Page::Sources,
             Page::Review,
+            Page::PlaybackMarkers,
             Page::People,
             Page::Playback,
             Page::Metadata,
@@ -233,6 +238,7 @@ impl Page {
             Self::Libraries => "Libraries",
             Self::Sources => "Sources",
             Self::Review => "Review",
+            Self::PlaybackMarkers => "Playback markers",
             Self::People => "People",
             Self::Playback => "Playback",
             Self::Metadata => "Metadata",
@@ -269,6 +275,7 @@ impl Page {
                 shares::SHARES,
             ],
             Self::Review => &[review::REVIEW],
+            Self::PlaybackMarkers => &[playback_markers::LIBRARY],
             Self::People => &[people::PEOPLE, SETTINGS, CHANGES],
             Self::Backups => &[backup::BACKUPS],
             Self::Connections => &[connections::CONNECTIONS],
@@ -334,6 +341,7 @@ impl Page {
             Self::Libraries => "libraries",
             Self::Sources => "sources",
             Self::Review => "review",
+            Self::PlaybackMarkers => "playback-markers",
             Self::People => "people",
             Self::Playback => "playback",
             Self::Metadata => "metadata",
@@ -359,6 +367,7 @@ impl Page {
             Self::Libraries => "library",
             Self::Sources => "cloud",
             Self::Review => "list-checks",
+            Self::PlaybackMarkers => "film",
             Self::People => "users",
             Self::Playback => "square-play",
             Self::Metadata => "tag",

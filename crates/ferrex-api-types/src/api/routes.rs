@@ -493,6 +493,9 @@ pub mod v1 {
         pub mod playback_markers {
             pub const LIBRARY: &str =
                 v1_path!("/admin/playback-markers/libraries/{library_id}");
+            pub const STATUS: &str = v1_path!(
+                "/admin/playback-markers/libraries/{library_id}/status"
+            );
             pub const FILE: &str =
                 v1_path!("/admin/playback-markers/files/{file_id}");
             pub const EDGE: &str =

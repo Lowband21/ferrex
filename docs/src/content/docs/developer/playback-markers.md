@@ -51,6 +51,41 @@ number. The server checks membership again in the same SQL statement
 that schedules or cancels work. The season cost uses all eligible cuts
 in that library, including files hidden by the current search.
 
+## Scan progress
+
+The web and desktop consoles use the same **Playback markers** page.
+Library reads and maintenance replies return a snapshot. While that page
+is visible, the console polls
+`GET /api/v1/admin/playback-markers/libraries/{library_id}/status`.
+The optional `files` parameter is a comma-separated list of up to 50 file
+IDs. The handler checks library management permission and current access
+to the requested library. It returns queue totals and only the visible
+jobs plus the current file in that library. An active phase requires both
+a recent worker observation and a matching unexpired claim. Lease tokens,
+server paths, details from other libraries and decoder output stay private.
+
+A poll does not reprice the catalog or acquire a decoder. It normally runs
+every three seconds during work, less often while blocked or idle.
+Separate request numbers fence late replies after a page change. The
+console refreshes the full page on completion, once a minute while busy
+and at most every five minutes when the queue stays idle. Request
+timestamps distinguish consecutive scans with identical counts.
+A draft, preview or open confirmation defers replacement of the page.
+
+Use `failed=true` on the library request to filter file rows without
+changing the total. The `pause` maintenance action takes a `paused` boolean
+and changes only the pause setting. The `configure` action preserves the
+current pause when an administrator saves a form opened before another
+operator intervened. Earlier clients use `settings` for both operations.
+The `retry_failed` action preserves
+published results and active leases. The latest explicit library, season
+and file requests each retain a total and a count of committed successes.
+A success increments that count in the same transaction that removes the
+matching job. Superseded or cancelled jobs leave a gap. The migration
+counts only the remaining part of requests that predate this accounting.
+
+## Interpreting evidence
+
 A saved file map, including an explicit empty list, takes precedence
 over the sidecar. A sidecar list takes precedence over named chapters.
 Without an override, additional analysis can flag a possible intrusion
@@ -67,7 +102,7 @@ review decisions are separate from that cache. A transferred opening
 requires a reviewed source, an independent verification on the target,
 a live approval and library opt-in. A stale master or a reassignment to
 another season suspends its transfers, including those already cached.
-Inferred late scenes and rolls remain in Review. Named credits can
+Inferred late scenes and rolls remain in **Playback markers**. Named credits can
 extend the search for unexpected action or sound inside the existing
 analysis window, including before the first legible text. No audio
 sample or raw image is stored in a playback map.

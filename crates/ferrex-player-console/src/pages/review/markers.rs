@@ -1,22 +1,25 @@
-//! Library coverage and the current cut share the existing Review workbench.
-use super::{LIST, Parts};
+//! Scan status, library controls and timing edits for one cut at a time.
+use super::Parts;
 use crate::window::Window;
 use ferrex_console::{
     desk::Message as Do,
     review::markers::{
-        Action, Editor, Field, KINDS, ScanMarkers, SegmentKind, describe_file,
+        Action, Editor, Field, KINDS, ScanMarkers, SegmentKind,
         describe_report, describe_suggestion, playback_lines, segment_label,
         time,
     },
 };
 use ferrex_player_kit::{
-    Ink, Kit, Type, action, artwork, bar, choice, field, label, panel, prose,
-    ruled, scroll, switch,
+    Icon, Ink, Kit, Seam, Type, action, artwork, bar, choice, field, icon,
+    instrument::meter, label, panel, prose, ruled, scroll, switch,
+    workbench::list_seam,
 };
 use iced::{
     Alignment, Element, Length,
-    widget::{Column, Row, column, row},
+    widget::{Column, Row, column, responsive, row},
 };
+
+const LIST: Seam = list_seam("playback-markers.list");
 
 type Body<'a> = Column<'a, Do>;
 
@@ -31,7 +34,22 @@ fn button<'a>(
         .on_press(Do::MarkerReview(event))
 }
 
-pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
+fn failures<'a>(
+    kit: &Kit,
+    form: &Editor,
+) -> ferrex_player_kit::action::Action<'a, Do> {
+    let filtered = form.failed_only();
+    let label = if filtered {
+        "Show all files"
+    } else {
+        "Show failed"
+    };
+    button(kit, form, label, Action::Failures(!filtered))
+        .on(filtered)
+        .id("markers:list:failures")
+}
+
+fn files<'a>(desk: &'a Window, kit: &Kit, pin_search: bool) -> Element<'a, Do> {
     let form = &desk.console.review.markers;
     let library = form.library();
     let names = desk
@@ -42,10 +60,13 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
     })
     .id("markers:library")
     .width(Length::Fill);
-    let back = action(kit, "Review titles")
-        .quiet()
-        .on_press(Do::ReviewLibrary(library));
-    let overview = button(kit, form, "Library", Action::Overview);
+    let overview = button(kit, form, "Library overview", Action::Overview)
+        .id("markers:overview")
+        .on(form.selected.is_none() && form.confirmation().is_none())
+        .width(Length::Fill);
+    let filter = form
+        .can_filter_failures()
+        .then(|| failures(kit, form).quiet().width(Length::Fill));
     let find = field::text(kit, form.query.as_str())
         .id("markers:query")
         .placeholder("Find a file")
@@ -57,42 +78,69 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
             .selected
             .as_ref()
             .is_some_and(|f| f.file_id == item.file_id);
+        let kit = &kit.lit(selected);
         let lines = column![
             label(kit, item.name.as_str()).strong().fill(),
-            label(kit, describe_file(item))
+            label(kit, form.file_label(item))
                 .size(Type::Small)
                 .ink(if item.failed || item.reported {
                     Ink::Attention
                 } else {
                     Ink::Dim
                 })
+                .lines(2)
                 .fill(),
         ];
         ruled(kit, lines)
             .height(58.0)
+            .padding(kit.pad(7.0, 10.0))
             .selected(selected)
             .id(format!("markers:file:{}", item.file_id))
-            .on_press(Do::MarkerReview(Action::Select(item.file_id)))
+            .on_press_maybe(
+                (!form.busy())
+                    .then_some(Do::MarkerReview(Action::Select(item.file_id))),
+            )
             .into()
     });
     let next = form.page.as_ref().and_then(|p| p.next).map(|_| {
         button(kit, form, "Next page", Action::Next).width(Length::Fill)
     });
-    let none = form
-        .page
-        .as_ref()
-        .is_some_and(|p| p.files.is_empty())
-        .then(|| label(kit, "No matching files").ink(Ink::Dim));
+    let none =
+        form.page
+            .as_ref()
+            .is_some_and(|p| p.files.is_empty())
+            .then(|| {
+                let words = if form.failed_only() {
+                    "No failed files match this search"
+                } else {
+                    "No matching files"
+                };
+                prose(kit, words, Type::Small, Ink::Dim)
+            });
+    let files = Column::new().extend(files).push(none).push(next);
     let list = column![
-        row![back, overview].spacing(kit.px(6.0)).wrap(),
         picker,
+        overview,
         row![find, button(kit, form, "Find", Action::Find)]
             .spacing(kit.px(6.0)),
-        scroll(kit, Column::new().extend(files).push(none).push(next)),
+        filter,
     ]
     .spacing(kit.px(7.0))
     .padding(kit.px(8.0));
+    if pin_search {
+        list.push(scroll(kit, files)).into()
+    } else {
+        // In a stacked pane the controls alone can fill the whole height.
+        scroll(kit, list.push(files)).into()
+    }
+}
 
+pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
+    let form = &desk.console.review.markers;
+    let list = {
+        let kit = *kit;
+        responsive(move |size| files(desk, &kit, size.height >= kit.px(280.0)))
+    };
     let mut body = Column::new().spacing(kit.px(12.0)).padding(kit.px(16.0));
     if let Some(message) = &form.notice {
         body =
@@ -108,9 +156,23 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
             .wrap(),
         );
     } else if let Some(selected) = &form.selected {
+        let ink = if selected.failed || selected.reported {
+            Ink::Attention
+        } else {
+            Ink::Soft
+        };
         body = body
-            .push(label(kit, selected.name.as_str()).strong().fill())
-            .push(label(kit, describe_file(selected)).ink(Ink::Dim).fill());
+            .push(
+                label(kit, selected.name.as_str())
+                    .size(Type::Heading)
+                    .strong()
+                    .lines(2)
+                    .fill(),
+            )
+            .push(prose(kit, form.file_label(selected), Type::Small, ink));
+        if form.edge().is_none() && form.preview().is_none() {
+            body = body.push(scan_status(kit, form));
+        }
         body = file(kit, desk, body);
     } else if form.page.is_some() {
         body = settings(kit, form, body);
@@ -122,16 +184,102 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Do> {
     } else {
         ""
     };
-    let header = row![
-        label(kit, "Playback markers").strong().fill(),
-        label(kit, status).size(Type::Small).ink(Ink::Dim),
+    let header = bar(kit, "Playback markers").note(status).whole().action(
         button(kit, form, "Refresh", Action::Refresh).busy(form.busy()),
+    );
+    Parts::new(panel(column![header, scroll(kit, body)]))
+        .list(LIST, panel(list))
+}
+
+/// Only a scan with a known total gets a meter. Keep the underlying numbers
+/// readable even when one more file makes no visible difference to its width.
+fn scan_status<'a>(kit: &Kit, form: &Editor) -> Option<Element<'a, Do>> {
+    let status = form.scan_status()?;
+    let (sign, ink) = if status.warning {
+        (Icon::TriangleAlert, Ink::Attention)
+    } else if status.paused {
+        (Icon::Pause, Ink::Soft)
+    } else if status.working.is_some() {
+        (Icon::Activity, Ink::Live)
+    } else {
+        (Icon::Clock, Ink::Soft)
+    };
+    let progress = status.meter();
+    let head = row![
+        icon(kit, sign).ink(ink),
+        label(kit, status.title)
+            .size(Type::Heading)
+            .strong()
+            .lines(3)
+            .fill(),
     ]
     .align_y(Alignment::Center)
     .spacing(kit.px(8.0));
-    let header = ruled(kit, header).height(48.0);
-    Parts::new(panel(column![header, scroll(kit, body)]))
-        .list(LIST, panel(list))
+    let mut lines = column![head].spacing(kit.px(6.0));
+    if let Some((done, total, words)) = progress {
+        let share = done as f32 / total as f32;
+        lines = lines.push(
+            row![meter(kit, share), label(kit, words).strong()]
+                .align_y(Alignment::Center)
+                .spacing(kit.px(12.0)),
+        );
+    }
+    if !status.detail.is_empty() {
+        lines = lines.push(prose(kit, status.detail, Type::Body, Ink::Text));
+    }
+    if !status.counts.is_empty() {
+        lines = lines.push(prose(kit, status.counts, Type::Small, Ink::Soft));
+    }
+    if let Some(working) = status.working {
+        lines = lines.push(prose(kit, working, Type::Small, Ink::Live));
+    }
+    if let Some(issue) = status.issue {
+        lines = lines.push(prose(kit, issue, Type::Small, Ink::Attention));
+    }
+    for recent in status.recent {
+        lines = lines.push(
+            label(kit, recent)
+                .size(Type::Small)
+                .ink(Ink::Soft)
+                .lines(2)
+                .fill(),
+        );
+    }
+    if !status.updated.is_empty() {
+        lines = lines.push(prose(kit, status.updated, Type::Small, Ink::Dim));
+    }
+    if form.selected.is_none() {
+        let disabled = form.busy() || form.unsaved();
+        let pause = status.can_pause.then(|| {
+            let (word, sign) = if status.paused {
+                ("Resume scans", Icon::Play)
+            } else {
+                ("Pause scans", Icon::Pause)
+            };
+            let pause = button(kit, form, word, Action::Pause(!status.paused))
+                .icon(sign)
+                .disabled(disabled)
+                .id("markers:pause");
+            if status.paused { pause.lead() } else { pause }
+        });
+        let retry = status.can_retry.then(|| {
+            button(kit, form, "Retry failed", Action::RetryFailed)
+                .icon(Icon::RefreshCw)
+                .disabled(disabled)
+                .id("markers:retry")
+        });
+        if pause.is_some() || retry.is_some() {
+            lines = lines.push(
+                Row::new()
+                    .push(pause)
+                    .push(retry)
+                    .spacing(kit.px(6.0))
+                    .wrap()
+                    .vertical_spacing(kit.px(6.0)),
+            );
+        }
+    }
+    Some(lines.into())
 }
 
 fn controls<'a>(kit: &Kit, form: &Editor) -> Element<'a, Do> {
@@ -171,11 +319,14 @@ fn controls<'a>(kit: &Kit, form: &Editor) -> Element<'a, Do> {
     ]
     .spacing(kit.px(6.0))
     .wrap();
+    let help = "A chapter check reads named chapters and sidecar files. Analysis also checks sound and pictures for openings, credits and extra scenes.";
+    let controls = column![scans, prose(kit, help, Type::Small, Ink::Dim)]
+        .spacing(kit.px(8.0));
     let Some(summary) = form.season_summary() else {
-        return scans.into();
+        return controls.into();
     };
     column![
-        scans,
+        controls,
         prose(kit, summary, Type::Small, Ink::Dim),
         row![
             button(
@@ -237,22 +388,31 @@ fn input<'a>(
 }
 
 fn settings<'a>(kit: &Kit, form: &'a Editor, mut body: Body<'a>) -> Body<'a> {
-    body = body.push(bar(kit, "Library coverage"))
-        .push(prose(kit, "Counts and scans cover this entire library, including files outside your search.", Type::Small, Ink::Soft));
+    body = body
+        .push(scan_status(kit, form))
+        .push(controls(kit, form))
+        .push(bar(kit, "Library coverage"))
+        .push(prose(
+            kit,
+            "Counts and library scans include files outside your search.",
+            Type::Small,
+            Ink::Soft,
+        ));
     let mut counts = Row::new().spacing(kit.px(12.0));
     for (name, value) in form.coverage() {
         counts = counts.push(
             column![
-                label(kit, name).ink(Ink::Dim).size(Type::Small).fill(),
+                label(kit, name)
+                    .ink(Ink::Dim)
+                    .size(Type::Small)
+                    .lines(2)
+                    .fill(),
                 label(kit, value).strong(),
             ]
             .width(kit.px(170.0)),
         );
     }
-    body = body
-        .push(counts.wrap())
-        .push(controls(kit, form))
-        .push(bar(kit, "Library settings"));
+    body = body.push(counts.wrap()).push(bar(kit, "Library settings"));
     for (key, title, on) in form.flags() {
         body = body.push(
             switch(kit, on, move |v| Do::MarkerReview(Action::Toggle(key, v)))
@@ -266,7 +426,7 @@ fn settings<'a>(kit: &Kit, form: &'a Editor, mut body: Body<'a>) -> Body<'a> {
         hours = hours.push(input(kit, form, key, value, title, "", false));
     }
     body.push(hours.wrap())
-        .push(prose(kit, "Use 0–23 UTC. Equal hours allow work all day. A zero cache disables feature reuse.", Type::Small, Ink::Dim))
+        .push(prose(kit, "These hours apply to all scans, including manual requests. Enter 0–23 UTC. Equal hours allow work all day. A zero cache limit disables reuse.", Type::Small, Ink::Dim))
         .push(button(kit, form, "Save library settings", Action::SaveSettings)
             .disabled(form.busy() || !form.unsaved()).lead())
 }
@@ -279,8 +439,8 @@ fn file<'a>(kit: &Kit, desk: &'a Window, mut body: Body<'a>) -> Body<'a> {
             body = body
                 .push(prose(
                     kit,
-                    "Check the chapters and refresh when inspection finishes.",
-                    Type::Body,
+                    form.inspection_help(),
+                    Type::Small,
                     Ink::Soft,
                 ))
                 .push(controls(kit, form));

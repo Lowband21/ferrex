@@ -270,6 +270,7 @@ class Server(ThreadingHTTPServer):
     def start(self, new=False):
         """Everything is as it is in the samples, or as in an empty folder."""
         self.changes.clear()
+        self.scans_paused = False
         # Without an account, and without a library or a setting.
         self.new = self.empty = new
         self.signed_in = not new
@@ -350,6 +351,26 @@ class Handler(BaseHTTPRequestHandler):
     def refuse(self, status, message, code=None):
         self.answer(status, json.dumps({"error": {"code": code, "message": message}}).encode())
 
+    def scans(self, path, query):
+        """Status polls and library replies describe the same queue."""
+        result = json.loads((self.server.samples / path.lstrip("/") / "answer.json").read_bytes())["data"]
+        if path.endswith("/status"):
+            status = result
+        else:
+            if parse_qs(query).get("failed") == ["true"]:
+                result["files"] = [item for item in result["files"] if item["failed"]]
+            result["policy"]["paused"] = self.server.scans_paused
+            status = result.get("status")
+        if status and self.server.scans_paused:
+            status["policy"]["paused"] = True
+            status["active"] = None
+            status["waiting"] += status["leased"]
+            status["leased"] = 0
+            for job in status["jobs"]:
+                if job["state"] == "leased":
+                    job["state"] = "waiting"
+        return self.tell(result)
+
     def do_GET(self):
         address = urlsplit(self.path)
         path = address.path
@@ -392,6 +413,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(404)
         if path.startswith((SOURCES, SHARES)):
             return self.tell(self.elsewhere(path, address.query))
+        if path.startswith("/api/v1/admin/playback-markers/libraries/"):
+            return self.scans(path, address.query)
         answer = json.loads(found[0].read_bytes())
         if "after" in parse_qs(address.query):
             nothing_new(answer["data"], int(parse_qs(address.query)["after"][0]))
@@ -536,6 +559,10 @@ class Handler(BaseHTTPRequestHandler):
         # To ask what would become of something changes nothing.
         if "/preview" not in path:
             self.server.changes.append((self.command, path, body))
+        if path.startswith("/api/v1/admin/playback-markers/libraries/"):
+            assert self.command == "POST" and body == {"action": "pause", "paused": not self.server.scans_paused}
+            self.server.scans_paused = body["paused"]
+            return self.scans(path, urlsplit(self.path).query)
         if path == LIVE_TV:
             assert self.command == "PUT" and body["revision"] == self.server.live_tv["revision"]
             form = body["form"]
@@ -873,7 +900,8 @@ def reach(page, name, field=False):
 
 
 def open_page(page, name):
-    page.get_by_label("Pages").get_by_role("button", name=name).click()
+    # Titles omit changing counts and distinguish Playback from Playback markers.
+    page.get_by_label("Pages").get_by_title(name, exact=True).click()
 
 
 def choose(page, name):
@@ -1629,6 +1657,66 @@ def friends(page, server, pictures, engine):
     album.close()
 
 
+def playback_markers(page, server, pictures, engine):
+    """Manage a running scan in two consoles and find a failed file."""
+    server.start()
+    page.clock.install(time=NOW / 1000)
+    album = Album(page, pictures, engine)
+    page.goto(server.url)
+    # Playback markers have their own address and library selection.
+    open_page(page, "Playback markers")
+    expect(page.locator(".work.playback-markers")).to_be_visible()
+    assert page.evaluate("location.hash") == "#playback-markers"
+    expect(page.get_by_role("button", name="Analyze library", exact=True)).to_be_visible()
+    expect(page.get_by_role("progressbar", name="Files processed")).to_have_attribute("max", "318")
+    album.keep_all("playback-markers-library")
+    page.get_by_role("button", name="Pause scans", exact=True).click()
+    expect(page.locator(".marker-status h3")).to_have_text("Scans paused")
+    expect(page.locator(".marker-status")).not_to_contain_text("Analyzing credits")
+    album.keep("playback-markers-paused")
+    page.get_by_role("button", name="Resume scans", exact=True).click()
+    expect(page.locator(".marker-status h3")).to_have_text("Analyzing media")
+    # A second console opens the bookmark directly. Its pause must appear
+    # here without a navigation or a manual refresh, even while the
+    # operator is adjusting the schedule in the first tab.
+    hour = page.get_by_label("From hour (UTC)", exact=True)
+    saved = hour.input_value()
+    draft = "12" if saved != "12" else "18"
+    hour.fill(draft)
+    expect(page.get_by_text("Unsaved changes", exact=True)).to_be_visible()
+    other = page.context.new_page()
+    try:
+        other.goto(server.url + "#playback-markers")
+        other.get_by_role("button", name="Pause scans", exact=True).click()
+        expect(other.locator(".marker-status h3")).to_have_text("Scans paused")
+    finally:
+        other.close()
+        page.bring_to_front()
+    expect(page.locator(".marker-status h3")).to_have_text("Scans paused", timeout=PATIENCE)
+    expect(hour).to_have_value(draft)
+    resume = page.get_by_role("button", name="Resume scans", exact=True)
+    expect(resume).to_have_attribute("aria-disabled", "true")
+    hour.fill(saved)
+    expect(resume).to_be_enabled()
+    resume.click()
+    expect(page.locator(".marker-status h3")).to_have_text("Analyzing media")
+    picker = page.locator(".playback-markers .pane.list")
+    expect(page.get_by_role("button", name="Show failed", exact=True)).to_have_count(1)
+    picker.get_by_role("button", name="Show failed").click()
+    expect(picker.get_by_role("button", name="The Last Reel")).to_have_count(0)
+    picker.get_by_role("button", name="Summer Crossing.mkv").click()
+    expect(page.locator(".marker-status")).to_contain_text("Scan failed")
+    expect(page.locator(".marker-status")).to_contain_text("Attempt 4 of 4")
+    album.keep("playback-markers-failure")
+    picker.get_by_role("button", name="Show all files").click()
+    picker.get_by_role("button", name="Midnight Expressway.mkv").click()
+    expect(page.locator(".marker-status h3")).to_have_text("Analyzing credits")
+    page.get_by_role("button", name="The Last Reel").click()
+    expect(page.get_by_role("button", name="Analyze file", exact=True)).to_be_visible()
+    album.keep("playback-markers-file")
+    album.close()
+
+
 def decide(page, server, pictures, engine):
     """A backup of another server, a file that could be several titles, and what somebody may
     do."""
@@ -2183,7 +2271,7 @@ def account_colours(page, server, pictures, engine):
     violet = colours()
     assert violet[1] == violet[2] and not set(violet) & set(usual), violet
     for name in ("Overview", "Activity", "Settings"):
-        open_page(page, name)
+        open_page(page, "All settings" if name == "Settings" else name)
         page.screenshot(path=pictures / f"{engine}-colours-{name.lower()}.png")
     page.get_by_role("button", name="Server issues").click()
     expect(page.get_by_role("dialog", name="Server issues")).to_be_visible()
@@ -2311,8 +2399,8 @@ def main(console, samples, pictures, artwork=None):
     usual = {"viewport": USUAL, "timezone_id": "Europe/Berlin"}
     large_text = {"viewport": LARGE_TEXT}
     parts = [(first_day, large_text), (account_security, {"viewport": PHONE})]
-    pages = (visit, libraries, live_tv, sources, friends, decide, everywhere, connect, beside,
-             account_colours)
+    pages = (visit, libraries, live_tv, sources, friends, playback_markers, decide, everywhere,
+             connect, beside, account_colours)
     parts += [(part, usual) for part in pages]
     parts += [(by_keyboard, large_text)]
     parts += [(part, small) for part in (bad_moments, other_form, no_cookies, late_answers)]

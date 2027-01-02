@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- At most a page of IDs plus the local worker. Never trust a client ID\n-- (or a previous scope check) to grant access to a file or a file name.\nSELECT j.file_id AS \"file_id!\", j.kind AS \"kind!\", j.job_state AS \"state!\",\n       j.attempts AS \"attempts!\", j.failure AS \"failure?\",\n       greatest(0,ceil(extract(epoch FROM j.available_at-now())))::bigint AS \"delay!\",\n       CASE WHEN j.token=$4 AND j.job_state='leased' THEN f.filename END AS \"working?\"\nFROM playback_marker_queue j\nJOIN users u ON u.id=$1 AND u.is_active\n-- Limit source lookups to one per selected job. Inlining this view\n-- can otherwise walk the entire library on a custom plan.\nCROSS JOIN LATERAL (\n    SELECT filename FROM playback_marker_sources\n    WHERE file_id=j.file_id AND library_id=j.library_id\n    LIMIT 1\n) f\nWHERE j.library_id=$2 AND j.file_id=ANY($3::uuid[])\n  AND (SELECT ferrex.content_account_can_read_library($1,$2))\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "state!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "attempts!",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "failure?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "delay!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "working?",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "da895034e7b2e299bc366f90b45766908a6d8d3a3a73d921af9f8021f66f93a6"
+}

@@ -13,6 +13,7 @@ use ferrex_core::{
         ApiResponse,
         playback::markers::{
             EditMarkers, MarkerLibrary, MarkerMaintenance, MarkerReview,
+            MarkerStatus,
         },
     },
     database::repositories::playback_markers::PlaybackMarkers,
@@ -28,6 +29,8 @@ type Answer<T> = AppResult<Json<ApiResponse<T>>>;
 pub struct Page {
     q: Option<String>,
     after: Option<Uuid>,
+    #[serde(default)]
+    failed: bool,
 }
 
 fn store(state: &AppState) -> PlaybackMarkers {
@@ -53,17 +56,86 @@ fn answer<T>(r: Result<T, MediaError>) -> Answer<T> {
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct Visible {
+    files: Option<String>,
+}
+
+fn visible(files: Option<String>) -> Result<Vec<Uuid>, MediaError> {
+    let Some(files) = files.filter(|f| !f.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let invalid = || MediaError::InvalidMedia("marker_page_size".into());
+    if files.len() > 50 * 37 {
+        return Err(invalid());
+    }
+    files
+        .split(',')
+        .enumerate()
+        .map(|(i, s)| {
+            if i >= 50 {
+                return Err(invalid());
+            }
+            Uuid::parse_str(s).map_err(|_| invalid())
+        })
+        .collect()
+}
+
+pub async fn status(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(library): Path<Uuid>,
+    Query(page): Query<Visible>,
+) -> Answer<MarkerStatus> {
+    let files = match visible(page.files) {
+        Ok(files) => files,
+        Err(e) => return answer(Err(e)),
+    };
+    let (worker, current) = state.playbacks().marker_worker.snapshot();
+    answer(
+        store(&state)
+            .status(user.id, library, &files, worker, current)
+            .await,
+    )
+}
+
+async fn overview(
+    state: &AppState,
+    account: Uuid,
+    library: Uuid,
+    page: Page,
+) -> Result<MarkerLibrary, MediaError> {
+    let store = store(state);
+    let mut data = store
+        .library_page(
+            account,
+            library,
+            page.q.as_deref(),
+            page.after,
+            page.failed,
+        )
+        .await?;
+    let files = data.files.iter().map(|f| f.file_id).collect::<Vec<_>>();
+    let (worker, current) = state.playbacks().marker_worker.snapshot();
+    let status = store
+        .status(account, library, &files, worker, current)
+        .await?;
+    // A fast scan or another console may have updated the queue while
+    // the catalog counts were being read. Prefer the later snapshot.
+    data.policy = status.policy.clone();
+    data.queued = status.pending();
+    data.failed = status.failed;
+    data.status = Some(status);
+    Ok(data)
+}
+
 pub async fn library(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Path(library): Path<Uuid>,
     Query(page): Query<Page>,
 ) -> Answer<MarkerLibrary> {
-    answer(
-        store(&state)
-            .library(user.id, library, page.q.as_deref(), page.after)
-            .await,
-    )
+    answer(overview(&state, user.id, library, page).await)
 }
 
 pub async fn maintain(
@@ -80,11 +152,8 @@ pub async fn maintain(
     if let Err(e) = store.maintain(user.id, library, request).await {
         return answer(Err(e));
     }
-    answer(
-        store
-            .library(user.id, library, page.q.as_deref(), page.after)
-            .await,
-    )
+    state.playbacks().marker_worker.wake.notify_one();
+    answer(overview(&state, user.id, library, page).await)
 }
 
 pub async fn file(

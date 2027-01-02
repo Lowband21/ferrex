@@ -84,6 +84,7 @@ const STOPPED_FOR: Duration = Duration::from_secs(60);
 pub struct Playbacks {
     pub(crate) stories: super::story::Reels,
     cue_reports: Mutex<super::markers::ReportWindow>,
+    pub(crate) marker_worker: super::markers::Monitor,
     inspector: Arc<Inspector>,
     /// Who has the films that are not here.
     origins: Origins,
@@ -271,6 +272,7 @@ impl Playbacks {
         Self {
             stories: Default::default(),
             cue_reports: Mutex::default(),
+            marker_worker: Default::default(),
             inspector,
             origins,
             store: Store::new(pool.clone()),
@@ -1058,13 +1060,23 @@ impl Playbacks {
 
     /// Discretionary file reads yield to a viewer or a converter. Avoid
     /// allocating a viewer list or consulting the database on every poll.
-    pub(super) fn busy_for_markers(&self) -> bool {
-        self.routes.conversions() != 0
-            || self.routes.is_testing()
-            || lock(&self.originals).values().any(|load| load.goes_on())
+    pub(super) fn marker_block(
+        &self,
+    ) -> Option<ferrex_core::api::types::playback::markers::MarkerWorker> {
+        use ferrex_core::api::types::playback::markers::MarkerWorker;
+        if self.routes.is_testing() {
+            Some(MarkerWorker::Testing)
+        } else if self.routes.conversions() != 0 {
+            Some(MarkerWorker::Converting)
+        } else if lock(&self.originals).values().any(|load| load.goes_on())
             || lock(&self.live)
                 .values()
                 .any(|live| live.idle() < AWAY_AFTER)
+        {
+            Some(MarkerWorker::Playback)
+        } else {
+            None
+        }
     }
 
     /// Who is watching, with the stream that plays unless it is the original.

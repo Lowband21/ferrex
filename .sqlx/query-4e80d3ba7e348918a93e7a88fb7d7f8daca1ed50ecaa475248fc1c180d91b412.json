@@ -1,0 +1,137 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Poll only jobs and the three most recent requests. No catalog walk,\n-- per-season pricing, decoder work or visibility into other libraries.\nWITH allowed AS MATERIALIZED (\n    SELECT l.id, p.policy, ferrex.marker_work_allowed(p.policy - 'paused') AS in_window,\n           extract(epoch FROM date_trunc('day', now() AT TIME ZONE 'UTC')\n               + make_interval(hours => (p.policy->>'from_hour')::int)\n               - (now() AT TIME ZONE 'UTC')) AS until_start\n    FROM libraries l\n    JOIN users u ON u.id=$1 AND u.is_active\n    LEFT JOIN playback_marker_settings p ON p.library_id=l.id\n    WHERE l.id=$2 AND l.enabled AND l.library_type IN ('movies','tvshows')\n      AND ferrex.content_account_can_read_library(u.id,l.id)\n), states AS (\n    -- Classify a job once, before assembling the counters. A priority has\n    -- at most five states, regardless of the size of the scan.\n    SELECT j.priority,j.job_state,count(*) AS n,count(b.library_id) AS in_run,\n        min(j.failure) AS issue,min(j.available_at) AS ready,min(j.requested_at) AS oldest\n    FROM allowed a\n    JOIN playback_marker_queue j ON j.library_id=a.id\n    LEFT JOIN playback_marker_scans b USING(library_id,priority,requested_at,kind)\n    GROUP BY j.priority,j.job_state\n), counts AS (\n    SELECT priority,\n        max(n) FILTER (WHERE job_state='waiting') AS waiting,\n        max(n) FILTER (WHERE job_state='leased') AS leased,\n        max(n) FILTER (WHERE job_state='indexing') AS indexing,\n        max(n) FILTER (WHERE job_state='retrying') AS retrying,\n        max(n) FILTER (WHERE job_state='failed') AS failed,\n        max(issue) FILTER (WHERE job_state='failed') AS terminal_issue,\n        max(issue) FILTER (WHERE job_state='retrying') AS transient_issue,\n        min(ready) FILTER (WHERE job_state='retrying') AS retry_at,\n        min(oldest) FILTER (WHERE job_state<>'failed') AS oldest,\n        (sum(in_run) FILTER (WHERE job_state<>'failed'))::bigint AS run_pending,\n        max(in_run) FILTER (WHERE job_state='failed') AS run_failed\n    FROM states\n    GROUP BY priority\n)\nSELECT a.policy AS \"policy?\",\n       CASE WHEN NOT a.in_window THEN\n           ceil(a.until_start+CASE WHEN a.until_start<0 THEN 86400 ELSE 0 END)::bigint\n       END AS \"opens_in?\",\n       scope.priority AS \"priority!\",\n       coalesce(c.waiting,0) AS \"waiting!\", coalesce(c.leased,0) AS \"leased!\",\n       coalesce(c.indexing,0) AS \"indexing!\", coalesce(c.retrying,0) AS \"retrying!\",\n       coalesce(c.failed,0) AS \"failed!\", c.terminal_issue AS \"terminal_issue?\",\n       c.transient_issue AS \"transient_issue?\",\n       ceil(extract(epoch FROM c.retry_at-now()))::bigint AS \"retry_in?\",\n       floor(extract(epoch FROM now()-c.oldest))::bigint AS \"age?\",\n       (extract(epoch FROM b.requested_at) * 1000000)::bigint AS \"requested_at_us?\",\n       b.kind AS \"kind?\", b.total AS \"total?\", b.completed AS \"completed?\",\n       floor(extract(epoch FROM now()-b.requested_at))::bigint AS \"run_age?\",\n       b.carried_over AS \"carried_over?\",\n       coalesce(c.run_pending,0) AS \"run_pending!\", coalesce(c.run_failed,0) AS \"run_failed!\"\nFROM allowed a\nCROSS JOIN (VALUES (0::smallint),(1),(2),(3)) scope(priority)\nLEFT JOIN counts c ON c.priority=scope.priority\nLEFT JOIN playback_marker_scans b ON b.library_id=a.id AND b.priority=scope.priority\nORDER BY b.requested_at DESC NULLS LAST,scope.priority\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "policy?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "opens_in?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "priority!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "waiting!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "leased!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "indexing!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "retrying!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "failed!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "terminal_issue?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "transient_issue?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "retry_in?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "age?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "requested_at_us?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 13,
+        "name": "kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "total?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 15,
+        "name": "completed?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 16,
+        "name": "run_age?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 17,
+        "name": "carried_over?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 18,
+        "name": "run_pending!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 19,
+        "name": "run_failed!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false,
+      false,
+      false,
+      null,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "4e80d3ba7e348918a93e7a88fb7d7f8daca1ed50ecaa475248fc1c180d91b412"
+}

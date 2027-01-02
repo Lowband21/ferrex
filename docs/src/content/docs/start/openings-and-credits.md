@@ -26,7 +26,8 @@ a scene automatically. A roll with nothing left to jump to has no skip
 button.
 
 In **Settings → Playback → Skips & scenes**, set **Openings** to **Off**, **Ask**
-(the default), **Watch once** or **Auto**. A countdown requires a
+(the default), **Watch once** or **Auto**. Set these choices on each desktop.
+The server shares marker timings and watch progress. A countdown requires a
 locally verified match to a reviewed theme and permission from the
 library. **Watch once** waits until you've watched that theme through
 during this sign-in. Choose **Stay** during the five-second countdown
@@ -70,7 +71,7 @@ and choose **Wrong timing**. Indicate whether the jump landed too early,
 too late or missed a scene. Reporting is optional. A rewind or Undo never
 sends feedback.
 
-Review shows the offered interval and the problem. It omits your account,
+The **Playback markers** page shows the offered interval and the problem. It omits your account,
 device and playback position. Reporting leaves your bookmark alone.
 
 ## Leave when you're done

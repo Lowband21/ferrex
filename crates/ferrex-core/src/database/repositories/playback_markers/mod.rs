@@ -6,8 +6,10 @@ mod jobs;
 mod reports;
 mod resolve;
 mod review;
+mod status;
 
 pub use jobs::*;
+pub use status::MarkerActivity;
 
 use super::watch_status::{OrdinaryEnding, PostgresWatchStatusRepository};
 use crate::{

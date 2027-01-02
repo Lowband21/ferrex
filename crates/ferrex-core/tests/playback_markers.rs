@@ -4,16 +4,17 @@
 use anyhow::{Context, Result};
 use ferrex_core::{
     api::types::playback::markers::{
-        EditMarkers, Evidence, MarkerChange, MarkerMaintenance, MarkerMap,
-        MarkerPolicy, MarkerReview, ScanMarkers, Segment, SegmentKind,
-        Suggestion,
+        EditMarkers, Evidence, MarkerChange, MarkerFailure, MarkerJobState,
+        MarkerKind, MarkerMaintenance, MarkerMap, MarkerPolicy, MarkerReview,
+        MarkerScope, MarkerStage, MarkerStatus, MarkerWorker, ScanMarkers,
+        Segment, SegmentKind, Suggestion,
     },
     database::{
         repositories::{
             content_access::PostgresContentAccessRepository,
             playback_markers::{
-                MarkerAnalysis, MarkerFeatures, MarkerJob, MarkerResult,
-                MarkerWork, PlaybackMarkers, source_stamp,
+                MarkerActivity, MarkerAnalysis, MarkerFeatures, MarkerJob,
+                MarkerResult, MarkerWork, PlaybackMarkers, source_stamp,
             },
         },
         repository_ports::content_access::ContentAccessRepository,
@@ -224,6 +225,26 @@ impl Fixture {
             )
             .await?;
         Ok(())
+    }
+
+    async fn status(&self, job: Option<&MarkerJob>) -> Result<MarkerStatus> {
+        let activity = job.map(|j| MarkerActivity {
+            file: j.file,
+            library: j.library,
+            token: j.token(),
+            stage: MarkerStage::Chapters,
+            elapsed_secs: 11,
+        });
+        Ok(self
+            .repo
+            .status(
+                self.owner(),
+                self.library,
+                &[self.file],
+                MarkerWorker::Ready,
+                activity,
+            )
+            .await?)
     }
 
     async fn claim(&self) -> Result<MarkerJob> {
@@ -1224,6 +1245,19 @@ async fn a_last_attempt_is_pending_until_failure_or_expiry(
     assert_eq!((stats.queued, stats.failed), (0, 1));
     assert!(!stats.files[0].queued && stats.files[0].failed);
     assert!(f.repo.claim().await?.is_none());
+    // A worker can also disappear on its last attempt. The expired lease
+    // is recoverable and its old token cannot publish a result.
+    sqlx::query("UPDATE playback_marker_jobs SET failure=NULL,available_at=now() WHERE file_id=$1")
+        .bind(f.file).execute(&pool).await?;
+    let lost = f.status(Some(&last)).await?;
+    assert_eq!((lost.leased, lost.failed), (0, 1));
+    assert_eq!(lost.example_issue, Some(MarkerFailure::Interrupted));
+    assert_eq!(lost.jobs[0].issue, Some(MarkerFailure::Interrupted));
+    f.repo
+        .maintain(f.owner(), MOVIES, MarkerMaintenance::RetryFailed)
+        .await?;
+    assert!(!f.repo.publish(&last, f.result(vec![])?).await?);
+    assert_eq!(f.status(None).await?.waiting, 1);
     Ok(())
 }
 
@@ -1400,6 +1434,9 @@ async fn a_failed_opening_can_retry_without_repeating_or_losing_the_tail(
     );
     let review = f.review().await?;
     assert_eq!(review.suggestions, [opening, uncertain.clone()]);
+    let partial = f.status(None).await?;
+    assert_eq!(partial.example_issue, Some(MarkerFailure::Opening));
+    assert_eq!((partial.retrying, partial.runs[0].completed), (1, 0));
     assert!(review.playback.finish_at_ms.is_none());
     sqlx::query(
         "UPDATE playback_marker_jobs SET available_at=now() WHERE file_id=$1",
@@ -1413,6 +1450,12 @@ async fn a_failed_opening_can_retry_without_repeating_or_losing_the_tail(
     assert!(f.repo.publish(&retry, run(vec![], false)?).await?);
     let after = f.review().await?;
     assert_eq!(after.suggestions, [uncertain]);
+    let complete = f.status(None).await?;
+    assert_eq!(
+        complete.runs[0].requested_at_us,
+        partial.runs[0].requested_at_us
+    );
+    assert_eq!((complete.pending(), complete.runs[0].completed), (0, 1));
     assert!(after.playback.finish_at_ms.is_none());
     assert!(f.repo.claim().await?.is_none());
     f.scan(ScanMarkers::Analyze).await?;
@@ -1484,6 +1527,10 @@ async fn a_season_is_priced_and_claimed_outside_a_filtered_page_only_in_its_own_
         ));
     }
     scan(scope.series_id, 1, ScanMarkers::Analyze).await?;
+    let status = f.status(None).await?;
+    assert_eq!(status.runs.len(), 1);
+    assert_eq!(status.runs[0].scope, MarkerScope::Season);
+    assert_eq!((status.runs[0].total, status.runs[0].pending), (2, 2));
     let first = f.repo.claim().await?.context("first episode")?;
     let other = f.repo.claim().await?.context("next episode")?;
     assert_eq!(first.work, MarkerWork::Analyze);
@@ -1574,6 +1621,9 @@ async fn unassigned_files_are_deferred_in_bounded_groups_without_using_decoder_r
     assert_eq!(counts().await?, (8, 0));
     let due = f.claim().await?;
     assert_eq!(counts().await?, (10, 0));
+    let status = f.status(Some(&due)).await?;
+    assert_eq!((status.indexing, status.leased, status.failed), (10, 1, 0));
+    assert!(status.runs.is_empty());
     assert!(f.repo.publish(&due, f.result(vec![])?).await?);
     assert!(f.repo.claim().await?.is_none());
     // A delayed catalog reference can rescue a deferred file on its next poll.
@@ -1630,5 +1680,241 @@ async fn review_can_preview_the_committed_map_without_blocking_the_publisher(
         Err(MediaError::Conflict(_))
     ));
     assert!(f.review().await?.saved.is_none());
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn an_administrator_can_resume_without_replacing_the_original_queue(
+    pool: PgPool,
+) -> Result<()> {
+    let f = Fixture::new(&pool, MOVIES, None).await?;
+    let mut policy = MarkerPolicy {
+        paused: true,
+        cache_mib: 245,
+        analyze: true,
+        offers: false,
+        ..Default::default()
+    };
+    f.configure(policy.clone()).await?;
+    f.repo
+        .maintain(
+            f.owner(),
+            MOVIES,
+            MarkerMaintenance::Scan {
+                file_id: None,
+                mode: ScanMarkers::Chapters,
+            },
+        )
+        .await?;
+    let before = f.status(None).await?;
+    assert!(before.policy.paused);
+    assert_eq!(before.opens_in_secs, None);
+    assert_eq!((before.waiting, before.pending(), before.failed), (1, 1, 0));
+    assert_eq!(before.runs[0].scope, MarkerScope::Library);
+    assert_eq!(before.runs[0].kind, MarkerKind::Chapters);
+    assert_eq!(before.runs[0].total, 1);
+    assert_eq!(before.jobs[0].attempts, 0);
+    assert!(f.repo.claim().await?.is_none());
+    // A second console saved an old draft after the first one paused.
+    policy.cache_mib = 400;
+    let stale = MarkerPolicy {
+        paused: false,
+        ..policy.clone()
+    };
+    f.repo
+        .maintain(
+            f.owner(),
+            MOVIES,
+            MarkerMaintenance::Configure { policy: stale },
+        )
+        .await?;
+    assert_eq!(f.status(None).await?.policy, policy);
+    assert!(f.repo.claim().await?.is_none());
+    let resume = MarkerMaintenance::Pause { paused: false };
+    f.repo.maintain(f.owner(), MOVIES, resume).await?;
+    policy.paused = false;
+    let stale = MarkerPolicy {
+        paused: true,
+        ..policy.clone()
+    };
+    f.repo
+        .maintain(
+            f.owner(),
+            MOVIES,
+            MarkerMaintenance::Configure { policy: stale },
+        )
+        .await?;
+    let claimed = f.claim().await?;
+    let live = f.status(Some(&claimed)).await?;
+    assert_eq!(live.policy, policy);
+    assert_eq!((live.waiting, live.leased), (0, 1));
+    assert_eq!(live.jobs[0].state, MarkerJobState::Leased);
+    let file = live
+        .active
+        .context("worker did not corroborate live lease")?;
+    assert_eq!(file.name, "Story.mkv");
+    assert_eq!(file.elapsed_secs, 11);
+    assert_eq!(file.stage, MarkerStage::Chapters);
+    assert!(f.status(None).await?.active.is_none());
+    // A rescan of the same file replaces the original request. Its
+    // predecessor cannot report activity for a new lease or earn a success.
+    f.scan(ScanMarkers::Chapters).await?;
+    let next = f.claim().await?;
+    assert!(f.status(Some(&claimed)).await?.active.is_none());
+    assert!(!f.repo.publish(&claimed, f.result(vec![])?).await?);
+    assert!(f.repo.publish(&next, f.result(vec![])?).await?);
+    let after = f.status(None).await?;
+    assert_eq!(after.pending(), 0);
+    assert!(after.jobs.is_empty());
+    let first = after
+        .runs
+        .iter()
+        .find(|r| r.scope == MarkerScope::Library)
+        .unwrap();
+    let last = after
+        .runs
+        .iter()
+        .find(|r| r.scope == MarkerScope::File)
+        .unwrap();
+    assert_eq!(
+        (first.total, first.completed, first.pending, first.failed),
+        (1, 0, 0, 0)
+    );
+    assert_eq!(
+        (last.total, last.completed, last.pending, last.failed),
+        (1, 1, 0, 0)
+    );
+    let report = f.repo.library(f.owner(), MOVIES, None, None).await?;
+    assert_eq!(
+        (report.checked, report.analyzed, report.with_chapters),
+        (1, 0, 0)
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn automatic_retries_final_failure_and_explicit_recovery_are_distinct(
+    pool: PgPool,
+) -> Result<()> {
+    let f = Fixture::new(&pool, MOVIES, None).await?;
+    f.scan(ScanMarkers::Analyze).await?;
+    for attempt in 1..=4 {
+        let job = f.claim().await?;
+        let leased = f.status(Some(&job)).await?;
+        assert_eq!((leased.leased, leased.failed), (1, 0));
+        assert_eq!(leased.jobs[0].attempts, attempt);
+        if attempt == 4 {
+            f.repo
+                .maintain(f.owner(), MOVIES, MarkerMaintenance::RetryFailed)
+                .await?;
+            assert!(f.repo.keep(&job).await?);
+        }
+        f.repo
+            .release_with(&job, Some(MarkerFailure::Decode))
+            .await?;
+        let status = f.status(None).await?;
+        assert_eq!(status.example_issue, Some(MarkerFailure::Decode));
+        assert_eq!(status.jobs[0].issue, status.example_issue);
+        let failed = f
+            .repo
+            .library_page(f.owner(), MOVIES, None, None, true)
+            .await?;
+        if attempt < 4 {
+            assert_eq!(
+                (status.retrying, status.waiting, status.failed),
+                (1, 0, 0)
+            );
+            assert_eq!(status.jobs[0].state, MarkerJobState::Retrying);
+            assert!(
+                status.jobs[0]
+                    .delay_secs
+                    .abs_diff(status.next_retry_secs.unwrap())
+                    <= 2
+            );
+            assert!(
+                status.next_retry_secs.unwrap() > 0
+                    && status.next_retry_secs.unwrap()
+                        <= 60 * u64::from(attempt).pow(2)
+            );
+            assert!(failed.files.is_empty());
+            sqlx::query("UPDATE playback_marker_jobs SET available_at=now() WHERE file_id=$1")
+                .bind(f.file).execute(&pool).await?;
+        } else {
+            assert_eq!((status.pending(), status.failed), (0, 1));
+            assert_eq!(
+                (status.runs[0].completed, status.runs[0].failed),
+                (0, 1)
+            );
+            assert_eq!(status.jobs[0].state, MarkerJobState::Failed);
+            assert_eq!(failed.files.len(), 1);
+        }
+    }
+    f.repo
+        .maintain(f.owner(), MOVIES, MarkerMaintenance::RetryFailed)
+        .await?;
+    let reset = f.status(None).await?;
+    assert_eq!(
+        (reset.jobs[0].attempts, reset.waiting, reset.failed),
+        (0, 1, 0)
+    );
+    assert_eq!((reset.runs[0].pending, reset.runs[0].failed), (1, 0));
+    let job = f.claim().await?;
+    f.repo.release_with(&job, None).await?;
+    let paused = f.status(None).await?;
+    assert_eq!((paused.waiting, paused.leased, paused.retrying), (1, 0, 0));
+    assert_eq!(paused.jobs[0].issue, None);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn status_honors_schedule_access_and_the_selected_library(
+    pool: PgPool,
+) -> Result<()> {
+    let f = Fixture::new(&pool, MOVIES, None).await?;
+    let show = Fixture::new(&pool, SHOWS, None).await?;
+    show.scan(ScanMarkers::Chapters).await?;
+    let other = show.claim().await?;
+    f.scan(ScanMarkers::Chapters).await?;
+    let h: i32 = sqlx::query_scalar(
+        "SELECT extract(hour FROM now() AT TIME ZONE 'UTC')::int",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let from = ((h + 3) % 24) as u8;
+    f.configure(MarkerPolicy {
+        from_hour: from,
+        until_hour: (from + 4) % 24,
+        ..Default::default()
+    })
+    .await?;
+    let closed = f.status(Some(&other)).await?;
+    assert!((7100..=10800).contains(&closed.opens_in_secs.unwrap()));
+    assert_eq!(closed.worker, MarkerWorker::OtherWork);
+    assert!(closed.active.is_none());
+    assert!(f.repo.claim().await?.is_none());
+    let visible = f
+        .repo
+        .status(f.owner(), MOVIES, &[show.file], MarkerWorker::Ready, None)
+        .await?;
+    assert!(visible.jobs.is_empty());
+    let unknown = f
+        .repo
+        .status(Uuid::new_v4(), MOVIES, &[f.file], MarkerWorker::Ready, None)
+        .await;
+    assert!(matches!(unknown, Err(MediaError::NotFound(_))));
+    let too_many = f
+        .repo
+        .status(f.owner(), MOVIES, &[f.file; 51], MarkerWorker::Ready, None)
+        .await;
+    assert!(matches!(too_many, Err(MediaError::InvalidMedia(_))));
     Ok(())
 }

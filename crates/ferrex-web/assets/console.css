@@ -1097,13 +1097,32 @@ button.card:focus-visible { outline-offset: 2px; }
 .list .filters { padding: 8px 12px; }
 .list .filters .choice { width: 100%; }
 #review-related { white-space: normal; height: auto; min-height: 36px; padding-block: 5px; }
-.review > .pane.list { overflow-y: auto; }
-.review > .pane.list > .scroll { min-height: 62px; }
+:is(.review, .playback-markers) > .pane.list { overflow-y: auto; }
+:is(.review, .playback-markers) > .pane.list > .scroll { min-height: 62px; }
 
 .marker-section { display: grid; gap: 14px; padding: var(--edge) var(--rest) var(--edge) var(--edge); min-width: 0; }
 .marker-section + .marker-section { border-top: 1px solid var(--seam-strong); }
 .marker-section h3, .marker-section p, .marker-evidence b { overflow-wrap: anywhere; }
 .marker-section .dim { font-size: 13px; line-height: 1.45; }
+.marker-status { gap: 9px; font-variant-numeric: tabular-nums; }
+.marker-status .marker-actions { margin-top: 5px; }
+.marker-state, .marker-progress { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 16px; }
+.marker-state h3 { font-size: 19px; }
+.marker-tally { font-size: 14px; color: var(--soft); }
+.marker-progress progress { flex: 1 1 180px; min-width: 0; max-width: 100%; height: 8px; appearance: none; background: var(--well); border: 0; accent-color: var(--mark); }
+.marker-progress progress::-webkit-progress-bar { background: var(--well); }
+.marker-progress progress::-webkit-progress-value { background: var(--mark); }
+.marker-progress progress::-moz-progress-bar { background: var(--mark); }
+.playback-markers .list .footer { flex-wrap: wrap; height: auto; }
+.playback-markers .list .footer .action {
+  /* Buttons that wrap onto a second row must each size their own line. */
+  flex: 1 1 auto;
+  min-height: 40px;
+  height: auto;
+  max-width: 100%;
+  padding: 6px 10px;
+  white-space: normal;
+}
 .marker-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr)); gap: 18px; }
 .marker-counts dd { margin: 2px 0 0; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .marker-row, .marker-actions, .marker-evidence { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
@@ -1340,9 +1359,9 @@ div.marker-frame { cursor: default; }
    moves along with it. Only what decides about it stays in place, with its
    words beside its buttons or above them. */
 @media (max-height: 519px) {
-  .work:is(.sources, .review) > main { overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 126px; }
-  .work:is(.sources, .review) > main > * { flex-shrink: 0; }
-  .work:is(.sources, .review) > main > .scroll { flex: 1 0 auto; overflow: visible; }
+  .work:is(.sources, .review, .playback-markers) > main { overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 126px; }
+  .work:is(.sources, .review, .playback-markers) > main > * { flex-shrink: 0; }
+  .work:is(.sources, .review, .playback-markers) > main > .scroll { flex: 1 0 auto; overflow: visible; }
   .work:is(.sources, .review) > main > .changes { position: sticky; bottom: 0; z-index: 2; }
 }
 
@@ -1390,7 +1409,7 @@ div.marker-frame { cursor: default; }
   .pane.list { width: auto !important; max-height: 38%; border-bottom: 1px solid var(--seam-strong); }
   .work > .seam { display: none; }
   .pane.details { width: auto !important; max-width: none; inset: 0; }
-  .review > .pane.list { max-height: 44%; }
+  :is(.review, .playback-markers) > .pane.list { max-height: 44%; }
   .list .seam { display: none; }
   .groups { height: auto !important; }
   .groups .bar { display: none; }

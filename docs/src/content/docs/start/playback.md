@@ -53,6 +53,8 @@ Open a movie, or choose a season and episode. Choose **Play** for a new title, *
 
 Ferrex saves progress to your account on this server. To finish later on another device, leave playback, sign in to the same server with the same account and choose **Resume**. To switch screens while the video is playing, use [Move](/start/devices/).
 
+Set autoplay, seek increments and skip or scene preferences separately on each desktop. The default subtitle mode follows your account on the same server.
+
 If a film has long credits, you can leave at the start of a confirmed final roll. If a scene comes later, Ferrex can keep your place through the last minute. See [Skip the opening and find extra scenes](/start/openings-and-credits/) for the desktop controls.
 
 On desktop, choose **Trailer** if [your library has one](/operator/libraries/#add-trailers) for the movie or series. It leaves your place and your history as they are.

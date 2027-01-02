@@ -1314,11 +1314,90 @@ pub fn reported_marker_file() -> review::markers::MarkerReview {
 
 /// A small marker coverage report for the first library.
 pub fn marker_library() -> review::markers::MarkerLibrary {
-    use review::markers::{MarkerFile, MarkerLibrary};
+    use review::markers::{
+        MarkerActive, MarkerFailure, MarkerFile, MarkerJobInfo, MarkerJobState,
+        MarkerKind, MarkerLibrary, MarkerRun, MarkerScope, MarkerStage,
+        MarkerStatus, MarkerWorker,
+    };
     let file = marker_file();
     let reported = reported_marker_file();
+    let library_id = libraries().all[0].id;
+    let current = MarkerFile {
+        file_id: Uuid::from_u128(967),
+        name: "Midnight Expressway.mkv".into(),
+        season: None,
+        revision: None,
+        duration_ms: Some(6_250_000),
+        chapters: 0,
+        recognized: 0,
+        suggestions: 0,
+        edited: false,
+        analyzed: false,
+        queued: true,
+        failed: false,
+        reported: false,
+    };
+    let failed = MarkerFile {
+        file_id: Uuid::from_u128(968),
+        name: "Summer Crossing.mkv".into(),
+        duration_ms: None,
+        queued: false,
+        failed: true,
+        ..current.clone()
+    };
     MarkerLibrary {
-        library_id: libraries().all[0].id,
+        library_id,
+        analyzed: 313,
+        checked: 315,
+        status: Some(MarkerStatus {
+            library_id,
+            policy: Default::default(),
+            worker: MarkerWorker::Ready,
+            active: Some(MarkerActive {
+                file_id: current.file_id,
+                name: current.name.clone(),
+                stage: MarkerStage::Credits,
+                elapsed_secs: 36,
+            }),
+            opens_in_secs: None,
+            waiting: 2,
+            leased: 1,
+            retrying: 1,
+            indexing: 0,
+            failed: 1,
+            next_retry_secs: Some(118),
+            oldest_secs: Some(11925),
+            example_issue: Some(MarkerFailure::Source),
+            runs: vec![MarkerRun {
+                requested_at_us: 1_700_000_000_000_000,
+                kind: MarkerKind::Analyze,
+                scope: MarkerScope::Library,
+                total: 318,
+                completed: 313,
+                pending: 4,
+                failed: 1,
+                elapsed_secs: 11925,
+                carried_over: false,
+            }],
+            jobs: vec![
+                MarkerJobInfo {
+                    file_id: current.file_id,
+                    kind: MarkerKind::Analyze,
+                    state: MarkerJobState::Leased,
+                    attempts: 1,
+                    issue: None,
+                    delay_secs: 111,
+                },
+                MarkerJobInfo {
+                    file_id: failed.file_id,
+                    kind: MarkerKind::Analyze,
+                    state: MarkerJobState::Failed,
+                    attempts: 4,
+                    issue: Some(MarkerFailure::Source),
+                    delay_secs: 0,
+                },
+            ],
+        }),
         policy: Default::default(),
         files: vec![
             MarkerFile {
@@ -1331,6 +1410,7 @@ pub fn marker_library() -> review::markers::MarkerLibrary {
                 recognized: 1,
                 suggestions: 1,
                 edited: false,
+                analyzed: true,
                 queued: false,
                 failed: false,
                 reported: true,
@@ -1346,9 +1426,12 @@ pub fn marker_library() -> review::markers::MarkerLibrary {
                 recognized: 1,
                 suggestions: 1,
                 edited: false,
+                analyzed: true,
                 queued: false,
                 failed: false,
             },
+            current,
+            failed,
         ],
         next: None,
         total: 318,
@@ -1367,6 +1450,9 @@ pub fn marker_library() -> review::markers::MarkerLibrary {
 pub fn marker_series() -> review::markers::MarkerLibrary {
     use review::markers::{MarkerFile, MarkerLibrary, MarkerSeason};
     MarkerLibrary {
+        status: None,
+        checked: 682,
+        analyzed: 242,
         library_id: libraries().all[2].id,
         policy: Default::default(),
         files: vec![MarkerFile {
@@ -1384,6 +1470,7 @@ pub fn marker_series() -> review::markers::MarkerLibrary {
             recognized: 0,
             suggestions: 0,
             edited: false,
+            analyzed: false,
             queued: false,
             failed: false,
             reported: false,
@@ -1552,6 +1639,50 @@ fn depends(request: &Request) -> Option<String> {
     let source = origins().into_iter().map(|one| one.id);
     let mut source = source.filter(|id| address.contains(&id.to_string()));
     Some(match &request.ask {
+        Ask::Review(_, review::About::MarkerLibrary)
+            if request.method == Method::Post =>
+        {
+            use review::markers::{MarkerJobState, MarkerMaintenance};
+            let MarkerMaintenance::Pause { paused } =
+                serde_json::from_str(body).ok()?
+            else {
+                return None;
+            };
+            let mut page = marker_library();
+            if !address.ends_with(&page.library_id.to_string()) {
+                return None;
+            }
+            if asked("failed") == Some("true") {
+                page.files.retain(|f| f.failed);
+            }
+            if paused {
+                page.policy.paused = true;
+                let status = page.status.as_mut()?;
+                status.policy.paused = true;
+                status.active = None;
+                status.waiting += status.leased;
+                status.leased = 0;
+                for job in &mut status.jobs {
+                    if job.state == MarkerJobState::Leased {
+                        job.state = MarkerJobState::Waiting;
+                        job.attempts = job.attempts.saturating_sub(1);
+                    }
+                }
+            }
+            answer(&page)
+        }
+        Ask::Review(
+            _,
+            review::About::MarkerLibrary | review::About::MarkerCoverage,
+        ) if request.method == Method::Get
+            && asked("failed") == Some("true") =>
+        {
+            let mut page = [marker_library(), marker_series()]
+                .into_iter()
+                .find(|page| address.ends_with(&page.library_id.to_string()))?;
+            page.files.retain(|file| file.failed);
+            answer(&page)
+        }
         Ask::Share(_, sharing::About::Seen) => {
             let plan: Plan = serde_json::from_str(body).ok()?;
             answer(&sees(&plan, series))
@@ -1743,6 +1874,13 @@ pub fn answers() -> Vec<(String, String)> {
         ]
     });
     let markers = [
+        (
+            admin::playback_markers::STATUS.replace(
+                "{library_id}",
+                &marker_library().library_id.to_string(),
+            ),
+            answer(&marker_library().status),
+        ),
         (
             admin::playback_markers::LIBRARY.replace(
                 "{library_id}",

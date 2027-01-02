@@ -254,7 +254,8 @@ fn a_title_of_a_source_stands_beside_what_it_could_be() {
     shows(&drawn, &["Would add 4K", "TMDB 14784", "Leave it out"]);
     shows(&drawn, &["The rules take it as soon as you choose."]);
     shows(&drawn, &["Open North TV", "Look again"]);
-    offers_none(&drawn, &["Copy the path", "Playback markers"]);
+    offers_none(&drawn, &["Copy the path"]);
+    shows(&drawn, &["title=\"Playback markers\""]);
     let other = Message::ChooseTitle(652_004);
     let drawn = draw(vec![Message::Unclear(None, None), other]);
     shows(&drawn, &["Use The Fall (2019)", "is not in your libraries"]);
@@ -264,16 +265,45 @@ fn a_title_of_a_source_stands_beside_what_it_could_be() {
 }
 
 #[test]
+fn playback_markers_open_from_the_menu_without_a_review_queue() {
+    let page = Page::named("playback-markers").unwrap();
+    let editor = Access::new(false, ["libraries:update"]);
+    let drawn = draw_for(editor, vec![Message::Open(page)]);
+    shows(
+        &drawn,
+        &[
+            "work playback-markers",
+            "title=\"Playback markers\"",
+            "The Last Reel",
+            "Analyze library",
+        ],
+    );
+    assert!(!drawn.contains("Review titles"));
+    let other = Access::new(false, ["libraries:scan"]);
+    let refused = draw_for(other, vec![Message::Open(page)]);
+    shows(&refused, &["Your account may not see this"]);
+    assert!(!refused.contains("title=\"Playback markers\""));
+    assert!(!refused.contains("The Last Reel"));
+
+    let mut all = libraries();
+    all.all.clear();
+    let none = draw(vec![
+        Message::Open(page),
+        Message::Answered(Ask::Libraries, Ok((200, answer(&all)))),
+    ]);
+    shows(&none, &["No video libraries available", "Open Libraries"]);
+    offers_none(&none, &["Analyze library"]);
+    assert!(!none.contains("The Last Reel"));
+}
+
+#[test]
 fn playback_markers_show_coverage_protected_scenes_and_confirmation() {
     use ferrex_console::{
         review::markers::{Action, Field, ScanMarkers},
-        sample::{marker_file, marker_library},
+        sample::marker_file,
     };
     let edit = Message::MarkerReview;
-    let list = vec![
-        Message::Open(Page::Review),
-        edit(Action::Open(marker_library().library_id)),
-    ];
+    let list = vec![Message::Open(Page::PlaybackMarkers)];
     let library = draw(list.clone());
     shows(
         &library,
@@ -1022,7 +1052,7 @@ fn playback_markers_show_season_scope_for_a_selected_episode_only() {
     let series = marker_series();
     let edit = Message::MarkerReview;
     let mut steps = vec![
-        Message::Open(Page::Review),
+        Message::Open(Page::PlaybackMarkers),
         edit(Action::Open(series.library_id)),
     ];
     let buttons = ["Analyze season", "Cancel season scans"];
@@ -1068,12 +1098,11 @@ fn playback_markers_show_reported_skips_and_require_confirmation_to_release_them
  {
     use ferrex_console::{
         review::markers::{Action, Field},
-        sample::{marker_library, reported_marker_file},
+        sample::reported_marker_file,
     };
     let edit = Message::MarkerReview;
     let file = vec![
-        Message::Open(Page::Review),
-        edit(Action::Open(marker_library().library_id)),
+        Message::Open(Page::PlaybackMarkers),
         edit(Action::Select(reported_marker_file().file_id)),
     ];
     let editor = draw(file.clone());
@@ -1128,4 +1157,55 @@ fn playback_markers_show_reported_skips_and_require_confirmation_to_release_them
     let page = draw_for(restricted, news().into_iter().chain(file).collect());
     shows(&page, &["Credits · Missed scene", "Dismiss reports"]);
     offers_none(&page, &["Check skip start", "Check landing"]);
+}
+
+#[test]
+fn playback_markers_show_work_pause_and_individual_failure_recovery() {
+    use ferrex_console::{review::markers::Action, sample::marker_library};
+    let edit = Message::MarkerReview;
+    let open = Message::Open(Page::PlaybackMarkers);
+    let running = draw(vec![open.clone()]);
+    shows(
+        &running,
+        &[
+            "Analyzing media",
+            "<progress",
+            "Files processed",
+            "314 of 318",
+            "313 succeeded",
+            "1 retrying",
+            "Analyzing credits",
+            "Midnight Expressway.mkv",
+            "Pause scans",
+            "Retry failed",
+        ],
+    );
+    let paused = draw(vec![open.clone(), edit(Action::Pause(true))]);
+    shows(&paused, &["Scans paused", "Resume scans", "314 of 318"]);
+    assert!(!paused.contains("Analyzing credits"));
+    offers_none(&paused, &["Pause scans"]);
+    let failed = marker_library()
+        .files
+        .into_iter()
+        .find(|f| f.failed)
+        .unwrap();
+    let filtered = draw(vec![
+        open.clone(),
+        edit(Action::Failures(true)),
+        edit(Action::Select(failed.file_id)),
+    ]);
+    shows(
+        &filtered,
+        &[
+            "Show all files",
+            &failed.name,
+            "Scan failed",
+            "Check the mount and file permissions.",
+            "Attempt 4 of 4",
+        ],
+    );
+    assert!(!filtered.contains("The Last Reel"));
+    offers_none(&filtered, &["Pause scans", "Retry failed"]);
+    let retry = draw(vec![open, edit(Action::RetryFailed)]);
+    shows(&retry, &["1 failed file", "Go back", "Retry failed"]);
 }

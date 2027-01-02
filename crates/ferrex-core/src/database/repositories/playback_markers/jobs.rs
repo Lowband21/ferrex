@@ -2,7 +2,7 @@
 //! or expired lease cannot overwrite an editor's corrections.
 
 use super::*;
-use crate::api::types::playback::markers::Evidence;
+use crate::api::types::playback::markers::{Evidence, MarkerFailure};
 use sqlx::{Postgres, Transaction};
 use std::path::PathBuf;
 
@@ -42,6 +42,12 @@ impl std::fmt::Debug for MarkerJob {
 }
 
 impl MarkerJob {
+    /// Correlate local stage observations with a live claim. This changes
+    /// whenever a job is cancelled, re-enqueued or taken by another worker.
+    pub fn token(&self) -> Uuid {
+        self.token
+    }
+
     pub fn opening_only(&self, stamp: &str) -> bool {
         self.work == MarkerWork::Analyze
             && self.opening_retry_stamp.as_deref() == Some(stamp)
@@ -213,23 +219,34 @@ impl PlaybackMarkers {
 
     /// Contention and shutdown do not count against a file's retry budget.
     pub async fn release(&self, job: &MarkerJob, failed: bool) -> Result<()> {
+        self.release_with(job, failed.then_some(MarkerFailure::Unavailable))
+            .await
+    }
+
+    pub async fn release_with(
+        &self,
+        job: &MarkerJob,
+        failed: Option<MarkerFailure>,
+    ) -> Result<()> {
         Self::release_on(&self.pool, job, failed).await
     }
 
     async fn release_on<'c>(
         handle: impl sqlx::Executor<'c, Database = Postgres>,
         job: &MarkerJob,
-        failed: bool,
+        failed: Option<MarkerFailure>,
     ) -> Result<()> {
+        let issue = failed.map(serde_json::to_value).transpose()?;
+        let reason = issue.as_ref().and_then(|v| v.as_str());
         sqlx::query!(
             "UPDATE playback_marker_jobs
                 SET token=gen_random_uuid(),
-                    attempts=CASE WHEN $3 THEN attempts ELSE greatest(attempts-1,0) END,
-                    available_at=now()+CASE WHEN $3 THEN interval '1 minute' * attempts * attempts
+                    attempts=CASE WHEN $3::text IS NOT NULL THEN attempts ELSE greatest(attempts-1,0) END,
+                    available_at=now()+CASE WHEN $3 IS NOT NULL THEN interval '1 minute' * attempts * attempts
                                             ELSE interval '15 seconds' END,
-                    failure=CASE WHEN $3 THEN 'unavailable' END
+                    failure=coalesce($3,'yielded')
               WHERE file_id=$1 AND token=$2",
-            job.file, job.token, failed
+            job.file, job.token, reason
         ).execute(handle).await?;
         Ok(())
     }
@@ -537,12 +554,23 @@ impl PlaybackMarkers {
             // Publish partial evidence without hiding a truncated or
             // failed pass. A retry reuses completed work. After four
             // attempts the library shows the same failure as a missing file.
-            Self::release_on(&mut *tx, job, true).await?;
+            let issue = match (opening_failed, tail_failed) {
+                (true, false) => MarkerFailure::Opening,
+                (false, true) => MarkerFailure::Credits,
+                _ => MarkerFailure::Decode,
+            };
+            Self::release_on(&mut *tx, job, Some(issue)).await?;
             tx.commit().await?;
             return Ok(true);
         }
         sqlx::query!(
-            "DELETE FROM playback_marker_jobs WHERE file_id=$1 AND token=$2",
+            "WITH done AS (
+                DELETE FROM playback_marker_jobs WHERE file_id=$1 AND token=$2
+                RETURNING library_id,priority,requested_at,kind
+             )
+             UPDATE playback_marker_scans b SET completed=b.completed+1
+             FROM done d WHERE b.library_id=d.library_id AND b.priority=d.priority
+               AND b.kind=d.kind AND b.requested_at=d.requested_at",
             job.file,
             job.token
         )

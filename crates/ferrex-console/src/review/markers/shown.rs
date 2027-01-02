@@ -7,6 +7,10 @@ use crate::{
 
 /// File status under the title in the picker.
 pub fn describe_file(file: &MarkerFile) -> String {
+    file_words(file, None)
+}
+
+pub(super) fn file_words(file: &MarkerFile, live: Option<String>) -> String {
     let mut words = Vec::new();
     if file.reported {
         words.push("Timing reported".into());
@@ -14,12 +18,18 @@ pub fn describe_file(file: &MarkerFile) -> String {
     if let Some(ms) = file.duration_ms {
         words.push(time(ms));
     }
-    if file.failed {
+    if let Some(text) = live {
+        words.insert(0, text);
+    } else if file.failed {
         words.push("Scan failed".into());
     } else if file.queued {
         words.push("Queued".into());
     } else if file.revision.is_none() {
         words.push("Needs inspection".into());
+    } else if file.analyzed {
+        words.push("Analyzed".into());
+    } else {
+        words.push("Checked".into());
     }
     if file.edited {
         words.push("Edited".into());
@@ -146,20 +156,38 @@ pub fn playback_lines(playback: &PlaybackCues) -> Vec<String> {
 }
 
 impl Editor {
+    /// Do not invite someone to restart an inspection that is already running.
+    pub fn inspection_help(&self) -> &'static str {
+        match self.selected.as_ref() {
+            Some(file) if file.queued => {
+                "A new request replaces the pending scan for this file."
+            }
+            Some(file) if file.failed => {
+                "A new request retries just this file."
+            }
+            _ => {
+                "No published timings yet. Check chapters or analyze the file."
+            }
+        }
+    }
+
     /// Counts always describe the library as a whole, even while filtering.
     pub fn coverage(&self) -> Vec<(&'static str, String)> {
         let Some(p) = &self.page else { return vec![] };
-        vec![
+        let mut counts = vec![
             ("Files", count(p.total)),
             ("Files with reports", count(p.reported)),
             ("With chapters", count(p.with_chapters)),
             ("Recognized", count(p.recognized)),
             ("With suggestions", count(p.with_suggestions)),
-            ("Queued", count(p.queued)),
-            ("Failed", count(p.failed)),
             ("Cache used", size(p.cache_bytes)),
             ("Estimated analysis reads", size(p.estimated_read_bytes)),
-        ]
+        ];
+        if p.status.is_some() {
+            counts.insert(1, ("Inspected", count(p.checked)));
+            counts.insert(2, ("Analyzed", count(p.analyzed)));
+        }
+        counts
     }
 
     /// Affected timings on this cut. Identical reports are grouped by the server.
@@ -191,10 +219,14 @@ impl Editor {
             ),
             (Flag::Analyze, "Analyze newly added files"),
             (Flag::Templates, "Use verified matches of approved openings"),
-            (Flag::Paused, "Pause background analysis"),
+            (Flag::Paused, "Pause all scans"),
         ]
         .into_iter()
         .filter(|(flag, _)| self.series || *flag != Flag::Templates)
+        .filter(|(flag, _)| {
+            *flag != Flag::Paused
+                || self.page.as_ref().is_some_and(|p| p.status.is_none())
+        })
         .map(|(flag, label)| (flag, label, flag.get(&self.settings.policy)))
     }
 
@@ -228,16 +260,38 @@ impl Editor {
 
     /// Exact scope and cost before a maintenance request or a saved change.
     pub fn confirmation(&self) -> Option<(String, &'static str)> {
+        let paused = if self.page.as_ref().is_some_and(|p| {
+            p.status
+                .as_ref()
+                .map_or(p.policy.paused, |s| s.policy.paused)
+        }) {
+            " This library is paused. Choose Resume scans on the overview to start."
+        } else {
+            ""
+        };
         Some(match self.confirm.as_ref()? {
+            Confirmation::RetryFailed => {
+                let failed = many(
+                    self.page.as_ref()?.failed,
+                    "failed file",
+                    "failed files",
+                );
+                (
+                    format!(
+                        "Retry {failed} in this library? Only failed scans restart. Running and completed work stays in place.{paused}"
+                    ),
+                    "Retry failed",
+                )
+            }
             Confirmation::Library(mode) => {
                 let page = self.page.as_ref()?;
                 let all = many(page.total, "file", "files");
                 match mode {
                     ScanMarkers::Analyze => (format!(
-                        "Analyze this entire library of {all}? Estimated reads are {}. Saved edits stay in place.",
+                        "Analyze this entire library of {all}? Estimated reads are {}. This replaces pending scans for these files. Saved edits stay in place.{paused}",
                         size(page.estimated_read_bytes)), "Analyze library"),
                     ScanMarkers::Chapters => (format!(
-                        "Check chapter tables across this library of {all}? Saved edits stay in place."), "Check library"),
+                        "Check chapter tables across this library of {all}? This replaces pending scans for these files. Saved edits stay in place.{paused}"), "Check library"),
                     ScanMarkers::Cancel => ("Cancel marker scans throughout this library? Existing results stay in place.".into(), "Cancel scans"),
                 }
             }
@@ -250,7 +304,7 @@ impl Editor {
                 match mode {
                     ScanMarkers::Analyze => (
                         format!(
-                            "Analyze season {number} for “{name}”? This covers {files}, including files outside your search. Estimated reads are {reads}. Saved edits stay in place."
+                            "Analyze season {number} for “{name}”? This covers {files}, including files outside your search. Estimated reads are {reads}. This replaces pending scans for these files. Saved edits stay in place.{paused}"
                         ),
                         "Start season analysis",
                     ),

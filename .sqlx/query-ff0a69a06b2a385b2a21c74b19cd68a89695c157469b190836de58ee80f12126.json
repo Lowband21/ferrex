@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- A file request takes priority over bulk work. Count the actual upserts,\n-- never the number on a previously loaded or filtered page.\nWITH scheduled AS (\n    INSERT INTO playback_marker_jobs(file_id,library_id,kind,priority)\n    SELECT file_id,library_id,$3,CASE WHEN $2::uuid IS NULL THEN 1 ELSE 3 END\n    FROM playback_marker_sources WHERE library_id=$1 AND ($2 IS NULL OR file_id=$2)\n    ORDER BY file_id\n    ON CONFLICT(file_id) DO UPDATE SET token=gen_random_uuid(),\n        kind=excluded.kind,priority=excluded.priority,requested_at=now(),\n        attempts=0,available_at=now(),failure=NULL,opening_retry_stamp=NULL\n    WHERE playback_marker_jobs.library_id=excluded.library_id\n    RETURNING priority\n)\nINSERT INTO playback_marker_scans(library_id,priority,kind,total)\nSELECT $1,priority,$3,count(*) FROM scheduled GROUP BY priority\nON CONFLICT(library_id,priority) DO UPDATE\nSET requested_at=excluded.requested_at,kind=excluded.kind,total=excluded.total,\n    completed=0,carried_over=false\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ff0a69a06b2a385b2a21c74b19cd68a89695c157469b190836de58ee80f12126"
+}

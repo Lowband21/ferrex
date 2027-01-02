@@ -8,8 +8,8 @@ use super::Parts;
 use crate::{
     bench::Bench,
     controls::{
-        Field, action, bar, choice, empty, footer, loading, picture, sign,
-        statement,
+        Field, action, bar, choice, empty, footer, loading, nothing_yet,
+        picture, sign, statement,
     },
     seam::{Line, Seam, companion, list, pixels},
 };
@@ -35,14 +35,23 @@ const TITLE: usize = 150;
 /// How wide they get where there is more room than that.
 const WIDEST: usize = 320;
 
+pub(super) fn playback_markers(bench: Bench) -> Parts {
+    let desk = bench.desk.read();
+    if desk.console.waiting_for_libraries() {
+        return Parts::waiting();
+    }
+    if let Some((title, words, label, open)) = desk.marker_setup() {
+        let go = action(label).on_press(open).view(bench);
+        return Parts::new(nothing_yet("film", title, words, go));
+    }
+    markers::view(bench)
+}
+
 pub fn view(bench: Bench) -> Parts {
     let desk = bench.desk.read();
     let review = &desk.console.review;
     if review.managing_history() {
         return Parts::new(rsx! {div{class:"scroll",{progress_review(bench)}}});
-    }
-    if review.markers.library().is_some() {
-        return markers::view(bench);
     }
     if review.albums.library().is_some() {
         return albums::view(bench);
@@ -90,14 +99,6 @@ pub fn view(bench: Bench) -> Parts {
         }}
     });
     let files = known.items.iter().map(|item| file(bench, item));
-    let timing = desk.open_markers().map(|open| {
-        footer(
-            bench,
-            [action("Playback markers")
-                .id("review-markers")
-                .on_press(open)],
-        )
-    });
     let older = known.next.is_some().then(|| {
         let older = action("Show older ones").busy(review.is_waiting());
         footer(bench, [older.on_press(Message::OlderReview)])
@@ -109,7 +110,6 @@ pub fn view(bench: Bench) -> Parts {
         }
         Line { seam, down: true }
         {libraries(bench)}
-        {timing}
         {related}
         div { class: "scroll", {releases} {files} {older} }
     };

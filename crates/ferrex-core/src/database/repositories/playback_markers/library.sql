@@ -9,12 +9,14 @@ CROSS JOIN LATERAL (
   SELECT GROUPING(f.series_id)=1 AS "whole!",
       f.series_id AS "series?", f.season AS "season?",
       count(*) AS "total!",
+      count(m.file_id) AS "checked!",
+      count(*) FILTER (WHERE m.analyzed) AS "analyzed!",
       count(*) FILTER (WHERE jsonb_array_length(m.chapters)>0) AS "with_chapters!",
       count(*) FILTER (WHERE jsonb_array_length(m.recognized)>0 OR (m.sidecar IS NOT NULL AND NOT m.sidecar_pending)) AS "recognized!",
       count(*) FILTER (WHERE jsonb_array_length(m.suggestions)>0) AS "with_suggestions!",
       count(*) FILTER (WHERE m.reports <> '[]') AS "reported!",
-      count(*) FILTER (WHERE j.attempts<4 OR (j.failure IS NULL AND j.available_at>now())) AS "queued!",
-      count(*) FILTER (WHERE j.attempts>=4 AND (j.failure IS NOT NULL OR j.available_at<=now())) AS "failed!",
+      count(*) FILTER (WHERE j.job_state<>'failed') AS "queued!",
+      count(*) FILTER (WHERE j.job_state='failed') AS "failed!",
       -- Estimate compressed bytes by the bounded windows on this file's
       -- average bitrate. Recurring endings share the tail read. VBR, seek
       -- preroll, cached features and header probes affect actual storage I/O.
@@ -25,7 +27,7 @@ CROSS JOIN LATERAL (
          )),0)::bigint AS "estimated_read_bytes!"
   FROM playback_marker_sources f
   LEFT JOIN playback_markers m ON m.file_id=f.file_id AND m.media_id=f.media_id AND NOT m.stale
-  LEFT JOIN playback_marker_jobs j ON j.file_id=f.file_id
+  LEFT JOIN playback_marker_queue j ON j.file_id=f.file_id
   WHERE f.library_id=l.id
   GROUP BY GROUPING SETS ((), (f.series_id,f.season))
   HAVING GROUPING(f.series_id)=1 OR (f.series_id,f.season) IN (

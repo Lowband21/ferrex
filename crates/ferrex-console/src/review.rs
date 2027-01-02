@@ -827,6 +827,10 @@ pub enum About {
     Local,
     /// Marker coverage, maintenance or a page of files.
     MarkerLibrary,
+    /// A lightweight poll while the marker page is visible.
+    MarkerStatus,
+    /// Occasional coverage refresh, separate from a user's navigation.
+    MarkerCoverage,
     /// One cut and its preview or saved revision.
     MarkerFile,
     /// One explicitly selected edge with streaming permission.
@@ -1310,10 +1314,11 @@ impl ReviewDesk {
         id: Uuid,
         series: bool,
     ) -> Vec<Request> {
+        // Retire pending title selections without changing Review's library.
+        self.progress.close();
         self.local.close();
         self.albums.close();
         self.unclear = None;
-        self.library = Some(id);
         self.pick_nothing();
         self.lists += 1;
         self.waits.list = false;
@@ -1643,6 +1648,8 @@ impl ReviewDesk {
             | About::Local
             | About::Progress
             | About::Decision
+            | About::MarkerStatus
+            | About::MarkerCoverage
             | About::MarkerLibrary
             | About::MarkerFile
             | About::MarkerEdge => 0,
@@ -1832,6 +1839,8 @@ impl ReviewDesk {
             | About::MusicReference
             | About::Local
             | About::Progress
+            | About::MarkerStatus
+            | About::MarkerCoverage
             | About::MarkerLibrary
             | About::MarkerFile
             | About::MarkerEdge

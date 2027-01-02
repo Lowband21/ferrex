@@ -50,10 +50,14 @@ fn file() -> MarkerReview {
 
 fn library() -> MarkerLibrary {
     MarkerLibrary {
+        status: None,
+        checked: 45,
+        analyzed: 20,
         library_id: id(1),
         policy: MarkerPolicy::default(),
         files: vec![MarkerFile {
             file_id: id(2),
+            analyzed: true,
             season: None,
             name: "A film".into(),
             reported: false,
@@ -731,4 +735,361 @@ fn both_report_boundaries_can_be_checked_without_editing_the_draft() {
             .act(Action::Audition(Field::ReportTarget(1)))
             .is_empty()
     );
+}
+
+fn live() -> Editor {
+    let mut editor = Editor::default();
+    let page = crate::sample::marker_library();
+    editor.open(page.library_id, false);
+    editor.hear_library(editor.serial, Ok(page));
+    assert!(editor.poll(1_000).is_none());
+    editor
+}
+
+fn pending_poll(editor: &mut Editor, now: i64) -> u64 {
+    let request = editor.poll(now).unwrap();
+    assert_eq!(request.method, Method::Get);
+    assert!(request.path.contains("/status?files="));
+    let Ask::Review(n, About::MarkerStatus) = request.ask else {
+        panic!("expected status request");
+    };
+    assert!(!editor.busy());
+    assert!(editor.poll(now + 1).is_none());
+    n
+}
+
+#[test]
+fn the_active_request_has_a_denominator_independent_of_coverage_and_search() {
+    let mut editor = live();
+    let view = editor.scan_status().unwrap();
+    assert_eq!(view.progress, Some((314, 318)));
+    assert!(
+        view.counts.contains("1 running") && view.counts.contains("1 retrying")
+    );
+    assert!(view.counts.starts_with("Library queue"));
+    assert!(view.issue.unwrap().starts_with("Example failure"));
+    assert!(view.working.unwrap().contains("Analyzing credits"));
+    assert!(view.can_pause && view.can_retry);
+    editor.act(Action::Query("typed, not submitted".into()));
+    let n = pending_poll(&mut editor, 4_000);
+    let mut next = editor.page.as_ref().unwrap().status.clone().unwrap();
+    next.runs[0].completed += 1;
+    next.runs[0].pending -= 1;
+    next.waiting -= 1;
+    editor.hear_status(n, Ok(next), 4_100);
+    assert_eq!(editor.scan_status().unwrap().progress, Some((315, 318)));
+    assert_eq!(editor.query, "typed, not submitted");
+    // The failed-files switch also leaves the current 50-file page.
+    let request = editor.act(Action::Failures(true)).remove(0);
+    assert!(request.path.ends_with("?failed=true"));
+    assert!(!request.path.contains("typed"));
+    editor.hear_library(editor.serial, Ok(crate::sample::marker_library()));
+    assert!(editor.failed_only());
+    editor.act(Action::Query("demo".into()));
+    assert!(
+        editor.act(Action::Find)[0]
+            .path
+            .ends_with("?q=demo&failed=true")
+    );
+}
+
+#[test]
+fn paused_work_is_visible_and_resume_sends_no_other_setting_or_new_scan() {
+    let mut editor = live();
+    let next = editor.page.as_mut().unwrap().status.as_mut().unwrap();
+    next.policy.paused = true;
+    next.active = None;
+    next.worker = MarkerWorker::Playback;
+    let view = editor.scan_status().unwrap();
+    assert_eq!(view.title, "Scans paused");
+    assert!(view.paused && view.detail.contains("Resume scans"));
+    assert!(editor.act(Action::Pause(true)).is_empty());
+    let request = editor.act(Action::Pause(false)).remove(0);
+    let action: serde_json::Value =
+        serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+    assert_eq!(action, serde_json::json!({"action":"pause","paused":false}));
+    editor.hear_library(editor.serial, Ok(crate::sample::marker_library()));
+    assert!(editor.act(Action::RetryFailed).is_empty());
+    assert!(editor.confirmation().unwrap().0.contains("1 failed file"));
+    let request = editor.act(Action::Confirm).remove(0);
+    assert_eq!(
+        request.body.as_deref(),
+        Some(r#"{"action":"retry_failed"}"#)
+    );
+}
+
+#[test]
+fn polling_and_old_answers_never_discard_a_draft_or_start_a_stale_action() {
+    let mut editor = live();
+    let n = pending_poll(&mut editor, 4_000);
+    let mut status = editor.page.as_ref().unwrap().status.clone().unwrap();
+    status.policy.paused = true;
+    editor.act(Action::Type(Field::Cache, "14".into()));
+    editor.hear_status(n, Ok(status.clone()), 4_050);
+    assert_eq!(editor.settings.cache, "14");
+    assert!(editor.unsaved());
+    assert!(editor.act(Action::RetryFailed).is_empty());
+    assert!(editor.act(Action::Pause(false)).is_empty());
+    let mut editor = live();
+    let n = pending_poll(&mut editor, 4_000);
+    editor.open(id(1), true);
+    editor.hear_library(editor.serial, Ok(library()));
+    editor.hear_status(n, Ok(status), 4_500);
+    assert_eq!(editor.library(), Some(id(1)));
+    assert!(editor.page.as_ref().unwrap().status.is_none());
+    assert!(editor.poll(100_000).is_none());
+}
+
+#[test]
+fn losing_contact_is_visible_and_a_late_reply_cannot_reanimate_a_lease() {
+    let mut editor = live();
+    let first = pending_poll(&mut editor, 4_000);
+    let status = editor.page.as_ref().unwrap().status.clone().unwrap();
+    assert!(editor.poll(30_000).is_none());
+    let stale = editor.scan_status().unwrap();
+    assert!(stale.warning && stale.working.is_none());
+    assert!(stale.updated.contains("unavailable"));
+    let retry = pending_poll(&mut editor, 40_000);
+    editor.hear_status(first, Ok(status.clone()), 40_100);
+    assert!(editor.scan_status().unwrap().warning);
+    editor.hear_status(retry, Ok(status), 40_300);
+    assert!(editor.scan_status().unwrap().working.is_some());
+}
+
+#[test]
+fn a_background_completion_refreshes_results_without_closing_a_confirmation() {
+    let mut editor = live();
+    let n = pending_poll(&mut editor, 4_000);
+    let mut page = crate::sample::marker_library();
+    let mut status = page.status.take().unwrap();
+    status.waiting = 0;
+    status.leased = 0;
+    status.retrying = 0;
+    status.failed = 0;
+    status.jobs.clear();
+    status.active = None;
+    status.runs[0].completed = 318;
+    status.runs[0].pending = 0;
+    status.runs[0].failed = 0;
+    editor.act(Action::Scan(ScanMarkers::Analyze));
+    editor.hear_status(n, Ok(status.clone()), 4_200);
+    assert!(editor.confirmation().is_some());
+    assert!(editor.poll(4_300).is_none());
+    editor.act(Action::Cancel);
+    let req = editor.poll(4_400).unwrap();
+    let Ask::Review(n, About::MarkerCoverage) = req.ask else {
+        panic!("expected a coverage refresh");
+    };
+    page.status = Some(status);
+    page.analyzed = 318;
+    editor.hear_coverage(n, Ok(page), 4_500);
+    assert_eq!(editor.scan_status().unwrap().title, "Scan complete");
+    assert_eq!(editor.page.as_ref().unwrap().analyzed, 318);
+}
+
+#[test]
+fn a_closed_window_and_busy_worker_have_different_next_steps() {
+    let mut editor = live();
+    let status = editor.page.as_mut().unwrap().status.as_mut().unwrap();
+    status.active = None;
+    status.policy.from_hour = 22;
+    status.policy.until_hour = 5;
+    status.opens_in_secs = Some(1000);
+    status.worker = MarkerWorker::Converting;
+    assert!(editor.scan_status().unwrap().detail.contains("22:00 UTC"));
+    editor
+        .page
+        .as_mut()
+        .unwrap()
+        .status
+        .as_mut()
+        .unwrap()
+        .opens_in_secs = None;
+    assert_eq!(
+        editor.scan_status().unwrap().title,
+        "Waiting for conversion"
+    );
+    editor
+        .page
+        .as_mut()
+        .unwrap()
+        .status
+        .as_mut()
+        .unwrap()
+        .worker = MarkerWorker::Offline;
+    assert_eq!(
+        editor.scan_status().unwrap().title,
+        "Scan worker unavailable"
+    );
+}
+
+#[test]
+fn an_unfinished_file_keeps_its_draft_through_a_background_scan() {
+    let mut editor = selected();
+    let mut status = crate::sample::marker_library().status.unwrap();
+    status.library_id = id(1);
+    status.jobs[0].file_id = id(2);
+    status.active.as_mut().unwrap().file_id = id(2);
+    editor.page.as_mut().unwrap().status = Some(status.clone());
+    editor.act(Action::Type(Field::Finish, "1:48:01".into()));
+    editor.poll(1_000);
+    let n = pending_poll(&mut editor, 4_000);
+    editor.hear_status(n, Ok(status.clone()), 4_100);
+    assert!(editor.scan_status().unwrap().working.is_some());
+    let n = pending_poll(&mut editor, 7_100);
+    status.active = None;
+    status.jobs.clear();
+    editor.hear_status(n, Ok(status), 7_110);
+    assert_eq!(editor.draft.finish, "1:48:01");
+    assert!(editor.unsaved());
+    assert!(editor.poll(7_230).is_none());
+}
+
+#[test]
+fn a_large_scan_shows_its_first_file_and_only_finishes_at_the_last() {
+    for (done, expected) in [
+        (0, "0%"),
+        (1, "<0.1%"),
+        (15, "0.1%"),
+        (14999, "99.9%"),
+        (15000, "100%"),
+    ] {
+        let view = ScanStatus {
+            progress: Some((done, 15_000)),
+            ..Default::default()
+        };
+        let (n, total, words) = view.meter().unwrap();
+        assert_eq!((n, total), (done, 15_000));
+        assert!(words.ends_with(&format!("of 15,000 · {expected}")));
+    }
+    let invalid = ScanStatus {
+        progress: Some((0, 0)),
+        ..Default::default()
+    };
+    assert!(invalid.meter().is_none());
+}
+
+#[test]
+fn a_file_rescan_keeps_the_bulk_meter_and_names_the_actual_job() {
+    let mut editor = live();
+    let status = editor.page.as_mut().unwrap().status.as_mut().unwrap();
+    let mut single = status.runs[0].clone();
+    single.scope = MarkerScope::File;
+    single.kind = MarkerKind::Chapters;
+    single.requested_at_us += 1;
+    single.completed = 0;
+    single.total = 1;
+    single.failed = 0;
+    single.pending = 1;
+    status.runs[0].pending -= 1;
+    status.runs.insert(0, single);
+    let view = editor.scan_status().unwrap();
+    assert_eq!(view.title, "Analyzing media");
+    assert_eq!(view.progress, Some((314, 317)));
+    assert!(view.detail.contains("1 cancelled or replaced"));
+    assert!(view.recent[0].contains("File chapter check"));
+    let status = editor.page.as_mut().unwrap().status.as_mut().unwrap();
+    status.jobs[0].kind = MarkerKind::Chapters;
+    assert_eq!(editor.scan_status().unwrap().title, "Checking chapters");
+}
+
+#[test]
+fn an_import_waiting_for_indexing_does_not_hide_a_finished_library() {
+    let mut editor = live();
+    let status = editor.page.as_mut().unwrap().status.as_mut().unwrap();
+    status.runs[0].completed = 318;
+    status.runs[0].pending = 0;
+    status.runs[0].failed = 0;
+    status.active = None;
+    status.jobs.clear();
+    status.waiting = 0;
+    status.leased = 0;
+    status.retrying = 0;
+    status.failed = 0;
+    status.indexing = 1;
+    let view = editor.scan_status().unwrap();
+    assert_eq!(view.title, "Waiting for indexing");
+    assert_eq!(view.progress, None);
+    assert!(view.recent[0].contains("Library analysis · 318 succeeded"));
+}
+
+#[test]
+fn a_second_console_can_start_and_finish_the_same_scan_between_polls() {
+    let mut editor = live();
+    let mut page = crate::sample::marker_library();
+    for row in &mut page.files {
+        row.queued = false;
+        row.failed = false;
+    }
+    let status = page.status.as_mut().unwrap();
+    status.active = None;
+    status.jobs.clear();
+    status.waiting = 0;
+    status.leased = 0;
+    status.retrying = 0;
+    status.failed = 0;
+    status.runs[0].pending = 0;
+    status.runs[0].completed = 318;
+    status.runs[0].failed = 0;
+    let mut next = status.clone();
+    editor.page = Some(page);
+    let n = pending_poll(&mut editor, 21_000);
+    next.runs[0].elapsed_secs += 20;
+    editor.hear_status(n, Ok(next.clone()), 21_005);
+    assert!(editor.poll(21_010).is_none());
+    let n = pending_poll(&mut editor, 41_005);
+    next.runs[0].requested_at_us += 1;
+    editor.hear_status(n, Ok(next), 41_010);
+    assert!(matches!(
+        editor.poll(41_015).unwrap().ask,
+        Ask::Review(_, About::MarkerCoverage)
+    ));
+}
+
+#[test]
+fn the_pause_switch_is_separate_from_a_new_consoles_settings_draft() {
+    let mut editor = live();
+    let n = pending_poll(&mut editor, 4_000);
+    let mut status = editor.page.as_ref().unwrap().status.clone().unwrap();
+    status.policy.paused = true;
+    editor.act(Action::Type(Field::Cache, "131".into()));
+    editor.hear_status(n, Ok(status), 4_050);
+    let request = editor.act(Action::SaveSettings).remove(0);
+    let change: MarkerMaintenance =
+        serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+    assert!(
+        matches!(change,MarkerMaintenance::Configure {policy} if policy.cache_mib==131)
+    );
+}
+
+#[test]
+fn confirmations_explain_replacement_and_pause_before_queuing_more_work() {
+    let mut editor = live();
+    editor
+        .page
+        .as_mut()
+        .unwrap()
+        .status
+        .as_mut()
+        .unwrap()
+        .policy
+        .paused = true;
+    editor.act(Action::Scan(ScanMarkers::Chapters));
+    let (message, _) = editor.confirmation().unwrap();
+    assert!(message.contains("replaces pending scans"));
+    assert!(message.contains("Resume scans"));
+}
+#[test]
+fn a_legacy_pause_explains_its_switch_without_offering_new_endpoints() {
+    let mut editor = open();
+    editor.page.as_mut().unwrap().policy.paused = true;
+    let view = editor.scan_status().unwrap();
+    assert_eq!(view.title, "Scans paused");
+    assert!(view.detail.contains("Pause all scans"));
+    assert!(
+        !view.can_pause && !view.can_retry && !editor.can_filter_failures()
+    );
+    assert!(editor.act(Action::Failures(true)).is_empty());
+    assert!(editor.act(Action::Pause(false)).is_empty());
+    assert!(editor.poll(999_000).is_none());
 }

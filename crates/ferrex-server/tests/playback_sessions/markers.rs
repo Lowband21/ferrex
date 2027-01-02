@@ -3,7 +3,10 @@
 
 use super::*;
 use ferrex_core::{
-    api::types::playback::markers::{MarkerLibrary, MarkerReview},
+    api::types::playback::markers::{
+        MarkerFailure, MarkerJobState, MarkerLibrary, MarkerReview,
+        MarkerStatus, MarkerWorker,
+    },
     domain::watch::{
         BeginOrdinaryViewingRequest, OrdinaryViewingBinding,
         OrdinaryViewingObservationRequest, OrdinaryViewingReceipt,
@@ -722,5 +725,176 @@ async fn a_long_final_roll_can_finish_without_changing_the_legacy_percentage(
             .await,
     );
     assert_eq!(unchanged.queued, 1);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn queued_chapter_checks_explain_a_pause_and_resume_without_resubmission(
+    pool: PgPool,
+) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = chaptered(
+        root.path(),
+        &[(0, 275, "Movie"), (275, 300, "End Credits")],
+    )?;
+    let (file, library, _) = index(&pool, &path, 300).await?;
+    let server = server(&pool).await?;
+    let (admin, owner) = server.administrator(&pool).await?;
+    let viewer = server.login("scan-viewer").await?;
+    let manager = format!("Bearer {admin}");
+    let url = format!("/api/v1/admin/playback-markers/libraries/{library}");
+    let live = format!("{url}/status?files={file}");
+    let post = |body: serde_json::Value| {
+        server
+            .http
+            .post(&url)
+            .add_header("authorization", manager.as_str())
+            .json(&body)
+    };
+    let get = || {
+        server
+            .http
+            .get(&live)
+            .add_header("authorization", manager.as_str())
+    };
+    server
+        .http
+        .get(&live)
+        .add_header("authorization", format!("Bearer {viewer}"))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    server
+        .http
+        .get(&format!("{url}/status?files=oops"))
+        .add_header("authorization", manager.as_str())
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let pause: MarkerLibrary =
+        data(&post(json!({"action":"pause","paused":true})).await);
+    assert!(pause.policy.paused);
+    // Simulate a real original-file response in this isolated server.
+    // A resume should preserve the job until the player releases the disk.
+    let loading = server
+        .state
+        .playbacks()
+        .loads(ferrex_core::database::repositories::playbacks::Viewer {
+            user_id: owner,
+            device_session_id: None,
+            media_file_id: file,
+        })
+        .expect("original stream");
+    let token = CancellationToken::new();
+    let handle = worker::spawn(server.state.clone(), token.clone());
+    let queued: MarkerLibrary = data(
+        &post(json!({"action":"scan","file_id":null,"mode":"chapters"})).await,
+    );
+    assert_eq!(queued.queued, 1);
+    let before: MarkerStatus = data(&get().await);
+    assert!(before.policy.paused && before.opens_in_secs.is_none());
+    assert_eq!(before.jobs[0].attempts, 0);
+    assert_eq!(before.jobs[0].state, MarkerJobState::Waiting);
+    assert_eq!(before.runs[0].total, 1);
+    assert!(before.active.is_none());
+    assert_eq!(before.worker, MarkerWorker::Playback);
+    let resumed: MarkerLibrary =
+        data(&post(json!({"action":"pause","paused":false})).await);
+    assert!(!resumed.policy.paused);
+    let waiting = resumed.status.unwrap();
+    assert_eq!(waiting.worker, MarkerWorker::Playback);
+    assert_eq!(waiting.jobs[0].attempts, 0);
+    assert_eq!(
+        waiting.runs[0].requested_at_us,
+        before.runs[0].requested_at_us
+    );
+    server.state.playbacks().stop_all().await?;
+    drop(loading);
+    let done = timeout(Duration::from_secs(30), async {
+        loop {
+            let r = get().await;
+            let body = r.text();
+            assert!(
+                !body.contains("token")
+                    && !body.contains("root")
+                    && !body.contains("file_path")
+            );
+            let s: MarkerStatus = data(&r);
+            if s.pending() == 0 || s.retrying > 0 {
+                break s;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    token.cancel();
+    handle.await?;
+    let done = done?;
+    assert_eq!(
+        (done.pending(), done.failed, done.runs[0].completed),
+        (0, 0, 1)
+    );
+    let page: MarkerLibrary = data(
+        &server
+            .http
+            .get(&url)
+            .add_header("authorization", manager.as_str())
+            .await,
+    );
+    assert_eq!(
+        (page.total, page.checked, page.analyzed, page.with_chapters),
+        (1, 1, 0, 1)
+    );
+    assert_eq!(page.files[0].recognized, 1);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_broken_chapter_probe_reports_a_retry_instead_of_empty_coverage(
+    pool: PgPool,
+) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("broken.mkv");
+    std::fs::write(&path, b"invalid container")?;
+    let (file, library, _) = index(&pool, &path, 300).await?;
+    let server = server(&pool).await?;
+    let (admin, _) = server.administrator(&pool).await?;
+    let manager = format!("Bearer {admin}");
+    let url = format!("/api/v1/admin/playback-markers/libraries/{library}");
+    let live = format!("{url}/status?files={file}");
+    let _: MarkerLibrary = data(
+        &server
+            .http
+            .post(&url)
+            .add_header("authorization", manager.as_str())
+            .json(&json!({"action":"scan","file_id":file,"mode":"chapters"}))
+            .await,
+    );
+    let token = CancellationToken::new();
+    let handle = worker::spawn(server.state.clone(), token.clone());
+    let retry = timeout(Duration::from_secs(25), async {
+        loop {
+            let status: MarkerStatus = data(
+                &server
+                    .http
+                    .get(&live)
+                    .add_header("authorization", manager.as_str())
+                    .await,
+            );
+            if status.retrying > 0 || status.pending() == 0 {
+                break status;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    token.cancel();
+    handle.await?;
+    let retry = retry?;
+    assert_eq!(retry.retrying, 1);
+    assert_eq!(retry.jobs[0].issue, Some(MarkerFailure::Header));
+    assert_eq!(retry.jobs[0].attempts, 1);
+    assert!(retry.next_retry_secs.is_some_and(|s| s > 0 && s <= 60));
+    assert_eq!(retry.runs[0].completed, 0);
     Ok(())
 }

@@ -118,6 +118,8 @@ pub struct Desk {
     pub account: Option<Draft>,
     /// The same for a library.
     pub library: Option<libraries::Draft>,
+    /// Last library viewed on Playback markers during this visit.
+    marker_library: Option<Uuid>,
     /// The same for something that is connected.
     pub connection: Option<Link>,
     /// A source that somebody connects or changes, in the middle of its page.
@@ -521,10 +523,9 @@ impl Desk {
     /// What nobody has saved and would be lost with this.
     fn loses(&self, message: &Message) -> Option<Lost> {
         let editor = &self.console.review.markers;
-        if self.page() == Page::Review
+        if self.page() == Page::PlaybackMarkers
             && editor.unsaved()
             && (self.ends_form(message)
-                || matches!(message, Message::ReviewLibrary(_))
                 || matches!(message, Message::MarkerReview(action) if action.navigates()))
         {
             let what = "your playback marker changes".to_owned();
@@ -778,10 +779,14 @@ impl Desk {
                 Vec::new()
             }
             Message::Answered(ask, answer) => {
-                let is_list = matches!(ask, Ask::People | Ask::Libraries);
-                let requests = self.console.answer(ask, answer);
+                let libraries = ask == Ask::Libraries;
+                let is_list = libraries || ask == Ask::People;
+                let mut requests = self.console.answer(ask, answer);
                 if is_list {
                     self.catch_up();
+                }
+                if libraries && self.page() == Page::PlaybackMarkers {
+                    requests.extend(self.start_markers());
                 }
                 requests
             }
@@ -1574,6 +1579,9 @@ impl Desk {
             let library = self.console.review.library();
             requests.extend(self.review_library(library));
         }
+        if page == Page::PlaybackMarkers && opens {
+            requests.extend(self.start_markers());
+        }
         requests.extend(self.look_back());
         requests
     }
@@ -1603,38 +1611,71 @@ impl Desk {
         self.console.review.select_library(library, kind)
     }
 
-    /// Regular video libraries available through the Review picker.
+    /// Enabled video libraries that can have playback markers.
     pub fn marker_libraries(
         &self,
     ) -> impl Iterator<Item = &libraries::Library> {
-        self.console
-            .libraries
-            .iter()
-            .flat_map(|all| &all.all)
-            .filter(|lib| {
-                lib.on
-                    && matches!(
-                        lib.kind,
-                        libraries::Kind::Films | libraries::Kind::Series
-                    )
-            })
+        self.console.marker_libraries()
     }
 
-    /// Prefer the selected library. The editor always identifies it explicitly.
-    pub fn open_markers(&self) -> Option<Message> {
-        // What plays from elsewhere has none that somebody here could set.
-        if self.console.review.is_of_sources() {
-            return None;
+    /// Opening a bookmarked page can precede the first library directory.
+    /// Later updates must never reset a draft or silently change its target.
+    fn start_markers(&mut self) -> Vec<Request> {
+        if self.console.is_denied(Page::PlaybackMarkers)
+            || self.console.review.markers.suspended()
+            || self.console.review.markers.library().is_some()
+        {
+            return vec![];
         }
-        let selected = self.console.review.library();
-        let library = self
+        let selected = self
             .marker_libraries()
-            .find(|lib| Some(lib.id) == selected)
-            .or_else(|| self.marker_libraries().next())?;
-        let action = Message::MarkerReview(
-            crate::review::markers::Action::Open(library.id),
-        );
-        self.may(&action).then_some(action)
+            .find(|lib| Some(lib.id) == self.marker_library)
+            .or_else(|| self.marker_libraries().next())
+            .map(|lib| lib.id);
+        let Some(id) = selected else { return vec![] };
+        self.marker_action(crate::review::markers::Action::Open(id))
+    }
+
+    /// Why there is no marker editor and where to go from here.
+    pub fn marker_setup(
+        &self,
+    ) -> Option<(&'static str, &'static str, &'static str, Message)> {
+        if self.console.libraries.is_none() {
+            Some((
+                "Could not load libraries",
+                "The console will try again automatically. You can also retry now.",
+                "Retry",
+                Message::Open(Page::PlaybackMarkers),
+            ))
+        } else if self.console.has_marker_library() {
+            None
+        } else if let Some(next) = self
+            .marker_libraries()
+            .find(|lib| Some(lib.id) != self.marker_library)
+        {
+            Some((
+                "This library is unavailable",
+                "You can switch to another video library to check its scans.",
+                "Open another library",
+                Message::MarkerReview(crate::review::markers::Action::Open(
+                    next.id,
+                )),
+            ))
+        } else if self.marker_libraries().next().is_some() {
+            Some((
+                "This library is unavailable",
+                "Check that this library is enabled and that you can edit it.",
+                "Try again",
+                Message::Open(Page::PlaybackMarkers),
+            ))
+        } else {
+            Some((
+                "No video libraries available",
+                "Enable a Films or Series library to check chapters and scan for openings, credits and extra scenes.",
+                "Open Libraries",
+                Message::Open(Page::Libraries),
+            ))
+        }
     }
 
     /// Enter the album list directly for libraries with only album cases.
@@ -1720,8 +1761,9 @@ impl Desk {
         action: crate::review::markers::Action,
     ) -> Vec<Request> {
         use crate::review::markers::Action;
-        if self.page() != Page::Review
+        if self.page() != Page::PlaybackMarkers
             || !self.may(&Message::MarkerReview(action.clone()))
+            || self.console.is_denied(Page::PlaybackMarkers)
         {
             return vec![];
         }
@@ -1731,11 +1773,15 @@ impl Desk {
                 .find(|lib| lib.id == id)
                 .map(|lib| lib.kind);
             if let Some(kind) = kind {
+                self.marker_library = Some(id);
                 return self
                     .console
                     .review
                     .open_markers(id, kind == libraries::Kind::Series);
             }
+            return vec![];
+        }
+        if !self.console.has_marker_library() {
             return vec![];
         }
         self.console.review.markers.act(action)
@@ -2605,6 +2651,166 @@ pub(crate) mod tests {
         assert!(desk.update(answer.clone()).contains(&show));
         assert!(!desk.update(answer).contains(&show), "once is enough");
         assert!(desk.update(Message::Remedy(help)).contains(&show));
+    }
+
+    #[test]
+    fn marker_bookmark_waits_for_an_eligible_library_without_loading_review() {
+        let access = Access::new(false, ["libraries:update"]);
+        let mut desk = Desk::new(Place::default(), access);
+        let page = Page::named("playback-markers").unwrap();
+        let open = desk.update(Message::Open(page));
+        assert_eq!(asked(&open), [libraries::LIBRARIES]);
+        assert!(desk.console.waiting_for_libraries());
+        desk.update(Message::Answered(
+            Ask::Libraries,
+            Ok((500, String::new())),
+        ));
+        assert!(!desk.console.waiting_for_libraries());
+        let (_, _, _, retry) = desk.marker_setup().unwrap();
+        assert_eq!(asked(&desk.update(retry)), [libraries::LIBRARIES]);
+        assert!(desk.console.waiting_for_libraries());
+        let mut all = sample::libraries();
+        all.all[0].on = false;
+        all.all[1].kind = libraries::Kind::Music;
+        all.all[2].kind = libraries::Kind::Anime;
+        let update = |all: &libraries::Libraries| {
+            Message::Answered(Ask::Libraries, ok(all))
+        };
+        assert!(asked(&desk.update(update(&all))).is_empty());
+        assert!(desk.marker_setup().is_some());
+        assert_eq!(desk.console.review.markers.library(), None);
+
+        all.all[2].kind = libraries::Kind::Series;
+        let id = all.all[2].id;
+        let load = desk.update(update(&all));
+        let path = format!("/api/v1/admin/playback-markers/libraries/{id}");
+        assert_eq!(asked(&load), [path]);
+        assert_eq!(desk.console.review.markers.library(), Some(id));
+        assert!(desk.marker_setup().is_none());
+        assert!(asked(&desk.update(update(&all))).is_empty());
+        desk.update(Message::Open(Page::Libraries));
+        sample::settle(&mut desk, load);
+        assert!(desk.console.review.markers.page.is_none());
+        assert!(desk.console.review.known().is_none());
+    }
+
+    #[test]
+    fn marker_drafts_survive_a_refresh_and_confirm_navigation() {
+        use crate::review::markers::{Action, Field};
+        let mut desk = desk();
+        let all = sample::libraries();
+        desk.update(Message::Answered(Ask::Libraries, ok(&all)));
+        let load = desk.update(Message::Open(Page::PlaybackMarkers));
+        sample::settle(&mut desk, load);
+        let edit = Message::MarkerReview;
+        desk.update(edit(Action::Type(Field::From, "22".into())));
+        assert!(desk.has_drafts());
+        let changed = desk.update(Message::Answered(Ask::Libraries, ok(&all)));
+        assert!(asked(&changed).is_empty());
+        let series = sample::marker_series().library_id;
+        for leave in [
+            Message::Open(Page::Review),
+            Message::SignOut,
+            edit(Action::Open(series)),
+            edit(Action::Failures(true)),
+        ] {
+            assert!(desk.update(leave).is_empty());
+            assert!(matches!(desk.question, Some(Question::Leave(_))));
+            desk.update(Message::No);
+            assert_eq!(desk.console.review.markers.settings.from, "22");
+            assert_eq!(desk.page(), Page::PlaybackMarkers);
+        }
+        desk.update(edit(Action::Open(series)));
+        let switch = desk.update(Message::Yes);
+        sample::settle(&mut desk, switch);
+        assert!(!desk.has_drafts());
+        assert_eq!(desk.console.review.markers.library(), Some(series));
+        assert_eq!(desk.console.review.library(), None);
+        desk.update(Message::Open(Page::Review));
+        assert!(desk.console.review.markers.library().is_none());
+        assert!(desk.update(edit(Action::Open(series))).is_empty());
+        desk.update(Message::Open(Page::PlaybackMarkers));
+        assert_eq!(desk.console.review.markers.library(), Some(series));
+    }
+
+    #[test]
+    fn a_removed_marker_library_cannot_silently_target_another_one() {
+        use crate::review::markers::{Action, ScanMarkers};
+        let mut desk = desk();
+        let mut all = sample::libraries();
+        desk.update(Message::Answered(Ask::Libraries, ok(&all)));
+        let load = desk.update(Message::Open(Page::PlaybackMarkers));
+        sample::settle(&mut desk, load);
+        let file = sample::marker_file().file_id;
+        let read = desk.update(Message::MarkerReview(Action::Select(file)));
+        assert!(desk.console.review.markers.busy());
+        all.all.remove(0);
+        desk.update(Message::Answered(Ask::Libraries, ok(&all)));
+        sample::settle(&mut desk, read);
+        assert!(!desk.console.review.markers.busy());
+        assert!(desk.console.review.markers.review.is_none());
+        assert!(desk.console.review.markers.library().is_none());
+        let again = desk.update(Message::Answered(Ask::Libraries, ok(&all)));
+        assert!(asked(&again).is_empty());
+        let (_, _, _, reopen) = desk.marker_setup().unwrap();
+        let scan = Message::MarkerReview(Action::Scan(ScanMarkers::Analyze));
+        assert!(desk.update(scan).is_empty());
+        assert!(desk.console.review.markers.confirmation().is_none());
+        desk.update(reopen);
+        assert_eq!(desk.console.review.markers.library(), Some(all.all[0].id));
+    }
+
+    #[test]
+    fn losing_marker_access_retires_the_live_request_and_keeps_the_draft() {
+        use crate::review::{
+            About,
+            markers::{Action, Field},
+        };
+        let mut desk = desk();
+        desk.update(Message::Answered(
+            Ask::Libraries,
+            ok(&sample::libraries()),
+        ));
+        let load = desk.update(Message::Open(Page::PlaybackMarkers));
+        sample::settle(&mut desk, load);
+        desk.update(Message::MarkerReview(Action::Type(
+            Field::From,
+            "22".into(),
+        )));
+        let tick = |ms: i64| Message::Tick(Clock::new(1_000_000 + ms, 0));
+        desk.update(tick(0));
+        let active = desk
+            .update(tick(5_000))
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::Ask(r)
+                    if matches!(r.ask, Ask::Review(_, About::MarkerStatus)) =>
+                {
+                    Some(r.ask)
+                }
+                _ => None,
+            })
+            .expect("an active scan asks for status");
+        desk.update(Message::Answered(
+            Ask::Libraries,
+            Ok((403, String::new())),
+        ));
+        assert!(!desk.console.has_marker_library());
+        let mut late = sample::marker_library().status.unwrap();
+        late.failed = 45;
+        desk.update(Message::Answered(active, ok(&late)));
+        let editor = &desk.console.review.markers;
+        assert!(editor.suspended());
+        assert_eq!(editor.settings.from, "22");
+        assert_ne!(editor.page.as_ref().unwrap().failed, late.failed);
+        let next = desk.update(tick(45_000));
+        assert!(
+            !asked(&next)
+                .iter()
+                .any(|p| p.contains("/playback-markers/"))
+        );
+        desk.update(Message::Open(Page::Review));
+        assert!(matches!(desk.question, Some(Question::Leave(_))));
     }
 
     #[test]

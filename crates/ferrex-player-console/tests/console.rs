@@ -230,15 +230,22 @@ fn tour(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     {
         use ferrex_console::{
             review::markers::{Action, Field},
-            sample::{marker_file, marker_library, reported_marker_file},
+            sample::{marker_file, reported_marker_file},
         };
         let mut editor = self::desk();
-        go(&mut editor, Do::Open(Page::Review));
-        go(
-            &mut editor,
-            Do::MarkerReview(Action::Open(marker_library().library_id)),
-        );
+        go(&mut editor, Do::Open(Page::PlaybackMarkers));
         show("markers-library", &editor, &kit, usual);
+        show(
+            "markers-library-small",
+            &editor,
+            &kit,
+            Size::new(900.0, 640.0),
+        );
+        go(&mut editor, Do::MarkerReview(Action::Pause(true)));
+        assert!(editor.console.review.markers.scan_status().unwrap().paused);
+        show("markers-paused", &editor, &kit, usual);
+        go(&mut editor, Do::MarkerReview(Action::Pause(false)));
+        assert!(!editor.console.review.markers.scan_status().unwrap().paused);
         go(
             &mut editor,
             Do::MarkerReview(Action::Select(reported_marker_file().file_id)),
@@ -1075,12 +1082,71 @@ fn a_file_gets_another_title() {
 }
 
 #[test]
+fn playback_markers_show_scan_progress_and_keep_pause_on_the_overview() {
+    use ferrex_console::review::markers::MarkerMaintenance;
+    let mut stage = Stage::new(1440.0, 1000.0);
+    let mut desk = desk();
+    let kit = Kit::new(USUAL);
+    go(&mut desk, Do::Open(Page::PlaybackMarkers));
+    let status = desk.console.review.markers.scan_status().unwrap();
+    assert_eq!(status.progress, Some((314, 318)));
+    let title = stage.find(desk.view(&kit), status.title.as_str()).unwrap();
+    let coverage = stage.find(desk.view(&kit), "Library coverage").unwrap();
+    assert!(title.y < coverage.y);
+    assert!(asked(&press(&mut stage, &mut desk, "Retry failed")).is_empty());
+    assert!(desk.console.review.markers.confirmation().is_some());
+    assert!(asked(&press(&mut stage, &mut desk, "Go back")).is_empty());
+
+    let filtered = press(&mut stage, &mut desk, "Show failed");
+    assert!(asked(&filtered).iter().any(|s| s.contains("failed=true")));
+    follow(&mut desk, filtered);
+    assert!(desk.console.review.markers.failed_only());
+    assert!(stage.find(desk.view(&kit), "The Last Reel").is_none());
+    let failed = press(&mut stage, &mut desk, "Summer Crossing.mkv");
+    assert!(asked(&failed).is_empty());
+    let status = desk.console.review.markers.scan_status().unwrap();
+    assert!(status.warning);
+    assert!(
+        stage
+            .find(desk.view(&kit), status.issue.unwrap().as_str())
+            .is_some()
+    );
+    let all = press(&mut stage, &mut desk, "Show all files");
+    follow(&mut desk, all);
+    assert!(!desk.console.review.markers.failed_only());
+
+    let open = press(&mut stage, &mut desk, "Midnight Expressway.mkv");
+    assert!(asked(&open).is_empty());
+    assert!(desk.console.review.markers.selected.is_some());
+    let status = desk.console.review.markers.scan_status().unwrap();
+    let stage_name =
+        stage.find(desk.view(&kit), status.title.as_str()).unwrap();
+    let controls = stage.find(desk.view(&kit), "Analyze file").unwrap();
+    assert!(stage_name.y < controls.y);
+    for name in ["Pause scans", "Retry failed"] {
+        assert!(stage.find(desk.view(&kit), name).is_none(), "{name}");
+    }
+    let back = press(&mut stage, &mut desk, "Library overview");
+    follow(&mut desk, back);
+    assert!(desk.console.review.markers.selected.is_none());
+    let effects = press(&mut stage, &mut desk, "Pause scans");
+    let pause = effects.iter().find_map(|effect| match effect {
+        Effect::Desk(desk::Effect::Ask(request)) => request.body.as_deref(),
+        _ => None,
+    });
+    assert_eq!(
+        serde_json::from_str::<MarkerMaintenance>(pause.unwrap()).unwrap(),
+        MarkerMaintenance::Pause { paused: true }
+    );
+}
+
+#[test]
 fn playback_markers_ask_before_analyzing_a_whole_season() {
     use ferrex_console::{review::markers::Action, sample::marker_series};
     let series = marker_series();
     let mut stage = Stage::new(1440.0, 900.0);
     let mut desk = desk();
-    go(&mut desk, Do::Open(Page::Review));
+    go(&mut desk, Do::Open(Page::PlaybackMarkers));
     go(&mut desk, Do::MarkerReview(Action::Open(series.library_id)));
     for button in [
         series.files[0].name.as_str(),
@@ -1150,12 +1216,12 @@ fn playback_markers_and_related_releases_are_separate_actions() {
     assert!(desk.console.review.markers.library().is_none());
     let effects = press(&mut stage, &mut desk, "Playback markers");
     let library = ferrex_console::sample::marker_library().library_id;
-    assert_eq!(
-        asked(&effects),
-        [format!(
-            "GET /api/v1/admin/playback-markers/libraries/{library}"
-        )]
-    );
+    assert_eq!(desk.page(), Page::PlaybackMarkers);
+    let calls = asked(&effects);
+    let route =
+        format!("GET /api/v1/admin/playback-markers/libraries/{library}");
+    assert_eq!(calls.iter().filter(|p| p.as_str() == route).count(), 1);
+    assert!(calls.iter().all(|p| !p.contains("/admin/review")));
     assert_eq!(desk.console.review.picked().count(), 0);
     assert_eq!(desk.console.review.markers.library(), Some(library));
 }
@@ -1165,7 +1231,6 @@ fn playback_markers_open_a_file_and_preview_a_split_credit_roll() {
     use ferrex_console::sample::{marker_file, marker_library};
     let mut stage = Stage::new(1440.0, 1800.0);
     let mut desk = desk();
-    go(&mut desk, Do::Open(Page::Review));
     let mut click = |name: &str, desk: &mut Window| {
         let requests = press(&mut stage, desk, name);
         let sent = asked(&requests);
@@ -1180,12 +1245,12 @@ fn playback_markers_open_a_file_and_preview_a_split_credit_roll() {
         sent
     };
     let library = marker_library().library_id;
-    assert_eq!(
-        click("Playback markers", &mut desk),
-        [format!(
-            "GET /api/v1/admin/playback-markers/libraries/{library}"
-        )]
-    );
+    let calls = click("Playback markers", &mut desk);
+    assert_eq!(desk.page(), Page::PlaybackMarkers);
+    assert!(calls.contains(&format!(
+        "GET /api/v1/admin/playback-markers/libraries/{library}"
+    )));
+    assert!(calls.iter().all(|p| !p.contains("/admin/review")));
     let reported = ferrex_console::sample::reported_marker_file().file_id;
     let route = format!("/api/v1/admin/playback-markers/files/{reported}");
     assert_eq!(click("After the Rain", &mut desk), [format!("GET {route}")]);

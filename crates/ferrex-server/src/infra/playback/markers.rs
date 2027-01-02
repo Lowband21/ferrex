@@ -5,7 +5,10 @@ use crate::infra::app_state::AppState;
 use ferrex_core::{
     api::types::{
         catalog::{Marker, MarkerKind},
-        playback::markers::{MarkerMap, Segment, SegmentKind},
+        playback::markers::{
+            MarkerFailure, MarkerMap, MarkerStage, MarkerWorker, Segment,
+            SegmentKind,
+        },
     },
     database::repositories::{
         playback_markers::{
@@ -13,7 +16,7 @@ use ferrex_core::{
         },
         watch_status::PostgresWatchStatusRepository,
     },
-    error::{MediaError, Result},
+    error::MediaError,
     infra::media::catalog_file,
 };
 use ferrex_transcode::{
@@ -32,6 +35,8 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(target_os = "linux")]
 mod analysis;
+mod monitor;
+pub(crate) use monitor::Monitor;
 
 /// Small, process-local abuse limit. Its counters have no connection to
 /// a particular file or playback and never enter the review data or logs.
@@ -107,28 +112,34 @@ async fn run(
     store: &PlaybackMarkers,
     shutdown: &CancellationToken,
 ) {
-    let busy = || state.playbacks().busy_for_markers();
+    let worker = &state.playbacks().marker_worker;
     while !shutdown.is_cancelled() {
-        let wait = if busy() {
+        let wait = if let Some(reason) = state.playbacks().marker_block() {
+            worker.waiting(reason);
             Duration::from_secs(10)
         } else {
+            worker.waiting(MarkerWorker::Ready);
             match store.claim().await {
                 Ok(Some(job)) => {
+                    worker.start(&job);
                     work_one(state, store, &job, shutdown).await;
                     continue;
                 }
                 Ok(None) => {}
                 Err(error) => {
+                    worker.waiting(MarkerWorker::Storage);
                     tracing::warn!(%error, "could not request a playback marker job");
                 }
             }
             Duration::from_secs(5)
         };
         tokio::select! {
-            () = shutdown.cancelled() => return,
+            () = shutdown.cancelled() => break,
+            () = worker.wake.notified() => {},
             () = time::sleep(wait) => {}
         }
     }
+    worker.waiting(MarkerWorker::Offline);
 }
 
 // Renewal can wait on the job row locked by publication. Keep polling the
@@ -163,6 +174,7 @@ async fn work_one(
     job: &MarkerJob,
     shutdown: &CancellationToken,
 ) {
+    let worker = &state.playbacks().marker_worker;
     let renew = async {
         loop {
             time::sleep(Duration::from_secs(10)).await;
@@ -172,47 +184,149 @@ async fn work_one(
             if !matches!(renewal, Ok(Ok(true))) {
                 return;
             }
+            worker.advance(None);
         }
     };
     let outcome = while_leased(
         shutdown,
-        || state.playbacks().busy_for_markers(),
+        || state.playbacks().marker_block().is_some(),
         renew,
-        process(store, job, state.inspector().marker_tools()),
+        // All decoder windows plus source checks have their own limits.
+        // Keep a final deadline so a stalled dependency cannot renew forever.
+        async {
+            time::timeout(
+                Duration::from_secs(15 * 60),
+                process(
+                    store,
+                    job,
+                    state.inspector().marker_tools(),
+                    |stage| worker.advance(Some(stage)),
+                ),
+            )
+            .await
+            .unwrap_or(Err(MarkerFailure::Timeout))
+        },
     )
     .await;
     let failed = match outcome {
         Some(Ok(true)) => return,
         // No paths, local titles, subprocess output or markers in logs.
-        Some(Err(_)) => {
-            tracing::debug!(file = %job.file, "playback marker job deferred");
-            true
+        Some(Err(reason)) => {
+            tracing::debug!(file = %job.file, ?reason, "playback marker job deferred");
+            Some(reason)
         }
         // Publication checks the live window once more inside the transaction.
         // A replaced or explicitly cancelled token makes release a no-op.
-        Some(Ok(false)) | None => false,
+        Some(Ok(false)) | None => None,
     };
-    if let Err(error) = store.release(job, failed).await {
+    if let Err(error) = store.release_with(job, failed).await {
         tracing::warn!(%error, "could not release a playback marker job");
+    }
+}
+
+// Metadata and sidecar reads may block on a disconnected mount outside
+// FFmpeg's own deadlines. Do not keep renewing one file for the whole queue.
+const FILE_WAIT: Duration = Duration::from_secs(30);
+
+struct Source {
+    root: PathBuf,
+    relative: PathBuf,
+    observation: catalog_file::Observation,
+    stamp: String,
+    modified_ms: i64,
+}
+
+impl Source {
+    async fn read(
+        path: &Path,
+        roots: &[String],
+        size: u64,
+    ) -> Result<Self, MarkerFailure> {
+        for root in roots {
+            let Ok(root) = tokio::fs::canonicalize(root).await else {
+                continue;
+            };
+            let Ok(relative) = path.strip_prefix(&root) else {
+                continue;
+            };
+            if !catalog_file::safe_relative(relative) {
+                continue;
+            }
+            let observation = catalog_file::observe(&root, relative)
+                .await
+                .map_err(|_| MarkerFailure::Source)?;
+            let metadata = tokio::fs::metadata(path)
+                .await
+                .map_err(|_| MarkerFailure::Source)?;
+            let fingerprint = Stamp::from_metadata(&metadata)
+                .map_err(|_| MarkerFailure::Source)?;
+            if fingerprint.size != size
+                || observation.byte_len as u64 != fingerprint.size
+            {
+                return Err(MarkerFailure::Changed);
+            }
+            return Ok(Self {
+                root,
+                relative: relative.to_owned(),
+                observation,
+                stamp: source_stamp(path, &metadata),
+                modified_ms: fingerprint.modified_ms,
+            });
+        }
+        Err(MarkerFailure::Source)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn open(&self) -> Result<std::fs::File, MarkerFailure> {
+        let file = catalog_file::open_checked(
+            &self.root,
+            &self.relative,
+            &self.observation,
+        )
+        .await
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::InvalidData => MarkerFailure::Changed,
+            _ => MarkerFailure::Source,
+        })?;
+        Ok(file.into_std().await)
+    }
+
+    async fn recheck(&self, path: &Path) -> Result<(), MarkerFailure> {
+        let current = catalog_file::observe(&self.root, &self.relative)
+            .await
+            .map_err(|_| MarkerFailure::Source)?;
+        let metadata = tokio::fs::metadata(path)
+            .await
+            .map_err(|_| MarkerFailure::Source)?;
+        if current != self.observation
+            || self.stamp != source_stamp(path, &metadata)
+        {
+            return Err(MarkerFailure::Changed);
+        }
+        Ok(())
+    }
+
+    async fn editorial(
+        &self,
+        work: MarkerWork,
+        chapters: Option<&[inspect::Chapter]>,
+    ) -> Result<Option<MarkerMap>, MarkerFailure> {
+        let map = time::timeout(FILE_WAIT, sidecar(&self.root, &self.relative))
+            .await
+            .map_err(|_| MarkerFailure::Timeout)?
+            .map_err(|_| MarkerFailure::Sidecar)?;
+        // A complete empty table is a useful negative result. An unknown
+        // table is not. Local analysis and imports can still publish other
+        // evidence, and an explicit sidecar owns the entire cut.
+        if work == MarkerWork::Chapters && chapters.is_none() && map.is_none() {
+            return Err(MarkerFailure::Header);
+        }
+        Ok(map)
     }
 }
 
 fn unavailable() -> MediaError {
     MediaError::InvalidMedia("marker_source_unavailable".into())
-}
-
-async fn address(job: &MarkerJob) -> Result<(PathBuf, PathBuf)> {
-    for root in &job.roots {
-        let Ok(root) = tokio::fs::canonicalize(root).await else {
-            continue;
-        };
-        if let Ok(relative) = job.path.strip_prefix(&root)
-            && catalog_file::safe_relative(relative)
-        {
-            return Ok((root, relative.to_owned()));
-        }
-    }
-    Err(unavailable())
 }
 
 #[derive(serde::Deserialize)]
@@ -241,7 +355,10 @@ fn parse_sidecar(bytes: &[u8]) -> serde_json::Result<Option<MarkerMap>> {
     }))
 }
 
-async fn sidecar(root: &Path, relative: &Path) -> Result<Option<MarkerMap>> {
+async fn sidecar(
+    root: &Path,
+    relative: &Path,
+) -> ferrex_core::error::Result<Option<MarkerMap>> {
     // Filename-qualified metadata always wins, including an explicit
     // omission. Also support the established stem convention when it has
     // a unique owner. Never attach one cut's ranges to a sibling encode.
@@ -318,106 +435,180 @@ async fn sidecar(root: &Path, relative: &Path) -> Result<Option<MarkerMap>> {
     Ok(None)
 }
 
+#[cfg(target_os = "linux")]
+async fn header(
+    tools: &Tools,
+    file: &std::fs::File,
+    mut duration: Option<u64>,
+    mut chapters: Option<Vec<inspect::Chapter>>,
+) -> (Option<u64>, Option<Vec<inspect::Chapter>>) {
+    if chapters.is_none() {
+        // A missing or invalid table remains distinct from an empty one.
+        // It can still be supplemented by a valid sidecar or local analysis.
+        chapters = inspect::chapters_from_handle(tools, file).await.ok();
+    }
+    // Catalog runtimes can be rounded to seconds. Before discarding a table
+    // that appears too long, ask the checked descriptor for its precise clock.
+    let last = chapters.as_ref().and_then(|list| list.last());
+    if duration.is_none_or(|d| last.is_some_and(|c| c.end_ms > d)) {
+        let exact = inspect::from_handle(tools, file)
+            .await
+            .ok()
+            .and_then(|f| inspect::chapter_duration_ms(f.duration, &[]));
+        duration = exact.or(duration);
+    }
+    if last.is_some_and(|c| duration.is_none_or(|d| c.end_ms > d)) {
+        chapters = None;
+    }
+    (duration, chapters)
+}
+
 async fn process(
     store: &PlaybackMarkers,
     job: &MarkerJob,
     tools: &Tools,
-) -> Result<bool> {
-    let (root, relative) = address(job).await?;
-    let observed = catalog_file::observe(&root, &relative).await?;
-    let metadata = tokio::fs::metadata(&job.path).await?;
-    let fingerprint =
-        Stamp::from_metadata(&metadata).map_err(|_| unavailable())?;
-    if fingerprint.size != job.size
-        || observed.byte_len as u64 != fingerprint.size
-    {
-        return Err(unavailable());
-    }
-    let stamp = source_stamp(&job.path, &metadata);
-    let observation = store.observation(job, &stamp).await?;
-    let mut duration = observation
+    stage: impl Fn(MarkerStage),
+) -> Result<bool, MarkerFailure> {
+    stage(MarkerStage::Reading);
+    let source =
+        time::timeout(FILE_WAIT, Source::read(&job.path, &job.roots, job.size))
+            .await
+            .map_err(|_| MarkerFailure::Timeout)??;
+    let observation = store
+        .observation(job, &source.stamp)
+        .await
+        .map_err(|_| MarkerFailure::Storage)?;
+    let duration = observation
         .as_ref()
         .map(|o| o.duration_ms)
         .or_else(|| {
             job.inspection
-                .filter(|i| i.0 == fingerprint.modified_ms)
+                .filter(|i| i.0 == source.modified_ms)
                 .map(|i| i.1)
         })
         .or(job.duration_ms);
-    let mut chapters = observation.map(|o| o.chapters);
-    let mut analysis = None;
+    let chapters = observation.map(|o| o.chapters);
     #[cfg(target_os = "linux")]
-    {
-        let needs_header = chapters.is_none() || duration.is_none();
-        let file = if needs_header || job.work == MarkerWork::Analyze {
-            Some(
-                catalog_file::open_checked(&root, &relative, &observed)
-                    .await?
-                    .into_std()
-                    .await,
-            )
+    let (duration, chapters, file) = {
+        let probe = duration.is_none()
+            || (chapters.is_none() && job.work != MarkerWork::Match);
+        if probe || job.work == MarkerWork::Analyze {
+            let handle = time::timeout(FILE_WAIT, source.open())
+                .await
+                .map_err(|_| MarkerFailure::Timeout)??;
+            let (duration, chapters) = if probe {
+                stage(MarkerStage::Chapters);
+                header(tools, &handle, duration, chapters).await
+            } else {
+                (duration, chapters)
+            };
+            (duration, chapters, Some(handle))
         } else {
-            None
-        };
-        if let Some(handle) = &file {
-            if duration.is_none() {
-                duration = inspect::from_handle(tools, handle)
-                    .await
-                    .ok()
-                    .and_then(|f| f.duration)
-                    .filter(|s| s.is_finite() && *s > 0.0)
-                    .map(|s| (s * 1000.0).round() as u64);
-            }
-            if chapters.is_none() {
-                chapters =
-                    inspect::chapters_from_handle(tools, handle).await.ok();
-            }
+            (duration, chapters, None)
         }
-        if matches!(job.work, MarkerWork::Analyze | MarkerWork::Match) {
-            analysis = analysis::analyze(
+    };
+
+    let mut result = MarkerResult {
+        stamp: source.stamp.clone(),
+        duration_ms: duration
+            .filter(|&ms| (1..=i64::MAX as u64).contains(&ms))
+            .ok_or(MarkerFailure::Header)?,
+        chapters,
+        analysis: None,
+        sidecar: None,
+    };
+    if matches!(job.work, MarkerWork::Analyze | MarkerWork::Match) {
+        #[cfg(target_os = "linux")]
+        {
+            result.analysis = analysis::analyze(
                 store,
                 job,
                 tools,
                 file.as_ref(),
-                duration.ok_or_else(unavailable)?,
-                &stamp,
-                chapters.as_deref().unwrap_or_default(),
+                &result,
+                &stage,
             )
             .await?;
         }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = tools;
-        if matches!(job.work, MarkerWork::Analyze | MarkerWork::Match) {
-            return Err(unavailable());
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = tools;
+            return Err(MarkerFailure::Unsupported);
         }
     }
-    // Read the latest editorial changes after the potentially long analysis.
-    let sidecar = sidecar(&root, &relative).await?;
-    if observed != catalog_file::observe(&root, &relative).await?
-        || stamp
-            != source_stamp(&job.path, &tokio::fs::metadata(&job.path).await?)
-    {
-        return Err(unavailable());
-    }
-    store
-        .publish(
-            job,
-            MarkerResult {
-                stamp,
-                duration_ms: duration.ok_or_else(unavailable)?,
-                chapters,
-                sidecar,
-                analysis,
-            },
-        )
+    // Do not expose paths, titles, subprocess output or sidecar contents
+    // through a failure. Check editorial changes again after the long read.
+    stage(MarkerStage::Saving);
+    result.sidecar = source
+        .editorial(job.work, result.chapters.as_deref())
+        .await?;
+    time::timeout(FILE_WAIT, source.recheck(&job.path))
         .await
+        .map_err(|_| MarkerFailure::Timeout)??;
+    let supplied = result.sidecar.is_some();
+    store
+        .publish(job, result)
+        .await
+        .map_err(|error| match error {
+            // Publication validates time ranges against the current cut and
+            // detects unbound sidecars from a previous version of this file.
+            MediaError::InvalidMedia(_) if supplied => MarkerFailure::Sidecar,
+            _ => MarkerFailure::Storage,
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_missing_source_and_a_replaced_cut_have_distinct_failures() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let roots = [root.to_string_lossy().into_owned()];
+        let path = root.join("private.mkv");
+        assert!(matches!(
+            Source::read(&path, &roots, 4).await,
+            Err(MarkerFailure::Source)
+        ));
+        std::fs::write(&path, b"test").unwrap();
+        assert!(matches!(
+            Source::read(&path, &roots, 8).await,
+            Err(MarkerFailure::Changed)
+        ));
+        let source = Source::read(&path, &roots, 4).await.unwrap();
+        assert_eq!(source.recheck(&path).await, Ok(()));
+        std::fs::write(&path, b"longer").unwrap();
+        assert_eq!(source.recheck(&path).await, Err(MarkerFailure::Changed));
+    }
+
+    #[tokio::test]
+    async fn invalid_sidecar_and_unreadable_chapters_are_not_empty_results() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let roots = [root.to_string_lossy().into_owned()];
+        let path = root.join("film.mkv");
+        std::fs::write(&path, b"film").unwrap();
+        let source = Source::read(&path, &roots, 4).await.unwrap();
+        let check = MarkerWork::Chapters;
+        assert_eq!(source.editorial(check, Some(&[])).await, Ok(None));
+        assert_eq!(
+            source.editorial(check, None).await,
+            Err(MarkerFailure::Header)
+        );
+        assert_eq!(source.editorial(MarkerWork::Analyze, None).await, Ok(None));
+        let exact = root.join("film.mkv.ferrex.json");
+        std::fs::write(&exact, b"invalid").unwrap();
+        assert_eq!(
+            source.editorial(check, Some(&[])).await,
+            Err(MarkerFailure::Sidecar)
+        );
+        std::fs::write(&exact, br#"{"markers":[]}"#).unwrap();
+        assert_eq!(
+            source.editorial(check, None).await,
+            Ok(Some(MarkerMap::default()))
+        );
+    }
 
     #[tokio::test]
     async fn a_blocked_renewal_cannot_hold_up_publication_or_shutdown() {

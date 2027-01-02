@@ -61,6 +61,21 @@ const SIGN: f32 = 17.0;
 /// The room beside everything in a column.
 const BESIDE: f32 = 16.0;
 
+pub(super) fn playback_markers<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+) -> Parts<'a, Do> {
+    if desk.console.waiting_for_libraries() {
+        return Parts::waiting(desk, kit);
+    }
+    if let Some((title, words, name, open)) = desk.marker_setup() {
+        let go = action(kit, name).on_press(open);
+        let setup = empty(kit, Icon::Film, title, words).action(go);
+        return Parts::new(panel(setup));
+    }
+    markers::view(desk, kit)
+}
+
 pub(super) fn view<'a>(
     desk: &'a Window,
     kit: &Kit,
@@ -71,9 +86,6 @@ pub(super) fn view<'a>(
         && let Some(rows) = progress_review(desk, kit)
     {
         return Parts::new(panel(scroll(kit, rows))).map(Message::Desk);
-    }
-    if review.markers.library().is_some() {
-        return markers::view(desk, kit).map(Message::Desk);
     }
     if review.albums.library().is_some() {
         return albums::view(desk, kit).map(Message::Desk);
@@ -168,16 +180,9 @@ fn files<'a>(
     });
     let rows =
         scroll(kit, Column::new().extend(releases).extend(rows).push(older));
-    let timing = desk.open_markers().map(|open| {
-        action(kit, "Playback markers")
-            .width(Length::Fill)
-            .id("review:markers")
-            .on_press(open)
-    });
     panel(
         Column::new()
             .push(libraries(desk, kit))
-            .push(timing)
             .push(related)
             .push(rows),
     )

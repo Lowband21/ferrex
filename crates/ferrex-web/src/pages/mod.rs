@@ -232,6 +232,7 @@ fn of(page: Page, bench: Bench) -> Parts {
             libraries::view(bench)
         }
         Page::Review => review::view(bench),
+        Page::PlaybackMarkers => review::playback_markers(bench),
         Page::AllSettings => settings::all(bench),
         page => settings::page(bench, page),
     }

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO playback_marker_settings AS p(library_id,policy) VALUES ($1,$2)\n                     ON CONFLICT (library_id) DO UPDATE SET policy=CASE WHEN $3 THEN\n                        jsonb_set(excluded.policy,'{paused}',coalesce(p.policy->'paused','false'::jsonb))\n                        ELSE excluded.policy END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8bdbad7a2f18903ba15a21043eb5a43bce275d80220ff6647de297df8e86cb84"
+}

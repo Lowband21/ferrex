@@ -87,6 +87,15 @@ impl Find {
 /// what is connected are found as well, but only once it is.
 fn also_about(page: Page) -> &'static [&'static str] {
     match page {
+        Page::PlaybackMarkers => &[
+            "check chapters",
+            "analyze library",
+            "intro detection",
+            "skip opening",
+            "end credits",
+            "post-credit scenes",
+            "extra scenes",
+        ],
         Page::Connections => &[
             "programs",
             "downloads",
@@ -249,6 +258,22 @@ mod tests {
             let page = Find::Page(Page::Connections);
             assert_eq!(desk.found(), [page], "{words}");
         }
+    }
+
+    #[test]
+    fn marker_search_follows_the_same_access_as_the_menu() {
+        let mut desk = Desk::new(
+            Place::default(),
+            Access::new(false, ["libraries:update"]),
+        );
+        for words in ["markers", "intro", "chapters", "credits", "scenes"] {
+            desk.update(Message::Search(words.into()));
+            assert_eq!(desk.found(), [Find::Page(Page::PlaybackMarkers)]);
+        }
+        let mut desk =
+            Desk::new(Place::default(), Access::new(false, ["libraries:scan"]));
+        desk.update(Message::Search("intro".into()));
+        assert!(desk.found().is_empty());
     }
 
     #[test]

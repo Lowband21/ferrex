@@ -1,6 +1,8 @@
 //! Browser rendering of the shared marker editor and maintenance controls.
 mod audio;
-use super::{LIST, Parts};
+use super::Parts;
+use crate::seam::{Seam, list};
+const LIST: Seam = list("playback-markers.list");
 use crate::{
     bench::Bench,
     controls::{self, action, bar, choice, footer, switch},
@@ -10,7 +12,7 @@ use dioxus::prelude::*;
 use ferrex_console::{
     desk::Message,
     review::markers::{
-        Action, Editor, Field, KINDS, ScanMarkers, SegmentKind, describe_file,
+        Action, Editor, Field, KINDS, ScanMarkers, SegmentKind,
         describe_report, describe_suggestion, playback_lines, segment_label,
         time,
     },
@@ -37,15 +39,15 @@ pub(super) fn view(bench: Bench) -> Parts {
             bench.act(Message::MarkerReview(Action::Open(id)));
         }
     });
-    let back = footer(
-        bench,
-        [
-            action("Review titles").on_press(Message::ReviewLibrary(key)),
-            action("Library")
-                .off(form.busy())
-                .on_press(Message::MarkerReview(Action::Overview)),
-        ],
-    );
+    let mut links = vec![
+        action("Library overview")
+            .off(form.busy())
+            .on_press(Message::MarkerReview(Action::Overview)),
+    ];
+    if form.can_filter_failures() {
+        links.push(filter(form));
+    }
+    let back = footer(bench, links);
     let query = controls::Field {
         id: "marker-query".into(),
         name: "Find a file".into(),
@@ -64,7 +66,7 @@ pub(super) fn view(bench: Bench) -> Parts {
     let files = form.page.iter().flat_map(|page| &page.files).map(|item| {
         let id = item.file_id;
         let selected = form.selected.as_ref().is_some_and(|f| f.file_id == id);
-        let summary = describe_file(item);
+        let summary = form.file_label(item);
         rsx! {
             div { key: "{id}", class:"file", class: if selected { "selected" },
                 button { r#type:"button", disabled:form.busy(), "aria-pressed":"{selected}",
@@ -84,7 +86,7 @@ pub(super) fn view(bench: Bench) -> Parts {
         div { class: "scroll",
             {files}
             if form.page.as_ref().is_some_and(|p| p.files.is_empty()) {
-                p { class: "summary dim", "No matching files" }
+                p { class: "summary dim", if form.failed_only() {"No matching failures"} else {"No matching files"} }
             }
             if form.page.as_ref().is_some_and(|p| p.next.is_some()) {
                 {button(bench, "Next page", Action::Next)}
@@ -112,12 +114,13 @@ pub(super) fn view(bench: Bench) -> Parts {
             }
         }
     } else if let Some(file) = &form.selected {
-        let summary = describe_file(file);
+        let summary = form.file_label(file);
         rsx! {
             section { class:"marker-section",
                 h3 { "{file.name}" }
                 p { class:"dim", "{summary}" }
             }
+            if form.edge().is_none() && form.preview().is_none() {{scan_status(bench,form)}}
             {file_editor(bench, form)}
         }
     } else if form.page.is_some() {
@@ -208,6 +211,62 @@ fn scans(bench: Bench, form: &Editor) -> Element {
     }
 }
 
+fn filter(form: &Editor) -> controls::Action {
+    action(if form.failed_only() {
+        "Show all files"
+    } else {
+        "Show failed"
+    })
+    .off(form.busy())
+    .on_press(Message::MarkerReview(Action::Failures(!form.failed_only())))
+}
+
+fn scan_status(bench: Bench, form: &Editor) -> Element {
+    let Some(status) = form.scan_status() else {
+        return rsx! {};
+    };
+    let meter=status.meter().map(|(done,total,fraction)|{
+        rsx!{
+            div { class:"marker-progress",
+                progress { value:"{done}", max:"{total}", "aria-label":"Files processed", "aria-valuetext":"{fraction}" }
+                b { "{fraction}" }
+            }
+        }
+    });
+    let enabled = !form.busy() && !form.unsaved();
+    let toggle = action(if status.paused {
+        "Resume scans"
+    } else {
+        "Pause scans"
+    })
+    .off(!enabled)
+    .on_press(Message::MarkerReview(Action::Pause(!status.paused)));
+    let toggle = if status.paused { toggle.lead() } else { toggle };
+    let retry = action("Retry failed")
+        .off(!enabled)
+        .on_press(Message::MarkerReview(Action::RetryFailed));
+    rsx! {
+        section { class:"marker-section marker-status", "aria-label":"Scan progress",
+            div { class:"marker-state",
+                h3 { role:"status", class:if status.warning || status.paused {"warn"}, "{status.title}" }
+                if !status.updated.is_empty() {span {class:"dim","{status.updated}"}}
+            }
+            {meter}
+            if !status.detail.is_empty(){p { "{status.detail}" }}
+            if !status.counts.is_empty(){p {class:"marker-tally","{status.counts}"}}
+            if let Some(working)=status.working {p {class:"live","{working}"}}
+            if let Some(issue)=status.issue {p {class:"warn","{issue}"}}
+            for line in status.recent {p {class:"dim","{line}"}}
+            if form.selected.is_none() && status.can_pause {
+                div {class:"marker-actions",
+                    {toggle.view(bench)}
+                    if status.can_retry {{retry.view(bench)}}
+                }
+            }
+        }
+    }
+}
+
 fn settings(bench: Bench, form: &Editor) -> Element {
     let flags = form.flags().map(|(flag, word, on)| {
         let control = switch(word, on, form.busy(), move |value| {
@@ -230,17 +289,22 @@ fn settings(bench: Bench, form: &Editor) -> Element {
         }
     });
     rsx! {
+        {scan_status(bench,form)}
+        section { class:"marker-section",
+            h3 { "Library scans" }
+            p { class:"dim", "Check named chapters and sidecars first. Analysis also examines sound and pictures. Both cover the whole library, including files outside your search." }
+            {scans(bench, form)}
+        }
         section { class:"marker-section",
             h3 { "Library coverage" }
-            p { class:"dim", "Counts and scans cover this entire library, including files outside your search." }
+            p { class:"dim", "Latest results for all files. A successful scan can find no markers." }
             dl { class:"marker-counts", {counts} }
-            {scans(bench, form)}
         }
         section { class:"marker-section",
             h3 { "Library settings" }
             {flags}
             div { class:"marker-actions", {schedule} }
-            p { class:"dim", "Use 0–23 UTC. Equal hours allow work all day. A zero cache disables feature reuse." }
+            p { class:"dim", "Hours apply to all scans, including manual requests. Use 0–23 UTC. Equal hours allow work all day. A zero cache disables feature reuse." }
             div { class:"marker-actions", {save} }
         }
     }
@@ -251,7 +315,7 @@ fn file_editor(bench: Bench, form: &Editor) -> Element {
         return rsx! {
             if !form.busy() {
                 section { class:"marker-section",
-                    p { "Check the chapters and refresh when inspection finishes." }
+                    p { {form.inspection_help()} }
                     {scans(bench, form)}
                 }
             }

@@ -9,7 +9,7 @@ use ferrex_core::{
     },
 };
 use ferrex_transcode::alignment::markers::{
-    Analyzer, Role, Tracks, match_theme, transfer_theme,
+    Analyzer, Error, Role, Tracks, match_theme, transfer_theme,
 };
 use std::{fs::File, ops::Range};
 
@@ -114,13 +114,21 @@ pub(super) async fn analyze(
     job: &MarkerJob,
     tools: &Tools,
     file: Option<&File>,
-    duration: u64,
-    stamp: &str,
-    chapters: &[inspect::Chapter],
-) -> Result<Option<MarkerAnalysis>> {
+    read: &MarkerResult,
+    stage: &impl Fn(MarkerStage),
+) -> Result<Option<MarkerAnalysis>, MarkerFailure> {
+    let duration = read.duration_ms;
+    let stamp = &read.stamp;
+    let chapters = read.chapters.as_deref().unwrap_or_default();
+    if job.work == MarkerWork::Match {
+        stage(MarkerStage::Matching);
+    }
     let retain = job.recurring() && job.policy.cache_mib > 0;
     let cached = if retain {
-        store.cached(job, stamp).await?
+        store
+            .cached(job, stamp)
+            .await
+            .map_err(|_| MarkerFailure::Storage)?
     } else {
         None
     };
@@ -129,7 +137,12 @@ pub(super) async fn analyze(
     // otherwise. Specials and films always use the single-file tail path.
     let ephemeral =
         if job.recurring() && !retain && job.work == MarkerWork::Analyze {
-            Some(store.comparison(job).await?)
+            Some(
+                store
+                    .comparison(job)
+                    .await
+                    .map_err(|_| MarkerFailure::Storage)?,
+            )
         } else {
             None
         };
@@ -145,25 +158,31 @@ pub(super) async fn analyze(
         features
     } else {
         let analyzer =
-            Analyzer::new(tools, file.ok_or_else(unavailable)?, duration)
+            Analyzer::new(tools, file.ok_or(MarkerFailure::Source)?, duration)
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(|error| match error {
+                    Error::Changed => MarkerFailure::Changed,
+                    Error::Timeout => MarkerFailure::Timeout,
+                    Error::Unsupported => MarkerFailure::Unsupported,
+                    _ => MarkerFailure::Header,
+                })?;
         let mut features = cached.unwrap_or_default();
         if need_opening && features.opening.is_none() {
-            use ferrex_transcode::alignment::markers::Error;
+            stage(MarkerStage::Opening);
             match analyzer.extract(Role::Opening).await {
                 Ok(opening) => features.opening = Some(opening),
-                // Silent sources and very short presentations have no
-                // recurring audio to extract. They still have a useful tail.
+                // A short or silent source has no recurring opening.
+                // Unsupported tracks must not prevent the tail pass.
                 Err(Error::Unsupported) => {}
-                Err(Error::Changed) => return Err(unavailable()),
+                Err(Error::Changed) => return Err(MarkerFailure::Changed),
                 Err(_) => preserve_opening = true,
             }
         }
         if !job.opening_only(stamp) {
+            stage(MarkerStage::Credits);
             let analyzer = analyzer
                 .with_named_credits(job.credit_windows(chapters, duration))
-                .map_err(|_| unavailable())?;
+                .map_err(|_| MarkerFailure::Header)?;
             let tail = if retain && features.ending.is_none() {
                 // One presentation clock, one read of the tail. Do not issue
                 // a separate four-minute scan for its recurring theme.
@@ -204,11 +223,15 @@ pub(super) async fn analyze(
                         ));
                     }
                 }
-                Err(_)
+                Err(Error::Changed) => return Err(MarkerFailure::Changed),
+                Err(error)
                     if features.opening.is_none()
                         && features.ending.is_none() =>
                 {
-                    return Err(unavailable());
+                    return Err(match error {
+                        Error::Timeout => MarkerFailure::Timeout,
+                        _ => MarkerFailure::Decode,
+                    });
                 }
                 Err(_) => preserve_tail = true,
             }
@@ -216,9 +239,15 @@ pub(super) async fn analyze(
         features
     };
     if features.opening.is_some() || features.ending.is_some() {
+        if job.work != MarkerWork::Match {
+            stage(MarkerStage::Matching);
+        }
         let against = match ephemeral {
             Some(comparison) => comparison,
-            None => store.comparison(job).await?,
+            None => store
+                .comparison(job)
+                .await
+                .map_err(|_| MarkerFailure::Storage)?,
         };
         compare(&features, against, &mut suggestions).await;
     }

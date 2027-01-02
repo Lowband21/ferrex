@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH done AS (\n                DELETE FROM playback_marker_jobs WHERE file_id=$1 AND token=$2\n                RETURNING library_id,priority,requested_at,kind\n             )\n             UPDATE playback_marker_scans b SET completed=b.completed+1\n             FROM done d WHERE b.library_id=d.library_id AND b.priority=d.priority\n               AND b.kind=d.kind AND b.requested_at=d.requested_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d2b619f32d8174577498a63d20723872702a1caa414afe46480564f5f9434b0f"
+}
