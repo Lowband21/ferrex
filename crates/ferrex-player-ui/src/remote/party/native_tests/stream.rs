@@ -1,5 +1,4 @@
-//! Local byte ranges for the disposable faststart MP4. Hold the stream
-//! partway through even if the decoder opens a new request while seeking.
+//! Local byte ranges for the disposable movie and recorded episode.
 use std::sync::Arc;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -10,9 +9,23 @@ use tokio::{
 pub(super) async fn interruptible(
     bytes: Vec<u8>,
 ) -> (url::Url, watch::Sender<bool>) {
+    ranges(bytes, "mp4", "video/mp4").await
+}
+
+pub(super) async fn recording(bytes: Vec<u8>) -> url::Url {
+    let (url, gate) = ranges(bytes, "mkv", "video/x-matroska").await;
+    gate.send_replace(true);
+    url
+}
+
+async fn ranges(
+    bytes: Vec<u8>,
+    extension: &str,
+    content_type: &'static str,
+) -> (url::Url, watch::Sender<bool>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let path = format!("/{}.mp4", uuid::Uuid::new_v4());
+    let path = format!("/{}.{extension}", uuid::Uuid::new_v4());
     let url =
         url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
     let (resume, gate) = watch::channel(false);
@@ -24,7 +37,7 @@ pub(super) async fn interruptible(
             let path = path.clone();
             tokio::spawn(async move {
                 // A seek can close a range before its response completes.
-                let _ = serve(socket, &path, &data, gate).await;
+                let _ = serve(socket, &path, &data, content_type, gate).await;
             });
         }
     });
@@ -35,6 +48,7 @@ async fn serve(
     socket: TcpStream,
     path: &str,
     data: &[u8],
+    content_type: &str,
     mut gate: watch::Receiver<bool>,
 ) -> std::io::Result<()> {
     let mut socket = BufReader::new(socket);
@@ -73,7 +87,7 @@ async fn serve(
     }
     let socket = socket.get_mut();
     let header = format!(
-        "HTTP/1.1 {status}\r\nAccept-Ranges: bytes\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nAccept-Ranges: bytes\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         end - start
     );
     socket.write_all(header.as_bytes()).await?;

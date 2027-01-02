@@ -33,13 +33,22 @@ struct Pair {
 }
 
 async fn screen(file: &MediaFile, url: url::Url, volume: f64) -> Box<State> {
+    screen_at(file, url, volume, Duration::ZERO).await
+}
+
+async fn screen_at(
+    file: &MediaFile,
+    url: url::Url,
+    volume: f64,
+    position: Duration,
+) -> Box<State> {
     let mut state = Box::new(
         crate::domains::ui::home_rows::runtime::layout::tests::fixture().await,
     );
     let source = PlaybackSource::new(url);
     let mut video = open_playback_session(
         &source,
-        Duration::ZERO,
+        position,
         SessionGeneration::INITIAL,
         BackendRequest::NativeWindowProbe,
     )
@@ -80,7 +89,6 @@ async fn screen(file: &MediaFile, url: url::Url, volume: f64) -> Box<State> {
 impl Pair {
     fn new(
         devices: [Box<State>; 2],
-        item: MovieID,
         file: &MediaFile,
         same_account: bool,
     ) -> Self {
@@ -96,9 +104,9 @@ impl Pair {
             uplink: Default::default(),
             downlink: Default::default(),
             media: PartyMedia {
-                item: item.0,
+                item: *file.media_id.as_uuid(),
                 file: file.id,
-                episode: false,
+                episode: matches!(file.media_id, MediaID::Episode(_)),
                 title: Text::new("Synthetic").unwrap(),
                 duration_us: None,
             },
@@ -119,7 +127,7 @@ impl Pair {
             screen(&file, local.clone(), 0.34).await,
             screen(&file, local, 0.76).await,
         ];
-        Self::new(devices, item, &file, true)
+        Self::new(devices, &file, true)
     }
 
     // In the native fixture the library has one exact copy. Keep its
@@ -756,7 +764,10 @@ fn other_screen(host: &State) -> ferrex_remote_core::devices::DeviceControls {
 #[tokio::test]
 #[ignore = "requires isolated display, libmpv and FERREX_TRANSFER_SMOKE_MEDIA"]
 async fn playback_devices_add_sync_and_remove_two_native_outputs() {
-    let mut pair = Pair::same_account().await;
+    add_and_remove(Pair::same_account().await, Duration::ZERO).await;
+}
+
+async fn add_and_remove(mut pair: Pair, start: Duration) {
     pair.devices[0]
         .domains
         .player
@@ -784,6 +795,14 @@ async fn playback_devices_add_sync_and_remove_two_native_outputs() {
         "Wait for the new decoder to synchronize"
     );
     pair.measure("added_screen", true).await;
+    for state in &pair.devices {
+        let snapshot = state.domains.player.state.playback_snapshot().unwrap();
+        assert_eq!(source(state), Some(pair.media.target()));
+        // Both decoders must advance from the same resume point. Starting
+        // together at zero would satisfy the timing check by itself.
+        assert!(snapshot.position > start + Duration::from_secs(6));
+        assert!(snapshot.position < start + Duration::from_secs(14));
+    }
     let host = &mut pair.devices[0];
     let before = host
         .domains
@@ -821,6 +840,43 @@ async fn playback_devices_add_sync_and_remove_two_native_outputs() {
     assert!(controls(&pair.devices[0]).transfer.is_some());
 }
 
+/// Use the edition, progress and video served after Add to Library.
+/// Only the first screen knows the position. The other follows over HTTP.
+#[tokio::test]
+#[ignore = "run bash scripts/dev/live-tv.sh --screens with libmpv"]
+async fn filed_episode_resumes_on_two_screens() {
+    use ferrex_core::api::types::broadcast::{Published, WatchEdition};
+    let folder = std::path::PathBuf::from(
+        std::env::var_os("FERREX_TEST_FILED_EPISODE").unwrap(),
+    );
+    let (media, edition): (Published, WatchEdition) = serde_json::from_slice(
+        &std::fs::read(folder.join("edition.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(edition.resume && !edition.watched && media.series.is_some());
+    assert_eq!(media.item, edition.id);
+    let start = Duration::from_millis(edition.position_ms);
+    assert_eq!(start, Duration::from_secs(36));
+    let mut file = MediaFile::new(
+        MediaID::Episode(EpisodeID(media.item)),
+        folder.join("episode.mkv"),
+        LibraryId(media.library),
+    )
+    .unwrap();
+    file.id = media.file;
+    let local = url::Url::from_file_path(&file.path).unwrap();
+    let remote = stream::recording(std::fs::read(&file.path).unwrap()).await;
+    let open = || async {
+        let devices = [
+            screen_at(&file, local.clone(), 0.34, start).await,
+            screen(&file, remote.clone(), 0.76).await,
+        ];
+        Pair::new(devices, &file, true)
+    };
+    add_and_remove(open().await, start).await;
+    play_through_restart(open().await).await;
+}
+
 #[tokio::test]
 #[ignore = "requires isolated display, libmpv and FERREX_TRANSFER_SMOKE_MEDIA pointing to a disposable 55 s faststart silent MP4"]
 async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
@@ -840,7 +896,7 @@ async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
         screen(&file, local, 0.34).await,
         screen(&file, remote, 0.76).await,
     ];
-    let mut pair = Pair::new(devices, item, &file, false);
+    let mut pair = Pair::new(devices, &file, false);
     pair.run_for(Duration::from_millis(650)).await;
     drop(update(&mut pair.devices[0], Input::Start));
     pair.run_for(Duration::from_millis(300)).await;
@@ -976,6 +1032,10 @@ async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
 #[tokio::test]
 #[ignore = "requires libmpv, FERREX_TEST_NULL_OUTPUT=1 and at least 55 s of FERREX_TRANSFER_SMOKE_MEDIA"]
 async fn two_native_screens_play_through_a_restart_of_the_server() {
+    play_through_restart(Pair::same_account().await).await;
+}
+
+async fn play_through_restart(mut pair: Pair) {
     fn said(state: &State) -> Vec<&str> {
         let toasts = &state.domains.ui.state.toast_manager.toasts;
         toasts.iter().map(|t| t.message.as_str()).collect()
@@ -984,7 +1044,6 @@ async fn two_native_screens_play_through_a_restart_of_the_server() {
         let player = &state.domains.player.state;
         player.playback_snapshot().unwrap().position
     }
-    let mut pair = Pair::same_account().await;
     pair.run_for(Duration::from_millis(650)).await;
     drop(update(&mut pair.devices[0], Input::Start));
     pair.run_for(Duration::from_millis(300)).await;
@@ -1005,10 +1064,16 @@ async fn two_native_screens_play_through_a_restart_of_the_server() {
         for _ in 0..20 {
             pair.run_for(Duration::from_millis(100)).await;
             pair.undisturbed();
+            // The app synchronizes notices after each update. A restart
+            // should stay quiet while both players still have video.
+            for state in &mut pair.devices {
+                drop(restart::synchronize(state));
+                assert!(restart::ongoing(state));
+                assert!(said(state).is_empty());
+            }
         }
         for state in &pair.devices {
             assert!(view(state).reconnecting);
-            assert_eq!(said(state), ["The server is restarting…"]);
             assert!(position(state) > left + Duration::from_millis(1700));
         }
         // They find it again one after the other.
@@ -1030,10 +1095,8 @@ async fn two_native_screens_play_through_a_restart_of_the_server() {
             let room = current(state).unwrap();
             assert_eq!(room.room, before.room);
             assert!(!view(state).reconnecting);
-            assert_eq!(
-                said(state),
-                ["The server restarted. You are still watching together."]
-            );
+            assert!(!restart::ongoing(state));
+            assert!(said(state).is_empty());
         }
         // Each screen still steers the other.
         drop(intercept(&mut pair.devices[1], &PlayerMessage::Pause).unwrap());

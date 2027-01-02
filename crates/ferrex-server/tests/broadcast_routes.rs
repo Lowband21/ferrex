@@ -1209,15 +1209,18 @@ async fn schedules_survive_restart_and_record_without_a_player(
     .await;
     let kept = filed.recordings.iter().find(|j| j.id == first).unwrap();
     assert!(kept.permanent);
-    assert_eq!(kept.media.unwrap().file, published.file);
-    assert_eq!(kept.media.unwrap().item, published.item);
-    assert!(
-        filed
-            .shelf
-            .iter()
-            .flat_map(|g| &g.editions)
-            .any(|e| e.id == first && e.resume && e.position_ms == 36_000)
-    );
+    let retained = kept.media.context("filed episode")?;
+    assert_eq!(retained.library, shows);
+    assert_eq!(retained.file, published.file);
+    assert_eq!(retained.item, published.item);
+    let edition = filed
+        .shelf
+        .iter()
+        .flat_map(|g| &g.editions)
+        .find(|e| e.id == first)
+        .context("filed episode on the recording shelf")?;
+    assert!(edition.resume && !edition.watched);
+    assert_eq!(edition.position_ms, 36_000);
     server
         .post("/api/v1/live/recordings")
         .add_header("authorization", auth.as_str())
@@ -1375,7 +1378,32 @@ async fn schedules_survive_restart_and_record_without_a_player(
     })
     .await?;
     let sync = guest.snapshot(|s| s.timeline.rate_ppm > 0).await?;
-    assert_eq!(sync.timeline.position_us, 36_000_000);
+    assert_eq!(sync.timeline.position_us, edition.position_ms * 1000);
+    // The optional two-decoder test consumes exactly what the second login
+    // can play after filing. No server paths, session or ticket leave here.
+    if let Some(folder) = std::env::var_os("FERREX_TEST_FILED_EPISODE") {
+        let folder = std::path::PathBuf::from(folder);
+        std::fs::create_dir(&folder)?;
+        let access: Value = payload(
+            server
+                .get(&ticket_path)
+                .add_header("authorization", phone.as_str())
+                .await,
+        );
+        let token =
+            access["access_token"].as_str().context("filed playback")?;
+        let video = server
+            .get(&stream)
+            .add_header("authorization", format!("Bearer {token}"))
+            .await;
+        video.assert_status_ok();
+        assert_eq!(video.as_bytes().len() as u64, kept.bytes);
+        std::fs::write(folder.join("episode.mkv"), video.as_bytes())?;
+        std::fs::write(
+            folder.join("edition.json"),
+            serde_json::to_vec(&(retained, edition))?,
+        )?;
+    }
     stop.cancel();
     runner.await?;
     screens::disconnect([host, guest], console, pool).await

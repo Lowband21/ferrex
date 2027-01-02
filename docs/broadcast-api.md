@@ -107,6 +107,14 @@ The script starts a private Unix-socket PostgreSQL cluster under a fresh tempora
 
 For the libmpv path use `FERREX_TEST_NULL_OUTPUT=1 cargo test --locked -p ferrex-player-playback --features mpv,test-support --lib broadcast_hls_opens -- --ignored`. The desktop guide tests use `cargo test --locked -p ferrex-player-ui --features mpv --lib channels::broadcast::` with a Vulkan-capable renderer, including Mesa's software driver. Run the desktop tests under `TZ=Europe/London` to cover a calendar step over both clock changes. Include `broadcast_remote_returns_to_the_selected_programme_after_a_rule_draft` as a second test filter to exercise TV navigation through a real layout.
 
+To follow a recording from unattended capture through playback on two screens, run the focused check with libmpv available.
+
+```sh
+bash scripts/dev/live-tv.sh --screens
+```
+
+The second login requests the filed episode through its ordinary playback ticket. The test passes the video, edition identity and resume point to two native players on one host. Only the first player starts at the saved 36 seconds. The other reads over loopback HTTP and joins through the device controls. The test checks timing, removing a screen and recovery with and without a saved session during a simulated server restart. Playback uses null audio and video outputs. The script removes the recording with the temporary database.
+
 Rust, Android and iPhone read the same [series example](../crates/ferrex-api-types/fixtures/broadcast/series.json) to check guide identity, an active episode, a completed one, its 12:14 resume point, its filing request and the same edition seen by a view-only account.
 
 Android’s `BroadcastTest` runs for mobile and TV. `Media3BroadcastTest` uses Media3 to parse [the same playlists](../crates/ferrex-server/tests/fixtures/broadcast/) that `decoder_playlists_keep_the_same_target_when_a_long_part_expires` checks against the server. It checks the programme clock, start offset, discontinuity and subtitle alignment. `PhoneChannelRenderTest` exercises a Monday–Friday timer, Resume and Start over for the same edition, and a read-only household edition from a retired source. `TvRowViewportTest.broadcastGuideAndSeriesEditorReturnToTheSameStationWithoutTuning` exercises remote focus, Back and an abandoned tune. `GrowingBroadcastTest` uses ExoPlayer's HLS loader and transport extractor over loopback and a test audio sink. It follows a recording that grows during pause, seeks back, crosses a clock reset and jumps to the edge. The iPhone simulator suite includes `BroadcastTests` for the control requests and `PlaybackAuthenticationAcceptanceTests` for decoded pictures, a growing playlist, pause, rewind and Jump to live.
