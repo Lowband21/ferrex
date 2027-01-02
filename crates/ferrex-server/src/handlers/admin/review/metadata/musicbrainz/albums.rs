@@ -170,8 +170,26 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
                         continue;
                     }
                 },
-                Err(e @ Failure::Failed(Status::Http, Some(404), _)) => {
-                    incomplete = Some(e);
+                // The endpoint may redirect an obsolete ID. Never follow a
+                // supplied URL, guess a replacement or silently drop an
+                // edition from the evidence. Finish the bounded set of
+                // original IDs for Review. A service outage, throttle or
+                // lost grant still stops the walk immediately.
+                Err(
+                    error @ Failure::Failed(
+                        Status::Http,
+                        Some(301 | 302 | 303 | 307 | 308 | 404 | 410),
+                        None,
+                    ),
+                )
+                | Err(
+                    error @ Failure::Failed(
+                        Status::Parse | Status::TooLarge,
+                        Some(200),
+                        None,
+                    ),
+                ) => {
+                    incomplete = Some(error);
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -227,6 +245,14 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
                 backoff = backoff.min(3600);
             }
             result.retry_seconds = delay.map(|after| after.max(backoff));
+            if let Some(problem) = album
+                .diagnostic
+                .as_ref()
+                .and_then(ferrex_console::review::albums::release_problem)
+            {
+                album.reason = problem.into();
+                return Ok(result);
+            }
             album.reason = match status {
                 Status::LocalEvidence => "The embedded names cannot be safely searched. Check the album and artist tags.",
                 Status::Dns => "The server could not resolve musicbrainz.org. Check server DNS.",
@@ -238,7 +264,7 @@ async fn lookup(source: &dyn Source, work: &Work) -> Reply<Comparison> {
                 Status::AgentLimited => "MusicBrainz is limiting Ferrex requests. Check the application's provider access.",
                 Status::ProviderBusy => "MusicBrainz reports that its web service is busy. Local tags are unchanged.",
                 Status::SearchBusy => "MusicBrainz reports that its search service is busy. Local tags are unchanged.",
-                Status::Http if code == Some(404) => "MusicBrainz did not find that release. Check the embedded release ID.",
+                Status::Http if code == Some(404) => "MusicBrainz did not find the requested endpoint.",
                 Status::Http if delay.is_none() => "MusicBrainz rejected the request. Check provider access before retrying.",
                 Status::Http => "MusicBrainz is busy or unavailable. Ferrex will retry.",
                 Status::TooLarge => "The release is too large to verify safely.",

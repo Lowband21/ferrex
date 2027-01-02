@@ -600,6 +600,30 @@ pub fn compare(album: &Album, candidate: Option<&Candidate>) -> Vec<Pair> {
     out
 }
 
+/// Explain both fresh replies and comparisons stored by older servers.
+/// A bad edition in the search results says nothing about network access.
+pub fn release_problem(d: &music::Diagnostic) -> Option<&'static str> {
+    use music::{Stage, Status};
+    if d.stage != Stage::Release || d.retry_at.is_some() {
+        return None;
+    }
+    match (d.status, d.http_status) {
+        (Status::Http, Some(301 | 302 | 303 | 307 | 308)) => Some(
+            "MusicBrainz redirected a release. Ferrex did not follow the redirect.",
+        ),
+        (Status::Http, Some(404 | 410)) => {
+            Some("MusicBrainz could not find a release.")
+        }
+        (Status::Parse, Some(200)) => {
+            Some("Ferrex could not verify one release from the returned data.")
+        }
+        (Status::TooLarge, Some(200)) => {
+            Some("One release exceeded the comparison size limit.")
+        }
+        _ => None,
+    }
+}
+
 /// Names and release facts shared between the two consoles.
 pub fn status(a: &Album) -> String {
     let mut line = if a.skipped {
@@ -610,15 +634,14 @@ pub fn status(a: &Album) -> String {
             |c| format!("Matched · {}", c.edition),
         )
     } else {
-        a.reason.clone()
+        match &a.diagnostic {
+            Some(d) => match (release_problem(d), d.http_status) {
+                (Some(reason), Some(code)) => format!("{reason} · HTTP {code}"),
+                _ => format!("{} · {}", a.reason, describe(d)),
+            },
+            None => a.reason.clone(),
+        }
     };
-    if a.chosen.is_none()
-        && !a.skipped
-        && let Some(d) = &a.diagnostic
-    {
-        line.push_str(" · ");
-        line.push_str(&describe(d));
-    }
     if let Some(cover) = &a.cover {
         line.push_str(" · ");
         line.push_str(&describe(cover));
@@ -710,6 +733,13 @@ pub fn guidance(
             return Some(
                 "Ferrex retries automatically when eligible. Reload for the latest result.",
             );
+        }
+        if release_problem(d).is_some() {
+            return Some(if a.candidates.is_empty() {
+                "Check the tagged release ID or album and artist before retrying."
+            } else {
+                "Compare the available editions with the local track list before choosing."
+            });
         }
         if d.can_retry() {
             return Some(
@@ -849,6 +879,33 @@ mod tests {
             }),
         );
         assert!(e.busy() && e.notice.is_none());
+    }
+
+    #[test]
+    fn musicbrainz_redirect_does_not_diagnose_an_access_problem() {
+        let mut page = preview();
+        let a = &mut page.items[0];
+        a.reason = "Check provider access.".into();
+        let mut d =
+            music::Diagnostic::new(music::Stage::Release, music::Status::Http);
+        d.http_status = Some(301);
+        a.diagnostic = Some(d.clone());
+        let text = status(a);
+        assert_eq!(
+            text,
+            "MusicBrainz redirected a release. Ferrex did not follow the redirect. · HTTP 301"
+        );
+        assert!(
+            guidance(a, Some(&a.candidates[1]))
+                .unwrap()
+                .contains("track list")
+        );
+        a.candidates.clear();
+        assert!(guidance(a, None).unwrap().contains("release ID"));
+        d.stage = music::Stage::Reference;
+        assert!(release_problem(&d).is_none());
+        d.stage = music::Stage::Search;
+        assert!(release_problem(&d).is_none());
     }
 
     #[test]

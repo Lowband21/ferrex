@@ -62,6 +62,7 @@ struct Fixture {
     count: u64,
     failed: bool,
     failure_status: Status,
+    missing: Option<(Uuid, Status, u16)>,
     stop_after: Option<usize>,
     retry_after: i32,
 }
@@ -74,6 +75,7 @@ impl Fixture {
             count: ids.len() as u64,
             failed: false,
             failure_status: Status::Http,
+            missing: None,
             stop_after: None,
             retry_after: 420,
         }
@@ -117,6 +119,11 @@ impl Source for Fixture {
             ));
         }
         let id = self.ids.iter().find(|id| url == release_url(**id)).unwrap();
+        if let Some((missing, status, code)) = self.missing
+            && missing == *id
+        {
+            return Err(Failure::Failed(status, Some(code), None));
+        }
         Ok(release(*id))
     }
 }
@@ -652,6 +659,64 @@ async fn musicbrainz_due_retries_cannot_starve_unvisited_albums(
     )
     .await?;
     assert_eq!(repo.music_job(false).await?.unwrap().album, first.album);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn musicbrainz_missing_edition_preserves_other_choices_for_review(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (repo, scanner, source, _) =
+        library(&pool, &temp.path().canonicalize()?, None).await?;
+    enable(&pool, true).await?;
+    scanner.full(&source).await?;
+    let work = repo.next_music_lookup().await?.unwrap();
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    for (status, code) in [
+        (Status::Http, 301),
+        (Status::Http, 404),
+        (Status::Http, 410),
+        (Status::Parse, 200),
+        (Status::TooLarge, 200),
+    ] {
+        let mut service = Fixture::new(&ids);
+        service.missing = Some((ids[0], status, code));
+        let comparison = lookup(&service, &work).await.unwrap();
+        assert_eq!(
+            service.calls.lock().await.as_slice(),
+            [
+                search_url("Duo", "Pair").unwrap(),
+                release_url(ids[0]),
+                release_url(ids[1])
+            ]
+        );
+        assert!(comparison.retry_seconds.is_none());
+        assert!(comparison.album.chosen.is_none());
+        let diagnostic = comparison.album.diagnostic.as_ref().unwrap();
+        assert_eq!(
+            (diagnostic.stage, diagnostic.status, diagnostic.http_status),
+            (Stage::Release, status, Some(code))
+        );
+        assert_eq!(
+            ferrex_console::review::albums::release_problem(diagnostic),
+            Some(comparison.album.reason.as_str())
+        );
+        let [remaining] = comparison.album.candidates.as_slice() else {
+            panic!("expected the other edition")
+        };
+        assert!(remaining.selectable && remaining.differences.is_empty());
+        assert_eq!(remaining.id, ids[1]);
+        assert!(comparison.choices.get(ids[1].to_string()).is_some());
+    }
+    // A provider refusal is about the request itself. Stop immediately.
+    let mut service = Fixture::new(&ids);
+    service.missing = Some((ids[0], Status::Http, 403));
+    let refused = lookup(&service, &work).await.unwrap();
+    assert_eq!(service.calls.lock().await.len(), 2);
+    assert!(
+        refused.album.candidates.is_empty() && refused.album.chosen.is_none()
+    );
     Ok(())
 }
 
