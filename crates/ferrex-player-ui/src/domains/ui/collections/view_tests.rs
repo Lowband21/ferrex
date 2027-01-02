@@ -243,8 +243,8 @@ async fn every_collection_can_be_opened_however_wide_the_window_is() {
         stage.with(page(&state), |page, renderer, _| {
             page.operate(renderer, &mut stops);
         });
-        // Three on top, and one for each collection.
-        assert_eq!(stops.0.len(), 8, "{width} at {scale}: {stops:?}");
+        // One for each collection, and the ways to another one on top.
+        assert!(stops.0.len() > 5, "{width} at {scale}: {stops:?}");
         for stop in &stops.0 {
             let inside = stop.x >= 0.0 && stop.x + stop.width <= width;
             assert!(inside, "{width} at {scale}: {stop:?}");

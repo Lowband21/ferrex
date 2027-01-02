@@ -2806,8 +2806,12 @@ mod tests {
                 result: Ok("Attic".into()),
             };
             drop(update(&mut state, saved));
-            let said = state.domains.settings.workspace.notice.take();
-            assert_eq!(said.is_some(), section == SettingsSection::Devices);
+            let notices = &mut state.domains.ui.state.toast_manager.toasts;
+            let said: Vec<_> =
+                notices.drain(..).map(|one| one.message).collect();
+            let told = (section == SettingsSection::Devices)
+                .then(|| "It is called Attic now.".to_owned());
+            assert_eq!(said, Vec::from_iter(told));
         }
     }
     #[tokio::test]
