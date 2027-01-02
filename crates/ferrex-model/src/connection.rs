@@ -1,5 +1,5 @@
 //! Persistable connection information and identity. This module performs no I/O.
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use anyhow::{Context, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -241,7 +241,20 @@ fn validate_https_url(value: &str, what: &str) -> anyhow::Result<()> {
 }
 
 fn valid_ip(addr: SocketAddr) -> bool {
-    addr.port() != 0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast()
+    addr.port() != 0
+        && !addr.ip().is_unspecified()
+        && !addr.ip().is_multicast()
+        && !is_broadcast(addr.ip())
+}
+
+/// Whether `ip` is the IPv4 broadcast address, plain or IPv4-mapped in IPv6.
+/// Broadcast reaches every host on a segment, so no client can dial it as the
+/// one server a descriptor names.
+fn is_broadcast(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_broadcast(),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(|v4| v4.is_broadcast()),
+    }
 }
 
 fn validate_address(address: &str) -> anyhow::Result<()> {
