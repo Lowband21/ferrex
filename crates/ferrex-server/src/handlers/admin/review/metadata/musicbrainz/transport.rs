@@ -8,6 +8,7 @@ use tokio::time::{Instant, sleep_until};
 pub(super) const CONTACT: &str = "https://github.com/Lowband21/ferrex";
 const BYTES: usize = 2 * 1024 * 1024;
 pub(super) const RETRY: i32 = 60;
+const TLS_WAIT: i32 = 15 * 60;
 
 // The public release in the MusicBrainz API examples. Only this identifier
 // and the built-in Ferrex contact may be used for a connectivity check.
@@ -138,7 +139,20 @@ fn transport(error: reqwest::Error) -> Failure {
             .source()
             .map_or(default, |cause| classify(cause, default))
     };
-    Failure::Failed(status, None, (status != Status::Tls).then_some(RETRY))
+    connection_failure(status)
+}
+
+// Both a rejected certificate and an interrupted handshake can reach
+// this path. Leave the tags unchanged and retry through the same verified
+// HTTPS client after the provider-wide pause. The album's own backoff
+// can push that retry further out.
+pub(super) fn connection_failure(status: Status) -> Failure {
+    let after = if status == Status::Tls {
+        TLS_WAIT
+    } else {
+        RETRY
+    };
+    Failure::Failed(status, None, Some(after))
 }
 
 fn http(status: StatusCode, after: Option<&str>) -> Failure {
@@ -284,7 +298,8 @@ impl Pace {
     fn observe(&mut self, result: &mut Reply<Value>) {
         if let Err(Failure::Failed(status, code, delay)) = result {
             let seconds = match (*status, *code) {
-                (Status::Http, Some(401 | 403)) | (Status::Tls, _) => 900,
+                (Status::Http, Some(401 | 403)) => 900,
+                (Status::Tls, _) => TLS_WAIT,
                 (_, Some(_)) if delay.is_some() => {
                     // Back off across albums as well as on each album. A
                     // larger provider Retry-After always takes precedence.
@@ -598,8 +613,15 @@ mod tests {
         ] {
             let kind = classify(&std::io::Error::other(cause), Status::Connect);
             assert_eq!(kind, status);
-            let report =
-                Failure::Failed(kind, None, None).diagnostic(Stage::Reference);
+            let failure = connection_failure(kind);
+            let report = failure.diagnostic(Stage::Reference);
+            if status == Status::Tls {
+                pace.observe(&mut Err(failure));
+                assert!(pace.remaining().unwrap() >= 899);
+                assert!(report.as_ref().unwrap().retry_at.is_some());
+                pace.observe(&mut Ok(Value::Null));
+                assert_eq!(pace.remaining(), None);
+            }
             assert!(
                 !serde_json::to_string(&report).unwrap().contains("private")
             );

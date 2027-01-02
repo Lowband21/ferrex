@@ -139,7 +139,12 @@ impl PostgresCatalogRepository {
                     THEN m.comparison END AS "partial?",
                CASE WHEN m.retry_at<=now() AND m.choices ? '_search_v1'
                     THEN m.choices END AS "choices?",
-               (w.retry_at IS NULL OR w.retry_at>now()) AS "reusable!"
+               -- Older workers saved TLS failures without a retry. A new
+               -- opted-in scan may revisit these interruptions, but never
+               -- override a decision or advance a scheduled retry.
+               ((w.retry_at IS NULL OR w.retry_at>now()) AND
+                (m.retry_at IS NOT NULL OR m.chosen IS NOT NULL OR m.skipped OR m.reviewed OR
+                 m.comparison#>>'{diagnostic,status}' IS DISTINCT FROM 'tls')) AS "reusable!"
           FROM job w LEFT JOIN ferrex.catalog_music_matches m
             ON m.library_id=w.library_id AND m.album_id=w.album_id"#,prefer_retry)
             .fetch_optional(&mut *tx).await? else { return Ok(None) };

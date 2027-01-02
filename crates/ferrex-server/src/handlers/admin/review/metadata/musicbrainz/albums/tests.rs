@@ -112,6 +112,9 @@ impl Source for Fixture {
             || self.calls.lock().await.len()
                 > self.stop_after.unwrap_or(usize::MAX)
         {
+            if self.failure_status == Status::Tls {
+                return Err(transport::connection_failure(Status::Tls));
+            }
             return Err(Failure::Failed(
                 self.failure_status,
                 Some(503),
@@ -612,6 +615,83 @@ async fn musicbrainz_exact_release_backoff_and_revision_fence(
     .execute(&pool)
     .await?;
     assert!(covers(&pool).await?.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn musicbrainz_interrupted_tls_waits_and_preserves_manual_decisions(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let id = Uuid::new_v4();
+    let (repo, scanner, source, corpus) =
+        library(&pool, &temp.path().canonicalize()?, Some(id)).await?;
+    enable(&pool, true).await?;
+    scanner.full(&source).await?;
+    let work = repo.next_music_lookup().await?.unwrap();
+    let mut provider = Fixture::new(&[id]);
+    provider.failed = true;
+    provider.failure_status = Status::Tls;
+
+    // Reproduce the old cache entry. It must not require a metadata edit
+    // or removal and re-addition of the library.
+    let mut broken = lookup(&provider, &work).await.unwrap();
+    broken.retry_seconds = None;
+    repo.save_music_lookup(&work, Some(broken)).await?;
+    assert!(repo.next_music_lookup().await?.is_none());
+    scanner.full(&source).await?;
+    let retry = repo.next_music_lookup().await?.unwrap();
+    assert!(!retry.cached);
+    let interrupt = lookup(&provider, &retry).await.unwrap();
+    assert_eq!(interrupt.retry_seconds, Some(900));
+    assert_eq!(
+        interrupt.album.diagnostic.as_ref().unwrap().status,
+        Status::Tls
+    );
+    assert!(interrupt.album.chosen.is_none());
+    repo.save_music_lookup(&retry, Some(interrupt)).await?;
+    assert!(repo.next_music_lookup().await?.is_none());
+
+    // Repeated scans cannot defeat the persisted cooldown.
+    scanner.full(&source).await?;
+    let hit = repo.next_music_lookup().await?.unwrap();
+    assert!(hit.cached);
+    repo.save_music_lookup(&hit, None).await?;
+    assert!(repo.next_music_lookup().await?.is_none());
+    sqlx::query("UPDATE catalog_music_matches SET retry_at=now()")
+        .execute(&pool)
+        .await?;
+    let due = repo.next_music_lookup().await?.unwrap();
+    provider.failed = false;
+    let success = lookup(&provider, &due).await.unwrap();
+    assert_eq!(success.album.chosen, Some(id));
+
+    // A decision made before the reply commits is authoritative. Even
+    // though the last failure still says TLS, Skip survives a fresh scan.
+    let mut request = Request {
+        library: source.id.0,
+        filters: None,
+        query: None,
+        after: None,
+        decision: None,
+        decided: false,
+    };
+    let page = repo.review_music(&corpus, &request).await?;
+    request.decision = Some(Decision {
+        album: due.album,
+        revision: page.items[0].revision,
+        action: Action::Skip,
+    });
+    repo.review_music(&corpus, &request).await?;
+    assert!(repo.save_music_lookup(&due, Some(success)).await.is_err());
+    scanner.full(&source).await?;
+    let skipped = repo.next_music_lookup().await?.unwrap();
+    assert!(skipped.cached);
+    repo.save_music_lookup(&skipped, None).await?;
+    request.decision = None;
+    request.decided = true;
+    let page = repo.review_music(&corpus, &request).await?;
+    assert!(page.items[0].skipped && page.items[0].chosen.is_none());
     Ok(())
 }
 
