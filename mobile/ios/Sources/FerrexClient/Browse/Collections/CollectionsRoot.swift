@@ -202,6 +202,9 @@ private struct CollectionList: View {
         }
         .task(id: revision) { await load() }
         .onChange(of: features.collectionRevision) { revision &+= 1 }
+        .onServerReturn {
+            if case .failed = page { revision &+= 1 } else if savesFailed { refreshSaves &+= 1 }
+        }
     }
 
     private var builderEntry: some View {

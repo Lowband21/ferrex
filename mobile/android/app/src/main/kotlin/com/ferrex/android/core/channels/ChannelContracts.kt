@@ -15,8 +15,10 @@ internal data class ChannelBinding(val route: RouteRestoreBinding, val policyRev
     }
 }
 /** Ephemeral. Never journal, log or save bearer credentials in presentation state. */
-/** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6). */
-internal class ChannelCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val stillCurrent: () -> Boolean)
+/** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6), and
+ * [unanswered] that the server gave none. */
+internal class ChannelCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val unanswered: () -> Unit = {},
+    val stillCurrent: () -> Boolean)
 internal enum class ChannelDelivery { NotDispatched, Rejected, Uncertain, ReadOnly }
 internal enum class ChannelTransportCause { AuthorityChanged, Cancelled, Timeout, Interrupted, NameResolution, Connect, PeerClosed, Socket, Tls, Protocol, Io, RequestSetup }
 internal enum class ChannelTransportRequest { Capabilities, Mode, Directory, Other }
@@ -26,6 +28,8 @@ internal data class ChannelTransportFailure(val cause: ChannelTransportCause, va
     val headersStarted: Boolean, val connection: ChannelTransportConnection)
 internal data class ChannelFailure(val code: String?, val httpStatus: Int?, val delivery: ChannelDelivery, val operationId: String? = null,
     val transport: ChannelTransportFailure? = null, val message: String? = null) {
+    /** Nobody of the server's answered: it restarts, or cannot be reached. */
+    val isAbsence get() = code == "channel_transport_unavailable"
     val displayMessage get() = when (code) {
         "watch_state_initialization_required" -> "Watch state setup is required before using this channel. Reload after setup."
         "channel_personal_upgrade_required", "channel_source_upgrade_required", "channel_capability_unavailable" -> "This server does not support this channel action."

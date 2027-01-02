@@ -87,7 +87,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
     val failed = if (mode == "manual") manual.failure != null else regular.failure != null
     if (loading) FerrexFeedback("Searching…", kind = FeedbackKind.Progress)
     else if (failed) FerrexFeedback("Sources unavailable.", kind = FeedbackKind.WarningToast,
-        action = FerrexStatusAction("Refresh") { refresh++ })
+        action = FerrexStatusAction("Refresh", rereads = true) { refresh++ })
     Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
             PhonePageColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = inset, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {

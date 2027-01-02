@@ -360,8 +360,8 @@ class FerrexPlaybackService : MediaLibraryService() {
         }
         val generation = owner.controlGeneration
         val launch = owner.launchId
-        fun current() = (if (control is PlaybackControl.SetPlaying) owner.notificationPauseCurrent else owner.notificationControlsCurrent) &&
-            owner.notificationPlayer === expected && owner.controlGeneration == generation && owner.launchId == launch
+        fun same() = owner.notificationPlayer === expected && owner.controlGeneration == generation && owner.launchId == launch
+        fun current() = same() && (if (control is PlaybackControl.SetPlaying) owner.notificationPauseCurrent else owner.notificationControlsCurrent)
         if (!current()) return false
         owner.activeStory?.let { return it.mediaControl(control) }
         owner.cut.mediaControl(control)?.let { return it }
@@ -377,7 +377,9 @@ class FerrexPlaybackService : MediaLibraryService() {
         }
         if (control == PlaybackControl.SetPlaying(true) && !foreground &&
             !promoteForeground(postedNotification) && !owner.uiVisible) return false
-        return owner.dispatchControl(control, stillCurrent = ::current)
+        // Another title may have to wait for a server that is away. What plays can stop for it meanwhile, or end.
+        val steers = control == PlaybackControl.Next || control == PlaybackControl.Previous
+        return owner.dispatchControl(control, stillCurrent = { if (steers) same() else current() })
     }
 
     private fun activeArtwork(): PlaybackArtwork? {

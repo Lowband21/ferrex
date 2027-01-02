@@ -310,6 +310,25 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         XCTAssertNotNil(fixture.profile)
     }
 
+    /// Whoever starts a film waits for a server that is away, not for one that is there and fails.
+    func testAStartTellsAnErrorOfTheServerFromItsAbsence() async throws {
+        let (owner, fixture) = try await signedInOwner(nil)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        let file = try XCTUnwrap(UUID(uuidString: id))
+        let request = productRequest(file: file, authority: identity.authority, startMS: 0)
+        fixture.refusals["api/v1/stream/\(id)/ticket"] = 503
+        do { try await owner.play(request); XCTFail("it played without a ticket") }
+        catch { XCTAssertEqual(error as? PlaybackTransportError, .ticketRefused(status: 503)) }
+        fixture.refusals = [:]
+        fixture.unanswered["api/v1/stream/\(id)/ticket"] = 100
+        do { try await owner.play(request); XCTFail("it played without a ticket") }
+        catch { XCTAssertEqual(error as? PlaybackTransportError, .ticketUnavailable) }
+        XCTAssertEqual(owner.session.state.identity, identity)
+        XCTAssertEqual(fixture.tickets, 0)
+    }
+
     /// A refused ticket would have the server asked again what the account may see.
     func testAnAccountThatMayPlayNoFilmsIsToldSoBeforeAnyTicket() async throws {
         let (owner, fixture) = try await signedInOwner(nil)

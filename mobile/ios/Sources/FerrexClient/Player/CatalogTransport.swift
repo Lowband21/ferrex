@@ -130,7 +130,7 @@ struct CatalogPlayerScreen: View {
             } else if let notes, !notes.quality.isEmpty { Text(notes.quality).font(.caption).foregroundStyle(.secondary) }
             if let party = player.watchParty, party.state.available {
                 Button(party.controlling ? (party.room?.programme?.live?.playlist != nil ? "Group controls" : "Party controls") : "Watch party", systemImage: "person.2") { party.open() }
-                if party.controlling { WatchPartyStatus(party: party) }
+                if party.controlling { WatchPartyStatus(party: party, plays: player.playing) }
                 if party.controlling, let live = party.room?.programme?.live, live.playlist != nil {
                     HStack {
                         Button("Previous", systemImage: "backward.end.fill") { party.channelStep(previous: true) }

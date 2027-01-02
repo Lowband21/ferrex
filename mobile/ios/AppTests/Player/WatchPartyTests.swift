@@ -216,7 +216,10 @@ final class WatchPartyTests: XCTestCase {
         }
         await screen.settle(1.2)
         let quiet = await screen.still()
+        party.restart.pace.short = .zero
         party.restart.begun()
+        party.restart.playback(stands: true, waits: false)
+        try await playerEventually { party.restart.words != nil }
         let told = await screen.still()
         XCTAssertNotNil(told.difference(from: quiet), "the player says nothing")
         party.restart.forget()

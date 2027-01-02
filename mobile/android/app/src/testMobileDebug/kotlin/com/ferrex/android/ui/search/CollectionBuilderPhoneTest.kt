@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.ferrex.android.ui.RenderedScreen
+import com.ferrex.android.ui.components.LocalRestorations
 import com.ferrex.android.ui.theme.FerrexTheme
 import java.nio.file.Files
 import androidx.compose.foundation.layout.PaddingValues
@@ -253,6 +254,41 @@ class CollectionBuilderPhoneTest {
                 assertEquals("A comedy series", editor.state.value.query)
             }
             editor.close()
+            search.close()
+        }
+    }
+
+    @Test fun aSearchThatAnOutageCutShortRunsAgainOnceTheServerIsBack() {
+        withBuilderAccess { jobs, _, scope, route, _ ->
+            var away = true
+            val lookups = mutableListOf<String>()
+            val search = PhoneSearchController(jobs, { _, text, _, _ ->
+                lookups += text
+                if (away) MediaSearchOutcome.Failure(text, SearchFailureKind.NetworkOffline, "offline", true)
+                else MediaSearchOutcome.NoResults(text)
+            }, debounceMillis = 0)
+            var online by mutableStateOf(true)
+            var returns by mutableLongStateOf(0)
+            BuilderScreen {
+                CompositionLocalProvider(LocalRestorations provides returns) {
+                    PhoneSearchPanel(rememberPhoneSearchPresentation(null, null, scope, route, "The lighthouse",
+                        PhoneSearchResultTab.Movies, true, online, null, null, { true }, {}, {}, {}, retainedController = search))
+                }
+            }.use { screen ->
+                screen.capture("phone-search-unanswered")
+                assertEquals(1, lookups.size)
+                online = false
+                screen.capture("phone-search-offline")
+                away = false
+                online = true; returns++
+                screen.capture("phone-search-again")
+                assertEquals(listOf("The lighthouse", "The lighthouse"), lookups)
+                online = false
+                screen.capture("phone-search-offline")
+                online = true; returns++
+                screen.capture("phone-search-again")
+                assertEquals("an answer is not asked for twice", 2, lookups.size)
+            }
             search.close()
         }
     }

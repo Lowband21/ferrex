@@ -17,6 +17,9 @@ import Foundation
 ///   delivered.
 /// - while streaming, once the bytes delivered pass the limit, whatever the
 ///   header said: it can be absent, understate the body or count coded bytes.
+///
+/// While the server is away, a proxy in front of it answers in its place, and
+/// so does the direct route's own bridge. That is no answer (`.unavailable`).
 final class BoundedRequestSession: @unchecked Sendable {
     private let session: URLSession
     private let transfers: BoundedTransfers
@@ -34,11 +37,12 @@ final class BoundedRequestSession: @unchecked Sendable {
     }
 
     /// The answer to `request`: status, headers (names lowercased) and body.
-    /// An answer over `limit` bytes (nil: no limit) throws `.tooLarge` and one
-    /// that is not HTTP throws `.unavailable`. Anything else that ends the
-    /// transfer throws its own error, a `URLError`: cancelling the calling task
-    /// cancels the transfer (`URLError.cancelled`), as does invalidating the
-    /// session, which also refuses requests that come after it.
+    /// An answer over `limit` bytes (nil: no limit) throws `.tooLarge`, and one
+    /// that is not HTTP or not the server's throws `.unavailable`. Anything
+    /// else that ends the transfer throws its own error, a `URLError`:
+    /// cancelling the calling task cancels the transfer
+    /// (`URLError.cancelled`), as does invalidating the session, which also
+    /// refuses requests that come after it.
     func load(_ request: URLRequest, limit: Int?) async throws -> NativeExchange {
         let id = UUID()
         let judgesLength = request.httpMethod?.uppercased() != "HEAD"
@@ -135,6 +139,11 @@ private final class BoundedTransfers: NSObject, URLSessionDataDelegate, @uncheck
         let refusal = lock.withLock { () -> (Transfer, DirectConnectionHost.Failure)? in
             guard let transfer = transfers[key] else { return nil }
             guard let http = response as? HTTPURLResponse else {
+                transfers[key] = nil
+                return (transfer, .unavailable)
+            }
+            // Our server names its run in every answer, also where it refuses.
+            if (502...504).contains(http.statusCode), http.value(forHTTPHeaderField: "X-Ferrex-Boot") == nil {
                 transfers[key] = nil
                 return (transfer, .unavailable)
             }

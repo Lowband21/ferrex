@@ -49,6 +49,8 @@ class PlaybackController(
     /** Stops what plays. */
     private val halt: () -> Unit = {},
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Whether a film that has not begun waits for a server that is away, as one that plays does. */
+    private val patient: Boolean = false,
 ) {
     private val _state = MutableStateFlow<PlaybackPlayerState>(PlaybackPlayerState.Idle)
     val state: StateFlow<PlaybackPlayerState> = _state.asStateFlow()
@@ -70,6 +72,9 @@ class PlaybackController(
     /** Since when the film has not gone on. */
     private var stoppedAtMs: Long? = null
 
+    /** How often the server was away when a film was to begin that has not begun yet. */
+    private var absences = 0
+
     /** Tell a viewer that what they chose does not come. Each gets what the server has to say about it, if anything. */
     private var noSubtitles: ((String?) -> Unit)? = null
     private var noQuality: ((String?) -> Unit)? = null
@@ -87,6 +92,7 @@ class PlaybackController(
     fun prepare() {
         if (closed || !isCurrent()) return
         autoRetryCount = 0
+        absences = 0
         invalidatedSession = false
         workJob?.cancel()
         workJob = scope.launch { proceed() }
@@ -234,7 +240,7 @@ class PlaybackController(
         // Each try can take long where a server accepts connections and says nothing.
         val since = stoppedAtMs ?: clock().also { stoppedAtMs = it }
         if (clock() - since >= LONGEST_INTERRUPTION_MS) return false
-        val waitMs = film?.stopped(failure, lastKnownPositionMs) ?: return false
+        val waitMs = (if (begun) film?.stopped(failure, lastKnownPositionMs) else beginsIn(failure)) ?: return false
         val waiting = if (failure.isAbsence) PlaybackPlayerState.Loading("Reconnecting…", reconnecting = true) else PlaybackPlayerState.Loading()
         _state.value = waiting
         workJob?.cancel()
@@ -244,6 +250,12 @@ class PlaybackController(
         }
         return true
     }
+
+    private val begun get() = preparationId > 0
+
+    /** Nothing has shown yet how this film plays here, so only a server that is away is asked again. */
+    private fun beginsIn(failure: PlaybackFailure): Long? =
+        if (patient && failure.isAbsence) (1_000L shl absences++.coerceAtMost(3)).coerceAtMost(5_000L) else null
 
     fun reportProgress(positionMs: Long, durationMs: Long) {
         if (closed || !isCurrent()) return
@@ -357,7 +369,7 @@ class PlaybackController(
         val result = load(positionMs) ?: return
         if (result is ApiResult.Success) return publish(result.data)
         val failure = PlaybackFailureMapper.fromApiResult(result)
-        if (waiting != null && goOn(failure)) return
+        if ((waiting != null || patient && !begun) && goOn(failure)) return
         // With no word from the server, the viewer reads what stopped the film.
         val said = interruption?.message.takeIf { failure.isAbsence || failure.httpStatusCode == null }
         val busy = film?.busy == true

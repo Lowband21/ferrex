@@ -89,7 +89,7 @@ internal fun PhoneProgrammeSection(
         if (history) "Couldn’t load activity" else "Couldn’t load saved choices",
         if (history) "" else "Check the latest schedule.",
         kind = FeedbackKind.WarningToast, subject = request.attempt,
-        action = FerrexStatusAction("Try again") { request = PageRequest(attempt = request.attempt + 1) },
+        action = FerrexStatusAction("Try again", rereads = true) { request = PageRequest(attempt = request.attempt + 1) },
     )
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         PhonePageColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = channelListInset(), vertical = 20.dp),

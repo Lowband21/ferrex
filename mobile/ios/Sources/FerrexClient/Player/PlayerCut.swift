@@ -331,6 +331,13 @@ final class PlayerCut {
         lookUp(byItself: false)
     }
 
+    /// The server is back. For as long as a player waits for its server, what comes next is looked up again by itself.
+    func restored() {
+        guard let player, stage == .unknown(checking: false),
+              darkSince.duration(to: .now) < player.patience.limit else { return }
+        lookUp(byItself: true)
+    }
+
     private func lookUp(byItself: Bool) {
         guard let player, let subject = ending?.request.subject else { return }
         if byItself { darken(for: pace.episode, before: .unknown(checking: true)) }

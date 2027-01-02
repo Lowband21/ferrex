@@ -116,6 +116,17 @@ final class DetailPageModel {
         await source
     }
 
+    /// The server is back in the same session: reads again what an outage
+    /// left unread. A page that has read everything stays as it is, with an
+    /// open "Find my place" too.
+    func restored() async {
+        if freshness != .fresh || watch.availability != .ready {
+            await load()
+        } else if playsFrom == nil {
+            await readSource()
+        }
+    }
+
     /// Asks which source plays the title. Without an answer the last one stays.
     func readSource() async {
         let current = generation

@@ -1,5 +1,6 @@
 package com.ferrex.android.core.playback.ordinary
 
+import com.ferrex.android.core.api.unanswered
 import com.ferrex.android.core.companion.CompanionDelivery
 import com.ferrex.android.core.companion.CompanionHttpBinding
 import com.ferrex.android.core.companion.wire.*
@@ -17,7 +18,9 @@ import java.io.ByteArrayOutputStream
 
 internal sealed interface OrdinaryHttpResult<out T> {
     data class Success<T>(val value: T) : OrdinaryHttpResult<T>
-    data class Failure(val delivery: CompanionDelivery, val status: Int? = null, val code: String? = null) : OrdinaryHttpResult<Nothing>
+    /** [absent]: nobody of the server's answered, as while it restarts. The same request finds out later what became of it. */
+    data class Failure(val delivery: CompanionDelivery, val status: Int? = null, val code: String? = null,
+        val absent: Boolean = false) : OrdinaryHttpResult<Nothing>
 }
 internal interface OrdinaryViewingTransport {
     val scope: ReceiverEndpointIdentity
@@ -66,6 +69,7 @@ internal class OrdinaryViewingHttpTransport(
             dispatched = true
             client.newCall(request).execute().use { response ->
                 if (!current()) return@withContext OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, code = "ordinary_authority_changed")
+                if (response.unanswered) return@withContext OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, response.code, absent = true)
                 val bytes = ByteArrayOutputStream()
                 val stream = response.body?.byteStream() ?: return@withContext OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain)
                 stream.use {
@@ -88,8 +92,9 @@ internal class OrdinaryViewingHttpTransport(
                 val value = connectedJson.decodeFromJsonElement<T>(packet.getValue("data"))
                 if (!current()) OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, code = "ordinary_authority_changed") else OrdinaryHttpResult.Success(value)
             }
-        } catch (_: Exception) {
-            OrdinaryHttpResult.Failure(if (dispatched) CompanionDelivery.Uncertain else CompanionDelivery.NotDispatched)
+        } catch (failure: Exception) {
+            OrdinaryHttpResult.Failure(if (dispatched) CompanionDelivery.Uncertain else CompanionDelivery.NotDispatched,
+                absent = failure is java.io.IOException)
         }
     }
 }

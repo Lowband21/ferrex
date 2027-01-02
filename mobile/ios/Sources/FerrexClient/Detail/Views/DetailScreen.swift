@@ -29,6 +29,7 @@ struct DetailPageHost: View {
             .onChange(of: environment.services.changes?.revision) { _, _ in
                 Task { await model.load() }
             }
+            .onServerReturn { Task { await model.restored() } }
     }
 }
 

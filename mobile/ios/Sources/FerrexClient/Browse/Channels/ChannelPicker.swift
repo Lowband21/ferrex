@@ -92,6 +92,7 @@ struct ChannelPicker: View {
                            action: FerrexStatusAction("Try again") { version &+= 1 })
         })
         .task(id: version) { await search() }
+        .onServerReturn { if problem != nil { version &+= 1 } }
     }
 
     @ViewBuilder private func resultRow(_ row: MediaSearchResult) -> some View {

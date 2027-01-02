@@ -938,6 +938,10 @@ public final class NativeAuthorityOwner {
         }
     }
 
+    /// Somebody waits for the server. The lifecycle finds out now whether it is
+    /// back, and not when its next check is due. A healthy session is left alone.
+    public func lookForServer() { driver?.send(.networkAvailable) }
+
     /// The chosen item stopped with the session's authority intact (its grant
     /// lapsed or could not be renewed, or the stream failed): release the item
     /// alone and keep the session, route and caches. Its last checkpoint stays,
@@ -1052,7 +1056,7 @@ public final class NativeAuthorityOwner {
         }
         // Whoever has not seen anything yet is better told than kept waiting.
         guard let pause = film?.stopped(engine, trouble, at: request.startMS), continuing || pause <= .seconds(2) else {
-            throw unplayable(attempt, engine: engine, lost: refused == nil)
+            throw unplayable(attempt, engine: engine, lost: refused == nil, refusal: trouble.refusal)
         }
         try await Task.sleep(for: pause)
         guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
@@ -1679,7 +1683,10 @@ public final class NativeAuthorityOwner {
                 }
             case .authorityChanged(let value):
                 if value == nil { revoke(retireConnection: false) }
-            case .persist, .authorityRestored, .foregrounded: break // Ready above carries the verified snapshot.
+            case .authorityRestored: // Ready above carries the verified snapshot.
+                session.restorations &+= 1
+                notify()
+            case .persist, .foregrounded: break
             case .openServerPicker(let op, let current):
                 pendingServerChoice = op
                 onHostRequest?(.chooseServer(current: current))
@@ -2012,7 +2019,8 @@ public final class NativeAuthorityOwner {
     ///   `.proxyIsolationUnavailable` on the direct route while a system proxy
     ///   is on; `.notAllowed` when this account may not play films;
     ///   `.ticketRefused(status:)` when the server refuses the file's
-    ///   ticket; `.ticketUnavailable` when the server cannot be reached for
+    ///   ticket, and `.streamRefused(status:)` its stream;
+    ///   `.ticketUnavailable` when the server cannot be reached for
     ///   the ticket or, on the local engine, for the file's bytes; and
     ///   `.streamFailed` when the engine refuses the file before the start,
     ///   which `playback` reports as `.stopped(.unplayable(engine:))`; and
@@ -2190,7 +2198,10 @@ public final class NativeAuthorityOwner {
             do { try await local.replace(endpoint: endpoint, ticketSource: ticketSource) }
             catch _ where isReplaced() { return try await loadOther() }
             catch PlaybackTransportError.streamFailed { return try await again(.unknown) }
-            catch PlaybackTransportError.ticketUnavailable where continuing { return try await again(.network) }
+            catch let error where continuing {
+                guard let trouble = FilmTrouble(ticket: error) else { throw error }
+                return try await again(trouble)
+            }
             try lease.requireCurrent()
             guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
             if isReplaced() { return try await loadOther() }
@@ -2215,7 +2226,10 @@ public final class NativeAuthorityOwner {
         } else {
             do { try await transport.replace(endpoint: endpoint, stream: film.start.stream, ticketSource: ticketSource) }
             catch _ where isReplaced() { return try await loadOther() }
-            catch PlaybackTransportError.ticketUnavailable where continuing { return try await again(.network) }
+            catch let error where continuing {
+                guard let trouble = FilmTrouble(ticket: error) else { throw error }
+                return try await again(trouble)
+            }
             try lease.requireCurrent()
             guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
             if isReplaced() { return try await loadOther() }
@@ -2298,9 +2312,9 @@ public final class NativeAuthorityOwner {
     }
 
     /// Nothing that is left plays the file from here on. `lost`: not because
-    /// of the file.
+    /// of the file. `refusal`: what the server says instead of the stream.
     private func unplayable(_ attempt: UUID, engine: NativePlaybackEngine, saying message: String? = nil,
-                            lost: Bool = false) -> PlaybackTransportError {
+                            lost: Bool = false, refusal: Int? = nil) -> PlaybackTransportError {
         // A superseded attempt (a newer play, a close) touches nothing the
         // newer one owns: its decoder failed because it was replaced.
         guard mediaAttempt == attempt else { return .staleAuthority }
@@ -2324,7 +2338,8 @@ public final class NativeAuthorityOwner {
         endFilm()
         notify("This file cannot be played on this device")
         if let message { return busy ? .busy(message) : .unsupported(message) }
-        return lost ? (tooSlow ? .tooSlow : .ticketUnavailable) : .streamFailed
+        guard lost else { return .streamFailed }
+        return tooSlow ? .tooSlow : refusal.map { .streamRefused(status: $0) } ?? .ticketUnavailable
     }
 
     // MARK: Soundtrack and subtitles
@@ -2511,7 +2526,7 @@ public final class NativeAuthorityOwner {
         } catch DirectConnectionHost.Failure.unavailable {
             throw PlaybackTicketUnavailable() // a scheduled renewal asks again
         } catch DirectConnectionHost.Failure.http(let code) where code >= 500 {
-            throw PlaybackTicketUnavailable()
+            throw PlaybackTicketUnavailable(status: code)
         } catch DirectConnectionHost.Failure.http(let code) {
             throw PlaybackTransportError.ticketRefused(status: code)
         }

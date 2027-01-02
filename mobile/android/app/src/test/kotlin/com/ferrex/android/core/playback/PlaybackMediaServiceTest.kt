@@ -5,6 +5,8 @@ package com.ferrex.android.core.playback
 
 import android.app.Application
 import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.view.KeyEvent
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -13,6 +15,11 @@ import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.playback.service.FerrexPlaybackService
 import com.ferrex.android.core.playback.service.PlaybackServiceConnection
+import com.ferrex.android.core.playback.service.keepsAwake
+import com.ferrex.android.core.playback.service.onHeadphonesGone
+import com.ferrex.presentation.core.QueueFacts
+import com.ferrex.presentation.core.QueueItem
+import com.ferrex.presentation.core.QueueSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -23,7 +30,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowPowerManager
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -32,6 +41,89 @@ class PlaybackMediaServiceTest {
     private val retained = PlaybackServiceConnection::class.java.getDeclaredField("retained").apply { isAccessible = true }
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun cleanup() { retained.set(null, null); Dispatchers.resetMain() }
+
+    /** While nothing plays, the system announces no noise. The device itself is gone all the same. */
+    @Test fun headphonesThatComeOffAreHeardWithoutAPlayer() {
+        val app = RuntimeEnvironment.getApplication()
+        val audio = org.robolectric.Shadows.shadowOf(app.getSystemService(AudioManager::class.java))
+        fun unplug(type: Int) {
+            val output = AudioDeviceInfoBuilder.newBuilder().setType(type).build()
+            audio.addOutputDevice(output, true); audio.removeOutputDevice(output, true); ShadowLooper.idleMainLooper()
+        }
+        var gone = 0
+        val end = onHeadphonesGone(app) { gone++ }
+        unplug(AudioDeviceInfo.TYPE_HDMI)
+        assertEquals("a television is nobody's headphones", 0, gone)
+        unplug(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+        assertEquals(1, gone)
+        unplug(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+        assertEquals(2, gone)
+        end()
+        unplug(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+        assertEquals(2, gone)
+    }
+
+    @Test fun aWaitKeepsTheDeviceAwakeAndNeverForGood() {
+        val awake = keepsAwake(RuntimeEnvironment.getApplication())
+        awake(false)
+        awake(true); awake(true)
+        val lock = requireNotNull(ShadowPowerManager.getLatestWakeLock())
+        assertTrue(lock.isHeld)
+        awake(false)
+        assertFalse("once is enough, however often it was asked for", lock.isHeld)
+        awake(true)
+        ShadowLooper.idleMainLooper(151, java.util.concurrent.TimeUnit.SECONDS)
+        assertFalse(lock.isHeld)
+    }
+
+    /** What plays loads from the server that is away as well. Next waits all the same, like Next on the screen. */
+    @Test fun aNextFromOutsideTheScreenOutlivesAnEpisodeThatStops() = runTest(dispatcher) {
+        val changes = MutableStateFlow(0)
+        val app = RuntimeEnvironment.getApplication()
+        val exo = ExoPlayer.Builder(app).build()
+        exo.setMediaItem(MediaItem.Builder().setMediaId("local").setUri("https://example.test/unused").build())
+        fun id(n: Int) = "00000000-0000-4000-8000-%012d".format(n)
+        fun route(n: Int) = PlaybackRouteContract(id(100 + n), id(n), BrowseMediaType.Episode, 0.0, false, "source")
+        fun row(n: Int) = QueueItem(id(n), id(n), "Episode $n", "S01 E0$n", null, 10_000uL, 0uL, false, false, true)
+        lateinit var events: SessionPlayer.Events
+        val host = PlaybackSessionHost({ null }, changes, {
+            object : SessionPlayer {
+                override val media3 = exo
+                override val positionMs = 0L
+                override val durationMs = 0L
+                override val playing = false
+                override fun prepare(playback: PreparedPlayback) {} // Do not fetch or decode a stream in this service fixture.
+                override fun listen(value: SessionPlayer.Events) { events = value }
+                override fun release() { exo.release() }
+            }
+        }, serviceReady = false)
+        val waiting = mutableListOf<() -> Boolean>()
+        val queue = PlaybackQueueBinding(host, read = {
+            PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", id(1), 2u, null, row(2), false, upNext = null, channelNextTurn = false),
+                listOf(row(1), row(2)), mapOf(id(2) to route(2)))
+        }, start = { _, current, _ -> waiting += current; true })
+        host.queueBinding = queue
+        retained.set(null, host)
+        val controller = Robolectric.buildService(FerrexPlaybackService::class.java).create()
+        try {
+            assertTrue(host.launchExecution(PlaybackExecution(object : PlaybackContext { override val kind = PlaybackContextKind.Ordinary }, route(1),
+                BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> },
+                    preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route(1), "https://example.test/unused", 0, 60)) }), changes)))
+            runCurrent(); queue.refresh(); ShadowLooper.idleMainLooper(); runCurrent()
+            val notifications = org.robolectric.Shadows.shadowOf(controller.get().getSystemService(android.app.NotificationManager::class.java))
+            val next = notifications.getNotification(1001).actions.single { it.title == "Next" }
+            controller.get().onStartCommand(org.robolectric.Shadows.shadowOf(next.actionIntent).savedIntent, 0, 1)
+            assertTrue(waiting.single()())
+            events.error(PlaybackFailure(PlaybackFailureKind.Unavailable, "It stopped")); runCurrent()
+            assertFalse("the notification has nothing more to offer", host.notificationControlsCurrent)
+            assertTrue(waiting.single()())
+            host.finish(); runCurrent()
+            assertFalse(waiting.single()())
+        } finally {
+            controller.destroy()
+            host.close()
+        }
+    }
 
     @Test fun coldServiceStartDoesNotCreateAPlaybackSessionOrRestoreMedia() {
         assertNull(PlaybackServiceConnection.current())

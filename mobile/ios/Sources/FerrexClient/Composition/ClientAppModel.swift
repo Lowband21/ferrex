@@ -8,7 +8,8 @@ import FerrexPresentationCore
 ///
 /// - The session gate's hooks (`hooks`) hear every session state: the shell
 ///   follows it (bind on ready, unbind and clear on sign-out), Browse binds to
-///   the ready authority and forgets everything on sign-out.
+///   the ready authority and forgets everything on sign-out. They also hear the
+///   server's return, and what an outage left unread is read again.
 /// - An admitted shell envelope is adopted by Browse once (`onAdmit`); Browse's
 ///   state is written back into the envelope whenever the scene leaves the
 ///   foreground (`saveState()`).
@@ -172,7 +173,8 @@ public final class ClientAppModel {
         }
         hooks = SessionGateHooks(
             stateChanged: { [weak self] state in self?.follow(state) },
-            clearCaches: { [weak self] server, account in self?.clearCaches(server: server, account: account) })
+            clearCaches: { [weak self] server, account in self?.clearCaches(server: server, account: account) },
+            restored: { [weak self] in self?.restored() })
     }
 
     /// Connects the hooks (the shell follows the state at once) and starts
@@ -242,6 +244,14 @@ public final class ClientAppModel {
         if case .ready = phase { player?.diagnostics = diagnostics?.log }
         links.follow(state)
         diagnostics?.log.session(state)
+    }
+
+    /// The server is back in the same session: what outlives its page reads
+    /// again what the outage left unread. Pages do it themselves (`onServerReturn`).
+    private func restored() {
+        browse?.restored()
+        player?.cut.restored()
+        Task { await account.restored() }
     }
 
     private func resetDiagnostics() {

@@ -25,7 +25,9 @@ public protocol SessionRuntime: AnyObject {
     /// The shared lifecycle's current view while one runs: Rust-owned status
     /// copy (`status`) and recovery actions (`actions`).
     var view: ConnectionView? { get }
-    /// Called after every published transition of `state` or `view`.
+    /// Rises each time the server is back in the same session.
+    var restorations: UInt64 { get }
+    /// Called after every published transition of `state`, `view` or `restorations`.
     var onChange: (@MainActor () -> Void)? { get set }
     /// Work only the app can do, for the recovery actions it advertised.
     var onHostRequest: (@MainActor (NativeHostRequest) -> Void)? { get set }
@@ -64,6 +66,7 @@ public protocol SessionRuntime: AnyObject {
 
 public extension SessionRuntime {
     var phone: (any SessionPhone)? { nil }
+    var restorations: UInt64 { 0 }
 }
 
 /// Grants refer to one currently verified password login. PIN sign-in is

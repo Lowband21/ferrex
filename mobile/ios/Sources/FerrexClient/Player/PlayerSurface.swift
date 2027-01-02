@@ -128,7 +128,8 @@ final class PlayerSurfaceView: UIView, AVPictureInPictureControllerDelegate {
             updateRotation()
         }
         let replay = controller.cut.excerpt?.phase
-        let awake = controller.status == .playing || controller.status == .buffering || replay == .opening || replay == .playing
+        let awake = controller.status == .playing || controller.status == .buffering || controller.awaitsServer
+            || replay == .opening || replay == .playing
         keepAwake(awake)
         let owner = controller.owner
         let engine = controller.engine

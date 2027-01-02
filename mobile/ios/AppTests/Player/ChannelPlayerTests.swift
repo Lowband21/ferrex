@@ -8,7 +8,7 @@ import FerrexPresentationCore
 /// Drive the same shell, play intent, and observation path as the foreground
 /// player. Only the authenticated channel transport and native owner are fakes.
 @MainActor
-private final class ChannelPortDouble: ChannelPlaybackPort {
+final class ChannelPortDouble: ChannelPlaybackPort {
     var retainedResume = true
     var lastInLineup = false
     var lineupRevision: UInt64 = 0
@@ -36,8 +36,16 @@ private final class ChannelPortDouble: ChannelPlaybackPort {
     var resolutions = 0
     var invalidRoute = false
     var finite = false
+    /// Where each title begins.
+    var startMs: UInt64 = 65_875
     var checkpointLost = false
     var starts = 0
+    /// Nobody answers. What was sent last stays open.
+    var away = false
+    var leavesAfter: ChannelControl?
+    private var open: ChannelControl?
+    /// How often an open command was sent again.
+    private(set) var repeats = 0
 
     func answer() {
         let next = waiting
@@ -52,12 +60,24 @@ private final class ChannelPortDouble: ChannelPlaybackPort {
     }
 
     func control(_ action: ChannelControl, sample: ChannelSample?) async throws -> ChannelPlaybackView {
+        XCTAssertNil(open, "no other command may follow one that nobody has answered")
         writes.append((action, sample))
+        open = action
+        return try await reply(to: action)
+    }
+
+    func again() async throws -> ChannelPlaybackView {
+        repeats += 1
+        return try await reply(to: XCTUnwrap(open))
+    }
+
+    private func reply(to action: ChannelControl) async throws -> ChannelPlaybackView {
         if action == .pause && delayPause { await withCheckedContinuation { waiting = $0 } }
-        if action == .checkpoint {
-            if delayCheckpoint { await withCheckedContinuation { waiting = $0 } }
-            if checkpointLost { throw ChannelDeliveryError.uncertain }
-        }
+        if action == .checkpoint && delayCheckpoint { await withCheckedContinuation { waiting = $0 } }
+        if away { throw ChannelDeliveryError.away }
+        if action == .checkpoint && checkpointLost { throw ChannelDeliveryError.uncertain }
+        open = nil
+        if action == leavesAfter { away = true }
         return value(load: action == .next || action == .ended, paused: action == .pause)
     }
 
@@ -65,13 +85,14 @@ private final class ChannelPortDouble: ChannelPlaybackPort {
         let item = ContentId(kind: .episode, mediaId: PlayerHarness.item)
         let view = ChannelSessionView(revision: UInt64(2 + writes.count), definitionRevision: 1, channelId: LibraryFixtures.id(73),
                                       kind: finite ? .finite : .personal, phase: paused ? .paused : .playing, item: item, currentTitle: nil,
-                                      positionMs: 65_875, durationMs: 3_300_000)
-        return ChannelPlaybackView(session: view, load: load ? item : nil, startMs: 65_875,
+                                      positionMs: startMs, durationMs: 3_300_000)
+        return ChannelPlaybackView(session: view, load: load ? item : nil, startMs: startMs,
                                    canNext: true, canPrevious: false, canSkipTurn: true, canExit: true)
     }
 
     func resolve(_ item: ContentId) async throws -> (DetailPlaybackSubject, String) {
         resolutions += 1
+        if away { throw ChannelDeliveryError.away }
         if invalidRoute { throw ChannelDeliveryError.changed }
         let request = PlayerHarness.request()
         return (request.subject, request.title)
@@ -463,6 +484,227 @@ final class ChannelPlayerTests: XCTestCase {
         XCTAssertFalse(h.controller.canRetry)
         XCTAssertEqual(h.owner.stops, 1)
         h.controller.close()
+    }
+
+    // MARK: A server that restarts
+
+    private func playing(_ port: ChannelPortDouble, limit: Duration = .seconds(30)) async throws
+        -> (PlayerHarness, ChannelPlayerSession, UUID) {
+        let harness = PlayerHarness()
+        harness.controller.patience = .init(pauses: [.milliseconds(20)], limit: limit)
+        XCTAssertTrue(harness.controller.playChannel(.resume, title: "Evenings", caller: PlayerHarness.caller, port: port))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        harness.owner.phase = .playing
+        try await playerEventually { harness.controller.status == .playing }
+        let session = try XCTUnwrap(harness.controller.channel)
+        return (harness, session, try XCTUnwrap(session.launch))
+    }
+
+    func testWhatPlaysGoesOnThroughARestartAndItsPlaceIsSentOnceMore() async throws {
+        let port = ChannelPortDouble()
+        let (h, session, launch) = try await playing(port)
+        let start = ContinuousClock.now
+        func observe(_ ms: UInt64, after seconds: Int) {
+            session.observed(position(launch, ms), now: start.advanced(by: .seconds(seconds)))
+        }
+        observe(70_000, after: 0)
+        port.away = true
+        observe(81_000, after: 11)
+        try await playerEventually { port.writes.count == 1 }
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(port.repeats, 0, "nobody waits for it")
+        XCTAssertFalse(h.controller.awaitsServer)
+        XCTAssertFalse(session.changing)
+        observe(93_000, after: 23)
+        try await playerEventually { port.repeats == 1 }
+        port.away = false
+        observe(105_000, after: 35)
+        try await playerEventually { port.repeats == 2 }
+        observe(117_000, after: 47)
+        try await playerEventually { port.writes.count == 2 }
+        XCTAssertEqual(port.writes.map(\.0), [.checkpoint, .checkpoint])
+        XCTAssertEqual(port.writes.compactMap { $0.1?.positionMs }, [81_000, 117_000])
+        XCTAssertEqual(h.owner.stops, 0)
+        XCTAssertEqual(h.owner.plays.count, 1)
+        XCTAssertEqual(h.controller.status, .playing)
+        h.controller.close()
+        try await playerEventually { port.finished == [false] }
+    }
+
+    func testAnEndedTitleIsFollowedByTheNextOneOnceTheServerIsBack() async throws {
+        let port = ChannelPortDouble()
+        let (h, _, launch) = try await playing(port)
+        port.away = true
+        h.owner.channelPosition = position(launch, 3_300_000, ended: true)
+        h.owner.phase = .ended
+        try await playerEventually { port.repeats >= 3 }
+        XCTAssertTrue(h.controller.awaitsServer)
+        XCTAssertGreaterThanOrEqual(h.owner.looks, 3)
+        XCTAssertEqual(h.controller.status, .resolving("Checking channel…"))
+        XCTAssertTrue(h.controller.presented)
+        XCTAssertTrue(port.finished.isEmpty)
+        port.away = false
+        try await playerEventually { h.owner.plays.count == 2 }
+        XCTAssertFalse(h.controller.awaitsServer)
+        XCTAssertEqual(port.writes.map(\.0), [.ended], "one command, however often it was sent")
+        XCTAssertNotEqual(h.owner.plays.last?.channelLaunchID, launch)
+        XCTAssertEqual(h.layers.started.count, 1)
+        h.controller.close()
+        try await playerEventually { port.finished == [false] }
+    }
+
+    func testAChannelEndsOnceTheServerStaysAway() async throws {
+        let port = ChannelPortDouble()
+        let (h, _, launch) = try await playing(port, limit: .milliseconds(150))
+        port.away = true
+        h.owner.channelPosition = position(launch, 3_300_000, ended: true)
+        h.owner.phase = .ended
+        try await playerEventually { !port.finished.isEmpty }
+        XCTAssertEqual(port.finished, [true])
+        XCTAssertGreaterThan(port.repeats, 1)
+        XCTAssertFalse(h.controller.awaitsServer)
+        guard case .failed(.refused) = h.controller.status else { return XCTFail("It has to say so: \(h.controller.status)") }
+        h.controller.close()
+    }
+
+    func testWhatTheViewerWantsFollowsTheUnansweredPlace() async throws {
+        let port = ChannelPortDouble()
+        let (h, session, launch) = try await playing(port)
+        let start = ContinuousClock.now
+        session.observed(position(launch, 70_000), now: start)
+        port.away = true
+        session.observed(position(launch, 81_000), now: start.advanced(by: .seconds(11)))
+        try await playerEventually { port.writes.count == 1 }
+        h.owner.channelPosition = position(launch, 84_000)
+        h.controller.changeProgramme(.next, generation: h.controller.playbackGeneration)
+        try await playerEventually { port.repeats >= 2 }
+        XCTAssertTrue(h.controller.awaitsServer)
+        XCTAssertEqual(port.writes.map(\.0), [.checkpoint])
+        port.away = false
+        try await playerEventually { h.owner.plays.count == 2 }
+        XCTAssertEqual(port.writes.map(\.0), [.checkpoint, .next])
+        XCTAssertEqual(port.writes.compactMap { $0.1?.sequence }, [1, 2])
+        XCTAssertEqual(port.writes.last?.1?.positionMs, 84_000)
+        h.controller.close()
+        try await playerEventually { port.finished == [false] }
+    }
+
+    func testAPauseWaitsForTheServerAndPlayIsRememberedMeanwhile() async throws {
+        let port = ChannelPortDouble()
+        let (h, session, launch) = try await playing(port)
+        h.owner.channelPosition = position(launch, 72_000)
+        port.away = true
+        h.controller.togglePlay()
+        h.owner.phase = .paused
+        try await playerEventually { h.controller.status == .paused && port.repeats >= 2 }
+        XCTAssertTrue(session.changing)
+        XCTAssertTrue(h.controller.awaitsServer)
+        session.resume()
+        XCTAssertEqual(h.owner.resumes, 0)
+        port.away = false
+        try await playerEventually { h.owner.resumes == 1 }
+        XCTAssertEqual(port.writes.map(\.0), [.pause, .resume])
+        XCTAssertEqual(h.owner.plays.count, 1)
+        h.controller.close()
+        try await playerEventually { port.finished == [false] }
+    }
+
+    func testTheNextTitleWaitsForItsDetailsAndForItsStart() async throws {
+        let port = ChannelPortDouble()
+        let (h, session, first) = try await playing(port)
+        port.leavesAfter = .ended
+        h.owner.playError = PlaybackTransportError.ticketUnavailable
+        h.owner.channelPosition = position(first, 3_300_000, ended: true)
+        h.owner.phase = .ended
+        try await playerEventually { port.resolutions >= 4 }
+        XCTAssertTrue(h.controller.awaitsServer)
+        XCTAssertEqual(h.owner.plays.count, 1)
+        port.away = false
+        try await playerEventually("the title is known, and asked for again") { h.owner.plays.count >= 4 }
+        XCTAssertTrue(h.controller.awaitsServer)
+        let launch = try XCTUnwrap(session.launch)
+        XCTAssertNotEqual(launch, first)
+        h.owner.playError = nil
+        try await playerEventually { !h.controller.awaitsServer }
+        XCTAssertEqual(h.owner.plays.last?.channelLaunchID, launch)
+        XCTAssertEqual(h.owner.plays.last?.startMS, 65_875)
+        XCTAssertEqual(port.writes.map(\.0), [.ended], "the title is not to blame")
+        XCTAssertTrue(port.finished.isEmpty)
+        h.controller.close()
+        try await playerEventually { port.finished == [false] }
+    }
+
+    func testATitleThatNeverBeginsIsNotReportedAsBroken() async throws {
+        let port = ChannelPortDouble()
+        let (h, _, _) = try await playing(port, limit: .milliseconds(150))
+        h.owner.playError = PlaybackTransportError.ticketUnavailable
+        h.controller.changeProgramme(.next, generation: h.controller.playbackGeneration)
+        try await playerEventually { !port.finished.isEmpty }
+        XCTAssertEqual(port.finished, [true])
+        XCTAssertEqual(port.writes.map(\.0), [.next])
+        XCTAssertGreaterThan(h.owner.plays.count, 2)
+        h.controller.close()
+    }
+
+    /// A film waits two minutes for its server before it stops. Then the title is not to blame.
+    func testATitleThatStopsWhileTheServerIsAwayIsNotReportedAsBroken() async throws {
+        for early in [false, true] {
+            let port = ChannelPortDouble()
+            let (h, session, launch) = try await playing(port)
+            let start = ContinuousClock.now
+            session.observed(position(launch, 70_000), now: start)
+            port.delayCheckpoint = early
+            port.away = true
+            session.observed(position(launch, 81_000), now: start.advanced(by: .seconds(11)))
+            if early { try await playerEventually { port.waiting != nil } }
+            else {
+                try await playerEventually { port.writes.count == 1 }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            h.owner.phase = .stopped(.streamFailed)
+            if early {
+                // Its place is still on its way, and gets no answer either.
+                try await playerEventually { session.changing }
+                port.answer()
+            }
+            try await playerEventually { !port.finished.isEmpty }
+            XCTAssertEqual(port.finished, [true])
+            XCTAssertEqual(port.writes.map(\.0), [.checkpoint])
+            XCTAssertEqual(port.repeats, 0)
+            XCTAssertFalse(h.controller.awaitsServer)
+            h.controller.close()
+        }
+    }
+
+    func testAReportOfABrokenTitleIsNotSentAgainLater() async throws {
+        let port = ChannelPortDouble()
+        let (h, _, launch) = try await playing(port)
+        h.owner.channelPosition = position(launch, 70_000)
+        port.away = true
+        h.owner.phase = .stopped(.streamFailed)
+        try await playerEventually { !port.finished.isEmpty }
+        XCTAssertEqual(port.writes.map(\.0), [.loadFailed])
+        XCTAssertEqual(port.repeats, 0)
+        XCTAssertEqual(port.finished, [true])
+        h.controller.close()
+    }
+
+    func testClosingDoesNotWaitAndLetsTheChannelGoOnceTheServerIsBack() async throws {
+        let port = ChannelPortDouble()
+        let (h, _, launch) = try await playing(port)
+        port.away = true
+        h.owner.channelPosition = position(launch, 70_900)
+        h.controller.close()
+        XCTAssertFalse(h.controller.presented)
+        XCTAssertFalse(h.controller.awaitsServer)
+        XCTAssertEqual(h.layers.ended.count, 1)
+        try await playerEventually { port.repeats >= 2 }
+        XCTAssertTrue(port.finished.isEmpty)
+        port.away = false
+        try await playerEventually { port.finished == [false] }
+        XCTAssertEqual(port.writes.map(\.0), [.exit])
+        XCTAssertEqual(port.writes.last?.1?.positionMs, 70_900)
+        XCTAssertEqual(h.controller.status, .idle)
     }
 }
 

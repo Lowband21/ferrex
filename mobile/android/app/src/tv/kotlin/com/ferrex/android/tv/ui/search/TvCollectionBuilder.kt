@@ -329,7 +329,7 @@ private fun BuilderControls(p: PhoneSearchPresentation, step: Step, main: FocusR
             PhoneSearchResultTab.entries.forEach {
                 TvCompactButton(it.label, { a.onResultTab(it) }, width, selected = it == state.resultTab)
             }
-            more.error?.let { FerrexFeedback(it, action = FerrexStatusAction("Try again", enabled = canLoad, onClick = a.onRetryConsidered)) }
+            more.error?.let { FerrexFeedback(it, action = FerrexStatusAction("Try again", enabled = canLoad, rereads = true, onClick = a.onRetryConsidered)) }
             if (more.page?.nextCursor != null) TvCompactButton("Next page", a.onNextConsidered, width, enabled = canLoad)
             if (!more.view?.history.isNullOrEmpty()) TvCompactButton("Previous page", a.onPreviousConsidered, width, enabled = canLoad)
         }

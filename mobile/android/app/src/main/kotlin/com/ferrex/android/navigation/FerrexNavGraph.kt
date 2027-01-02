@@ -3,6 +3,7 @@ package com.ferrex.android.navigation
 import android.util.Log
 import com.ferrex.android.BuildConfig
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -41,6 +42,7 @@ import com.ferrex.android.core.search.MediaSearchRepository
 import com.ferrex.android.core.watch.ContinueWatchingRepository
 import com.ferrex.android.core.watch.WatchRepository
 import com.ferrex.android.core.watch.WatchStateInvalidationBus
+import com.ferrex.android.ui.components.LocalRestorations
 import com.ferrex.android.ui.diagnostics.PhoneDiagnosticsScreen
 import com.ferrex.android.ui.home.PhoneHomeScreen
 import com.ferrex.android.ui.recovery.PhoneLoadingScreen
@@ -206,7 +208,7 @@ internal fun FerrexNavGraph(
             val state = session
             if (state == null) {
                 PhoneLoadingScreen()
-            } else {
+            } else CompositionLocalProvider(LocalRestorations provides state.restorations) {
                 ContentAccessGate(state.serverUrl, state.user.id,
                     unavailable = { ContentAccessScreen(state.view) { ConnectionActions(state.view.actions, onAction = connection::activate) } }) {
                     PhoneHomeScreen(

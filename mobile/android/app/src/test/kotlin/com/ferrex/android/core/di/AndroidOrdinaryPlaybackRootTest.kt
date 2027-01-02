@@ -223,6 +223,7 @@ class AndroidOrdinaryPlaybackRootTest {
             val issued=(owner.begin(f.route) as OrdinaryStartResult.Issued).playback
             assertTrue(owner.launch(issued));settle {f.host.state.value is PlaybackPlayerState.Ready};f.queue!!.refresh()
             val retained=requireNotNull(f.host.screenPlayer)
+            f.someoneWaits=false
             f.observationStatus=503
             f.events.ended()
             settleNow { f.records[issued.operationId]?.pending?.uncertain == true && f.host.activeRoute == null }
@@ -247,8 +248,345 @@ class AndroidOrdinaryPlaybackRootTest {
         } finally {f.host.close();f.server.shutdown();Dispatchers.resetMain()}
     }
 
+    private suspend fun TestScope.playing(f: Fixture, next: PlaybackRouteContract) {
+        f.release.countDown()
+        f.installQueue(listOf(f.route, next))
+        val started = CompletableDeferred<OrdinaryLaunchResult>()
+        assertTrue(f.root.request(f.route, callerCurrent = { true }) { started.complete(it) })
+        assertEquals(OrdinaryLaunchResult.Started, started.await())
+        settle { f.host.state.value is PlaybackPlayerState.Ready }
+        f.queue!!.refresh()
+    }
+    private fun Fixture.second() = route.copy(targetMediaId = rxId(97).value, logicalMediaId = rxId(96).value, startOver = true, startPositionSeconds = 0.0)
+    private fun Fixture.asked() = begins.map { connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(it) }
+
+    @Test fun theNextEpisodeFollowsWhenTheServerWasAwayAtTheEnd() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, false, episode = true)
+        try {
+            val next = f.second()
+            playing(f, next)
+            f.observationStatus = 503
+            f.events.ended()
+            settleNow { f.host.awaitsServer.value }
+            assertEquals("The end stays on the screen", f.route, f.host.activeRoute)
+            assertEquals(1, f.begins.size)
+            f.observationStatus = 200
+            settleInTime { f.host.activeRoute == next && f.prepared.size == 2 }
+            assertFalse(f.host.awaitsServer.value)
+            assertEquals("One end, however often it was sent", 1, f.observations.distinct().size)
+            assertEquals(2, f.begins.size)
+        } finally { f.host.close(); f.server.shutdown(); Dispatchers.resetMain() }
+    }
+
+    @Test fun theNextEpisodeFollowsWhenTheServerWasAwayAtItsStart() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (status in listOf(503, 502)) {
+            val f = Fixture(backgroundScope, false, episode = true)
+            try {
+                val next = f.second()
+                playing(f, next)
+                f.nextBeginStatus = status
+                f.nextBeginFailures = 3
+                f.events.ended()
+                settleNow { f.host.awaitsServer.value }
+                assertEquals(f.route, f.host.activeRoute)
+                settleInTime { f.host.activeRoute == next && f.prepared.size == 2 }
+                assertFalse(f.host.awaitsServer.value)
+                val starts = f.asked().filter { it.mediaId.id.value == next.logicalMediaId }
+                assertEquals(4, starts.size)
+                assertEquals("The same start each time", 1, starts.distinct().size)
+            } finally { f.host.close(); f.server.shutdown() }
+        }
+        Dispatchers.resetMain()
+    }
+
+    @Test fun aStartThatTheServerItselfDoesNotTakeIsToldAtOnce() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (status in listOf(503, 500, 429)) {
+            val f = Fixture(backgroundScope, false, episode = true)
+            try {
+                playing(f, f.second())
+                f.answersItself = true
+                f.nextBeginStatus = status
+                f.nextBeginFailures = Int.MAX_VALUE
+                f.events.ended()
+                settleNow { f.begins.size == 2 && f.host.activeRoute == null }
+                assertFalse(f.host.awaitsServer.value)
+                advanceTimeBy(60_000); runCurrent()
+                assertEquals(2, f.begins.size)
+            } finally { f.host.close(); f.server.shutdown() }
+        }
+        Dispatchers.resetMain()
+    }
+
+    @Test fun anAttemptOnItsWayNeitherBlocksAnotherTitleNorComesBackOverIt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, false, episode = true)
+        try {
+            val next = f.second()
+            playing(f, next)
+            f.nextBeginStatus = 503
+            f.nextBeginFailures = 1
+            assertTrue(f.root.request(next, callerCurrent = { true }, completeWhenStale = true) {})
+            settleNow { f.host.awaitsServer.value }
+            // The second attempt reaches the server, which takes its time.
+            f.blockBegin = true
+            settleInTime { f.beginEntered.count == 0L }
+            val started = CompletableDeferred<OrdinaryLaunchResult>()
+            assertTrue(f.root.request(f.route, callerCurrent = { true }) { started.complete(it) })
+            runCurrent()
+            assertFalse(started.isCompleted)
+            f.beginRelease.countDown()
+            assertEquals(OrdinaryLaunchResult.Started, started.await())
+            settle { f.prepared.size == 2 }
+            assertEquals(f.route, f.host.activeRoute)
+            assertFalse(f.host.awaitsServer.value)
+            advanceTimeBy(60_000); runCurrent()
+            assertEquals(f.route, f.host.activeRoute)
+            assertEquals(2, f.prepared.size)
+            // It is no dead end for the title that was given up.
+            val again = CompletableDeferred<OrdinaryLaunchResult>()
+            assertTrue(f.root.request(next, callerCurrent = { true }) { again.complete(it) })
+            assertEquals(OrdinaryLaunchResult.Started, again.await())
+            settle { f.prepared.size == 3 }
+            assertEquals(next, f.host.activeRoute)
+        } finally { f.beginRelease.countDown(); f.host.close(); f.server.shutdown(); Dispatchers.resetMain() }
+    }
+
+    @Test fun aStartThatWaitsForTheServerGivesWayToAnotherTitle() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, false, episode = true)
+        try {
+            val next = f.second()
+            playing(f, next)
+            f.nextBeginStatus = 503
+            f.nextBeginFailures = Int.MAX_VALUE
+            var given = 0
+            assertTrue(f.root.request(next, callerCurrent = { true }, completeWhenStale = true) { given++ })
+            settleNow { f.host.awaitsServer.value }
+            val started = CompletableDeferred<OrdinaryLaunchResult>()
+            assertTrue(f.root.request(f.route, callerCurrent = { true }) { started.complete(it) })
+            assertEquals(OrdinaryLaunchResult.Started, started.await())
+            settle { f.prepared.size == 2 }
+            assertEquals(f.route, f.host.activeRoute)
+            assertFalse(f.host.awaitsServer.value)
+            val waited = f.asked().count { it.mediaId.id.value == next.logicalMediaId }
+            advanceTimeBy(60_000); runCurrent()
+            assertEquals("Nobody waits for it any more", waited, f.asked().count { it.mediaId.id.value == next.logicalMediaId })
+            assertEquals(f.route, f.host.activeRoute)
+            assertTrue(given <= 1)
+        } finally { f.host.close(); f.server.shutdown(); Dispatchers.resetMain() }
+    }
+
+    /** Whoever goes back leaves a start behind that the server has not decided. It is not in the way of the next one. */
+    @Test fun aNextThatWasGivenUpKeepsNoLaterTitleFromPlaying() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (reported in listOf(false, true)) {
+            val f = Fixture(backgroundScope, false, episode = true)
+            try {
+                playing(f, f.second())
+                f.nextBeginStatus = 503
+                f.nextBeginFailures = Int.MAX_VALUE
+                assertTrue(f.host.dispatchControl(PlaybackControl.Next))
+                settleNow { f.host.awaitsServer.value }
+                if (reported) {
+                    // The episode that still plays goes on telling its place.
+                    f.playing = true
+                    f.events.activity(); f.events.paused()
+                    settleNow { f.records.values.any { it.lastReceipt != null } }
+                }
+                f.host.finish()
+                advanceTimeBy(6_000); runCurrent()
+                assertFalse(f.host.awaitsServer.value)
+                f.nextBeginFailures = 0
+                val third = f.route.copy(targetMediaId = rxId(99).value, logicalMediaId = rxId(98).value)
+                val started = CompletableDeferred<OrdinaryLaunchResult>()
+                assertTrue(f.root.request(third, callerCurrent = { true }) { started.complete(it) })
+                settleInTime { started.isCompleted }
+                assertEquals(OrdinaryLaunchResult.Started, started.await())
+                assertEquals(third, f.host.activeRoute)
+            } finally { f.host.close(); f.server.shutdown() }
+        }
+        Dispatchers.resetMain()
+    }
+
+    /** Somebody pressed Next in the credits, and those were over before the server could begin it. */
+    @Test fun aNextFromBeforeTheEndStillFollowsAfterIt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (confirmed in listOf(true, false)) {
+            val f = Fixture(backgroundScope, false, episode = true)
+            try {
+                val next = f.second()
+                playing(f, next)
+                f.nextBeginStatus = 503
+                f.nextBeginFailures = Int.MAX_VALUE
+                assertTrue(f.host.dispatchControl(PlaybackControl.Next))
+                settleNow { f.host.awaitsServer.value }
+                if (!confirmed) f.observationStatus = 503
+                f.events.ended()
+                settleNow { if (confirmed) f.records.values.any { it.phase == OrdinaryJournalPhase.Closed } else f.observations.isNotEmpty() }
+                runCurrent()
+                assertEquals("The end stays on the screen", f.route, f.host.activeRoute)
+                f.observationStatus = 200
+                f.nextBeginFailures = 0
+                settleInTime { f.host.activeRoute == next && f.prepared.size == 2 }
+                assertFalse(f.host.awaitsServer.value)
+                advanceTimeBy(30_000); runCurrent()
+                assertEquals(next, f.host.activeRoute)
+                assertEquals(2, f.prepared.size)
+                assertEquals("The same start each time", 1,
+                    f.asked().filter { it.mediaId.id.value == next.logicalMediaId }.distinct().size)
+            } finally { f.host.close(); f.server.shutdown() }
+        }
+        Dispatchers.resetMain()
+    }
+
+    /** What plays loads from the same server, so it can run out of picture before the next title can begin. */
+    @Test fun aNextOutlivesAnEpisodeThatHasToLoadAgain() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, false, episode = true)
+        try {
+            val next = f.second()
+            playing(f, next)
+            f.nextBeginStatus = 503
+            f.nextBeginFailures = Int.MAX_VALUE
+            assertTrue(f.host.dispatchControl(PlaybackControl.Next))
+            settleNow { f.host.awaitsServer.value }
+            val generation = f.host.nativeGeneration
+            f.events.error(PlaybackFailure(PlaybackFailureKind.Unavailable, "It stopped"))
+            runCurrent()
+            assertTrue(f.host.state.value is PlaybackPlayerState.Error)
+            val asked = f.begins.size
+            settleInTime { f.begins.size > asked }
+            f.host.retry(f.host.launchId)
+            settle { f.prepared.size == 2 }
+            assertNotEquals(generation, f.host.nativeGeneration)
+            f.nextBeginFailures = 0
+            settleInTime { f.host.activeRoute == next && f.prepared.size == 3 }
+            assertFalse(f.host.awaitsServer.value)
+        } finally { f.host.close(); f.server.shutdown(); Dispatchers.resetMain() }
+    }
+
+    /** Headphones that come off while a title waits do not let it begin aloud. What was before the wait says nothing. */
+    @Test fun aTitleThatWaitedBeginsPausedOnceTheHeadphonesAreGone() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (gone in listOf(false, true)) {
+            val f = Fixture(backgroundScope, false, episode = true)
+            try {
+                val next = f.second()
+                playing(f, next)
+                f.events.systemPaused()
+                f.nextBeginStatus = 503
+                f.nextBeginFailures = Int.MAX_VALUE
+                assertTrue(f.root.request(next, callerCurrent = { true }) {})
+                settleNow { f.host.awaitsServer.value }
+                if (gone) f.host.hush()
+                f.nextBeginFailures = 0
+                settleInTime { f.prepared.size == 2 }
+                assertEquals(next, f.host.activeRoute)
+                assertEquals(!gone, f.prepared.last().playWhenReady)
+            } finally { f.host.close(); f.server.shutdown() }
+        }
+        Dispatchers.resetMain()
+    }
+
+    /** Play on a page, and then another app. The title waits for its viewer and does not begin behind their back. */
+    @Test fun aTitleFromAPageWaitsForWhoeverLeftTheApp() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (returns in listOf(true, false)) {
+            val f = Fixture(backgroundScope, false, episode = true)
+            try {
+                val next = f.second()
+                playing(f, next)
+                f.nextBeginStatus = 503
+                f.nextBeginFailures = Int.MAX_VALUE
+                val heard = mutableListOf<OrdinaryLaunchResult>()
+                assertTrue(f.root.request(next, callerCurrent = { true }, onPage = true) { heard += it })
+                settleNow { f.host.awaitsServer.value }
+                f.host.visibilityChanged(false)
+                f.nextBeginFailures = 0
+                settleInTime { f.records.values.count { it.binding != null } == 2 }
+                val begun = f.begins.size
+                advanceTimeBy(60_000); runCurrent()
+                assertFalse(f.host.awaitsServer.value)
+                assertEquals(f.route, f.host.activeRoute)
+                assertEquals(1, f.prepared.size)
+                if (!returns) {
+                    f.slept = 120_000
+                    advanceTimeBy(1_001); runCurrent()
+                    assertEquals(listOf(OrdinaryLaunchResult.Unavailable()), heard)
+                    assertEquals(1, f.prepared.size)
+                }
+                f.host.visibilityChanged(true)
+                if (!returns) assertTrue(f.root.request(next, callerCurrent = { true }, onPage = true) { heard += it })
+                settleInTime { f.prepared.size == 2 }
+                assertEquals(next, f.host.activeRoute)
+                assertEquals(OrdinaryLaunchResult.Started, heard.last())
+                assertEquals("The same viewing", begun, f.begins.size)
+            } finally { f.host.close(); f.server.shutdown() }
+        }
+        Dispatchers.resetMain()
+    }
+
+    /** Somebody pressed Play and the device fell asleep. Nothing begins by itself once it wakes up, whatever wakes it. */
+    @Test fun aTitleThatWaitedWhileTheDeviceSleptDoesNotBegin() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (onItsWay in listOf(false, true)) for (byItself in listOf(false, true)) {
+            val f = Fixture(backgroundScope, false, episode = true)
+            try {
+                val next = f.second()
+                playing(f, next)
+                f.nextBeginStatus = 503
+                f.nextBeginFailures = if (onItsWay) 1 else Int.MAX_VALUE
+                val heard = mutableListOf<OrdinaryLaunchResult>()
+                assertTrue(f.root.request(next, callerCurrent = { true }, completeWhenStale = byItself) { heard += it })
+                settleNow { f.host.awaitsServer.value }
+                if (onItsWay) { f.blockBegin = true; settleInTime { f.beginEntered.count == 0L } }
+                val asked = f.begins.size
+                f.slept = 3_600_000
+                f.nextBeginFailures = 0
+                f.beginRelease.countDown()
+                settleInTime { heard.isNotEmpty() }
+                assertTrue(heard.single() is OrdinaryLaunchResult.Unavailable)
+                assertFalse(f.host.awaitsServer.value)
+                advanceTimeBy(30_000); runCurrent()
+                assertEquals(f.route, f.host.activeRoute)
+                assertEquals(1, f.prepared.size)
+                assertEquals("Nobody waits for it any more", asked, f.begins.size)
+                // Whoever is back can ask for it again.
+                assertTrue(f.root.request(next, callerCurrent = { true }) { heard += it })
+                settle { f.prepared.size == 2 }
+                assertEquals(OrdinaryLaunchResult.Started, heard.last())
+                assertEquals(next, f.host.activeRoute)
+            } finally { f.beginRelease.countDown(); f.host.close(); f.server.shutdown() }
+        }
+        Dispatchers.resetMain()
+    }
+
+    @Test fun whatFollowsByItselfNeedsNoViewer() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, false, episode = true)
+        try {
+            val next = f.second()
+            playing(f, next)
+            f.nextBeginStatus = 503
+            f.nextBeginFailures = 2
+            f.host.visibilityChanged(false)
+            f.events.ended()
+            settleInTime { f.host.activeRoute == next && f.prepared.size == 2 }
+            assertTrue(f.prepared.last().playWhenReady)
+        } finally { f.host.close(); f.server.shutdown(); Dispatchers.resetMain() }
+    }
+
     private suspend fun TestScope.settle(done: () -> Boolean) {
         repeat(400) { runCurrent();if(done()) return;withContext(Dispatchers.IO) {Thread.sleep(5)} }
+        fail("Identified queue transition did not settle")
+    }
+
+    /** The virtual clock goes on slowly enough for the real server behind it to answer in time. */
+    private fun TestScope.settleInTime(done: () -> Boolean) {
+        repeat(400) { advanceTimeBy(250);runCurrent();if(done()) return;Thread.sleep(5) }
         fail("Identified queue transition did not settle")
     }
 
@@ -603,6 +941,8 @@ class AndroidOrdinaryPlaybackRootTest {
         restoreCaller: String = "Search", restoreFrame: String? = null, episode: Boolean = false,
         mediaType: BrowseMediaType = if (episode) BrowseMediaType.Episode else BrowseMediaType.Movie) {
         private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
+        /** How long the device was asleep. Its clock went on, and no pause in here did. */
+        var slept = 0L
         val server = MockWebServer().apply { start() }
         val endpoint = rxEndpoint().copy(serverOrigin = server.url("/").toString().trimEnd('/'))
         val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(revision = 7).let {
@@ -616,6 +956,10 @@ class AndroidOrdinaryPlaybackRootTest {
         val beginEntered = CountDownLatch(1)
         val beginRelease = CountDownLatch(1)
         @Volatile var nextBeginFailures = 0
+        @Volatile var nextBeginStatus = 400
+        /** An error comes from the server itself, and not from a proxy in front of one that is away. */
+        @Volatile var answersItself = false
+        var someoneWaits = true
         @Volatile var observationStatus = 200
         var queue: PlaybackQueueBinding? = null
         var failedTerminalWrites=0
@@ -630,6 +974,7 @@ class AndroidOrdinaryPlaybackRootTest {
         val playingRequests=mutableListOf<Boolean>()
         val placeFile = java.io.File.createTempFile("ferrex-player-place", ".json").apply { delete() }
         var nativeCurrent = true
+        var playing = false
         lateinit var events: SessionPlayer.Events
         val changes = MutableStateFlow(0)
         private val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build()
@@ -656,12 +1001,12 @@ class AndroidOrdinaryPlaybackRootTest {
                 override val media3 = player
                 override val positionMs = 12000L
                 override val durationMs = 100000L
-                override val playing = false
+                override val playing get() = this@Fixture.playing
                 override fun prepare(playback: com.ferrex.android.core.playback.PreparedPlayback) { prepared += playback }
                 override fun listen(value: SessionPlayer.Events) { events = value }
                 override fun release() {}
             }
-        }, ownerScope = scope)
+        }, ownerScope = scope, clock = { System.nanoTime() / 1_000_000 + slept })
         val root: AndroidOrdinaryPlaybackRoot
 
         init {
@@ -673,7 +1018,8 @@ class AndroidOrdinaryPlaybackRootTest {
                         if (blockBegin) { beginEntered.countDown(); check(beginRelease.await(5, TimeUnit.SECONDS)) }
                         if (requested.mediaId != binding.mediaId && nextBeginFailures > 0) {
                             nextBeginFailures--
-                            return MockResponse().setResponseCode(400).setBody("""{"error":{"code":"fixture_next_refused"}}""")
+                            return MockResponse().setResponseCode(nextBeginStatus).setBody("""{"error":{"code":"fixture_next_refused"}}""")
+                                .apply { if (answersItself) setHeader("X-Ferrex-Boot", "fixture") }
                         }
                         return reply(binding.copy(mediaId = requested.mediaId, viewingId = requested.commandId))
                     }
@@ -712,7 +1058,8 @@ class AndroidOrdinaryPlaybackRootTest {
             root = AndroidOrdinaryPlaybackRoot(host, channels, scope, changes, store, OkHttpClient(), { authority }, { true },
                 { _, _, _ -> nativeCurrent }, { _, issued, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(
                     issued.route, "https://example.test/unused", position ?: issued.route.initialStartPositionMs, 60)) }, {}, { PlaybackAdmission.Ready(Unit) },
-                placeStore = place, installEof = { owner, _ -> retain(owner) }, queueEof = { route -> queue?.ended(route) ?: false })
+                placeStore = place, installEof = { owner, _ -> retain(owner) }, queueEof = { route -> queue?.ended(route) ?: false },
+                queueWaits = { route -> someoneWaits && queue?.awaitsNext(route) == true })
 
             host.onPlaceChanged = root::retainPlace
             host.onRestoreRetained = root::restorePlace

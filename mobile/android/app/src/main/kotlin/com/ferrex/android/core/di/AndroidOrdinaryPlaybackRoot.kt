@@ -61,9 +61,12 @@ internal enum class AdmissionFailure(val message: String) {
 /** A retained UI visit alone cannot authorize replacing a newer received native installation. */
 internal class OrdinaryLaunchOrigin(private val host: PlaybackSessionHost) {
     private val context = host.context
+    private val launch = host.launchId
     private val generation = host.nativeGeneration
     private val localIntent = host.localMutationSequence
-    fun current() = host.context == context && host.nativeGeneration == generation && host.localMutationSequence == localIntent
+    /** What plays may have to load again meanwhile, as after an outage. It is still the same then. */
+    private fun sameNative() = if (context != null) host.launchId == launch else host.nativeGeneration == generation
+    fun current() = host.context == context && sameNative() && host.localMutationSequence == localIntent
 }
 
 /** Normal Details owns the explicit intent; Runtime alone owns issued loads and watch writes. */
@@ -83,6 +86,8 @@ internal class AndroidOrdinaryPlaybackRoot(
     private val placeStore: PlaybackPlaceStore? = null,
     private val installEof: (OrdinaryPlaybackOwner, IssuedOrdinaryPlayback) -> Unit = { _, _ -> },
     private val queueEof: suspend (PlaybackRouteContract) -> Boolean = { false },
+    /** Whether somebody waits for what follows this title, while the server cannot confirm its end. */
+    private val queueWaits: (PlaybackRouteContract) -> Boolean = { false },
 ) {
     private data class Entry(val authority: OrdinaryRootAuthority, val owner: OrdinaryPlaybackOwner)
     private data class Pending(val entry: Entry, val route: PlaybackRouteContract, val id: WireUuid?, val issued: IssuedOrdinaryPlayback?)
@@ -93,6 +98,8 @@ internal class AndroidOrdinaryPlaybackRoot(
     private var pending: Pending? = null
     private val historicalPending = mutableListOf<Pending>()
     private var request: Job? = null
+    /** The same, once its first attempt found the server away. Whatever is asked for next comes first. */
+    private var waiting: Job? = null
     private var callerRoute: PlaybackRouteContract? = null
     private var callerContext: PlaybackContext? = null
     private var callerSurface: PlaybackReturnSurface? = null
@@ -228,7 +235,7 @@ internal class AndroidOrdinaryPlaybackRoot(
             callerCurrent = {
                 current() && capture()?.key == authority.key &&
                     (host.nativeGeneration == generation || restoreInFlight && host.activeRoute == route)
-            }, completeWhenStale = true) { result ->
+            }, completeWhenStale = true, patient = false) { result ->
             val started = result == OrdinaryLaunchResult.Started
             if (started) {
                 restoredMutable.value = host.launchId to place
@@ -260,6 +267,7 @@ internal class AndroidOrdinaryPlaybackRoot(
             { issued, position -> prepareOwned(authority, issued, position) },
             invalidated = {}, progressCommitted = progressCommitted)).also { entry ->
                 entry.owner.onQueueEofCommitted = queueEof
+                entry.owner.onQueueEofUnanswered = queueWaits
                 entry.owner.onQueueEofFailed = { route -> if (host.activeRoute == route)
                     host.queueProblem("Playback progress could not be confirmed. Try Next or return to the series.") }
                 entry.owner.requestReplay = { route, current, complete ->
@@ -329,7 +337,10 @@ internal class AndroidOrdinaryPlaybackRoot(
 
     /** Party transport never supplies viewing authority. Keep the same journal,
      * confirmed pauses, terminal receipts and recovery as a local Play. */
-    suspend fun awaitAdmission() { request?.join() }
+    suspend fun awaitAdmission() {
+        waiting?.cancel()
+        request?.join()
+    }
 
     fun requestParty(route: PlaybackRouteContract, current: () -> Boolean, complete: (String?) -> Unit): Boolean =
         request(route, startPaused = true, callerCurrent = current, completeWhenStale = true,
@@ -354,27 +365,102 @@ internal class AndroidOrdinaryPlaybackRoot(
         request(route, caller = callerSurface, frame = callerFrame, callerLibraryId = callerLibraryId, callerCurrent = current,
             completeWhenStale = true, installed = installed) { complete((it as? OrdinaryLaunchResult.Unavailable)?.message) }
 
+    /**
+     * Repeats the same start while the server is away, as long as somebody wants it. A server that restarts answers again
+     * within a minute or so.
+     */
+    private suspend fun persist(owner: OrdinaryPlaybackOwner, first: OrdinaryStartResult, wanted: () -> Boolean): OrdinaryStartResult {
+        var result = first
+        var pause = 1_000L
+        val job = currentCoroutineContext()[Job]
+        waiting = job
+        try {
+            while (wanted() && (result as? OrdinaryStartResult.Refused)?.failure?.absent == true) {
+                val id = owner.undecided?.first ?: break
+                host.awaitServer(true)
+                delay(pause)
+                if (!wanted()) break
+                result = owner.retryBegin(id)
+                // An attempt on its way outlasts the wait for it. What came of it is no longer this one's.
+                currentCoroutineContext().ensureActive()
+                pause = (pause * 2).coerceAtMost(START_PAUSE_MS)
+            }
+        } finally {
+            if (waiting === job) waiting = null
+            host.awaitServer(false)
+        }
+        return result
+    }
+
+    /**
+     * The server hears of a channel's end before another title begins. One that restarts hears of it as soon as it is back.
+     * Until then whatever is asked for next comes first, as with any start that waits. Returns whether it came to that.
+     */
+    private suspend fun awaitExit(outgoing: ChannelExecutionContext, wanted: () -> Boolean): Boolean {
+        suspend fun answer(withinMs: Long) = withTimeoutOrNull(withinMs) {
+            channels.state.first {
+                it.mode?.active_channel_id == null || it.failure?.isAbsence == false || it.binding != outgoing.channel.binding
+            }
+        } != null
+        if (answer(EXIT_ANSWER_MS)) return false
+        val job = currentCoroutineContext()[Job]
+        waiting = job
+        host.awaitServer(true)
+        try {
+            while (wanted()) if (answer(LOOK_MS)) break
+        } finally {
+            if (waiting === job) waiting = null
+            host.awaitServer(false)
+        }
+        return true
+    }
+
+    /**
+     * Whoever left the app while their title waited finds it once they are back, and nobody hears it before. Returns whether
+     * somebody is there.
+     */
+    private suspend fun awaitViewer(wanted: () -> Boolean): Boolean {
+        val job = currentCoroutineContext()[Job]
+        waiting = job
+        try {
+            while (!host.uiVisible && wanted()) delay(LOOK_MS)
+        } finally { if (waiting === job) waiting = null }
+        return host.uiVisible
+    }
+
     /** Return means local admission. A stale caller cannot install the later Begin acknowledgement. */
     fun request(route: PlaybackRouteContract, caller: PlaybackReturnSurface? = null,
                 startPaused: Boolean = false, frame: String? = null, callerLibraryId: String? = null,
                 callerCurrent: () -> Boolean, completeWhenStale: Boolean = false,
                 origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, installed: (PlaybackRouteContract) -> Unit = {},
+                /** Waits for a server that is away. */
+                patient: Boolean = true,
+                /** Somebody pressed Play on a page. What goes on by itself does so without a screen as well. */
+                onPage: Boolean = false,
                 complete: (OrdinaryLaunchResult) -> Unit): Boolean {
 
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
-        if (request?.isActive == true || !callerCurrent() ||
+        if (request?.isActive == true && waiting == null || !callerCurrent() ||
             route.mediaType !in setOf(com.ferrex.android.core.browse.BrowseMediaType.Movie, com.ferrex.android.core.browse.BrowseMediaType.Episode) ||
             runCatching { WireUuid(route.logicalMediaId); WireUuid(route.targetMediaId) }.isFailure) return false
+        waiting?.cancel(); waiting = null
         if (origin == PlaybackInputOrigin.Local) host.onOrdinarySourceSelection()
         val authority = capture() ?: return false
         val original = pending?.takeIf {
             if (it.entry.authority.device.loginGeneration != authority.device.loginGeneration ||
                 !it.entry.authority.endpoint.sameNativePlaybackOwner(authority.endpoint)) {
                 historicalPending += it; pending = null; false
+            } else if (it.route != route) {
+                // What nobody decided or showed keeps no other title from playing.
+                if (it.issued == null && it.id != null) it.entry.owner.abandonBegin(it.id)
+                historicalPending += it; pending = null; false
             } else true
         }
-        if (original != null && original.route != route) return false
         var originating = OrdinaryLaunchOrigin(host)
+        val hushes = host.hushes
+        // Nobody waits longer than this. The clock goes on while the device sleeps, and the pauses in here do not.
+        val until = host.clock() + START_WAIT_MS
+        var waited = false
         var delivered = false
         fun deliver(result: OrdinaryLaunchResult) {
             if (!delivered) {
@@ -391,7 +477,7 @@ internal class AndroidOrdinaryPlaybackRoot(
                 deliver(OrdinaryLaunchResult.Unavailable(admission = reason))
             }
             fun currentAdmission(): AdmissionFailure? = when {
-                !callerCurrent() -> AdmissionFailure.CallerChanged
+                !callerCurrent() || host.clock() > until -> AdmissionFailure.CallerChanged
                 !authority.http.current() -> AdmissionFailure.AuthorityChanged
                 !originating.current() -> AdmissionFailure.NativeChanged
                 else -> null
@@ -415,7 +501,7 @@ internal class AndroidOrdinaryPlaybackRoot(
                 host.finish(priorityStop = origin == PlaybackInputOrigin.Receiver)
                 // Only this intentional finish may replace the baseline, immediately before awaiting its Exit.
                 originating = OrdinaryLaunchOrigin(host)
-                channels.state.first { it.mode?.active_channel_id == null || it.failure != null || it.binding != outgoing.channel.binding }
+                waited = awaitExit(outgoing) { currentAdmission() == null }
                 if (channels.state.value.mode?.active_channel_id != null || !originating.current()) {
                     refuse(if (!originating.current()) AdmissionFailure.NativeChanged else AdmissionFailure.ChannelExitUnconfirmed)
                     return@launch
@@ -427,21 +513,21 @@ internal class AndroidOrdinaryPlaybackRoot(
                 return@launch
             }
             val owner = original?.entry ?: entry(authority)
-            val previous = owner.owner.state.value
-            val result = when {
+            fun unfinished() = owner.owner.undecided?.let { (id, title) -> Pending(owner, title, id, null) }
+            var result = when {
                 original?.issued != null -> OrdinaryStartResult.Issued(original.issued)
                 original?.id != null -> owner.owner.retryBegin(original.id)
                 else -> owner.owner.begin(route)
             }
+            if (patient && (result as? OrdinaryStartResult.Refused)?.failure?.absent == true) {
+                // Whoever gives up waiting leaves this behind.
+                waited = true
+                pending = unfinished()
+                result = persist(owner.owner, result) { currentAdmission() == null && authorized(route) }
+            }
             when (result) {
                 is OrdinaryStartResult.Refused -> {
-                    val record = owner.owner.state.value
-                    pending = if (original != null) {
-                        original.takeUnless { record?.operationId == original.id &&
-                            record?.phase in setOf(OrdinaryJournalPhase.Rejected, OrdinaryJournalPhase.Closed) }
-                    } else record?.takeIf { it.scope == owner.authority.endpoint && it.operationId != previous?.operationId &&
-                        it.phase in setOf(OrdinaryJournalPhase.Prepared, OrdinaryJournalPhase.DispatchIntent, OrdinaryJournalPhase.Uncertain) }
-                        ?.let { Pending(owner, route, it.operationId, null) }
+                    pending = unfinished()
                     val failure = result.failure
                     val code = failure.code?.takeIf { it.length <= 96 && it.matches(Regex("[a-z0-9_]+")) }
                     DiagnosticLog.warn("OrdinaryPlayback", "Begin refused: delivery=${failure.delivery} status=${failure.status} code=${code ?: "unknown"}",
@@ -451,7 +537,9 @@ internal class AndroidOrdinaryPlaybackRoot(
                 is OrdinaryStartResult.Issued -> {
                     val issued = result.playback
                     pending = Pending(owner, route, issued.operationId, issued)
-                    if (completeWhenStale && (!callerCurrent() || !originating.current())) {
+                    val seen = !onPage || !waited || awaitViewer { currentAdmission() == null && authorized(route) }
+                    val late = waited && host.clock() > until
+                    if (completeWhenStale && (!callerCurrent() || !originating.current() || late)) {
                         // This positively acknowledged viewing never installed a native player.
                         // Retain its factual receipt without reserving a later source selection.
                         pending?.let { historicalPending += it }
@@ -460,17 +548,19 @@ internal class AndroidOrdinaryPlaybackRoot(
                     }
                     if (!callerCurrent() || !authorized(route)) return@launch
 
-                    if (!originating.current()) {
+                    if (!originating.current() || !seen || late) {
                         // Keep this original issuance for a deliberate current Play; never close an unknown/observed viewing here.
                         deliver(OrdinaryLaunchResult.Unavailable())
                         return@launch
                     }
-                    val launched = owner.owner.launch(issued, startPaused, caller, origin, installed)
+                    // Nobody wants to hear it from the speaker once their headphones are gone.
+                    val quiet = startPaused || host.hushes != hushes
+                    val launched = owner.owner.launch(issued, quiet, caller, origin, installed)
                     if (launched) {
                         pending = null; entries[issued.operationId] = Installed(owner, route, issued.context)
                         callerRoute = route; callerContext = issued.context; callerSurface = caller; callerFrame = frame ?: route.sourceDetailRoute
                         this@AndroidOrdinaryPlaybackRoot.callerLibraryId = callerLibraryId
-                        retainPlace(route, route.initialStartPositionMs, startPaused, null)
+                        retainPlace(route, route.initialStartPositionMs, quiet, null)
                     }
                     deliver(if (launched) OrdinaryLaunchResult.Started else OrdinaryLaunchResult.Unavailable())
                 }
@@ -488,4 +578,14 @@ internal class AndroidOrdinaryPlaybackRoot(
 
     suspend fun retryObservation(operationId: WireUuid): ApiResult<Unit> =
         entries[operationId]?.entry?.owner?.retryObservation(operationId) ?: ApiResult.HttpError(409, "Viewing observation is factual only")
+
+    private companion object {
+        /** As long as a server may take to restart. */
+        const val START_WAIT_MS = 120_000L
+        const val START_PAUSE_MS = 5_000L
+        /** A server that is there takes a channel's end in less than this. */
+        const val EXIT_ANSWER_MS = 3_000L
+        /** How soon a wait ends that nobody wants any more. */
+        const val LOOK_MS = 1_000L
+    }
 }

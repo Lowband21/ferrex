@@ -128,4 +128,67 @@ final class DetailArtworkTests: XCTestCase {
         let back = await warnings()
         XCTAssertLessThan(back, away / 4)
     }
+
+    /// The server went away and came back while the page was open: what the
+    /// page could not read is read again, without a tap.
+    @MainActor
+    func testAnOpenPageReadsAgainOnceTheServerIsBack() async {
+        let harness = DetailHarness([.failed(message: "The server did not answer"), .loaded(.movie(F.movie), freshness: .fresh)],
+                                    watch: F.movieInProgress)
+        let environment = DetailEnvironment(services: harness.services, images: FixtureDetailImageSource([:]))
+        let runtime = FakeSessionRuntime(state: .ready(SessionFixtures.identity()))
+        let session = SessionModel(runtime: runtime)
+        let screen = LookScreen(DetailPageHost(item: F.movieItem, environment: environment).environment(session))
+        defer { screen.close() }
+        await screen.settle(0.3)
+        XCTAssertEqual(harness.records.requested, [F.movieItem])
+        XCTAssertEqual(harness.watch.reads, 0)
+
+        harness.watch.current = DetailWatchSnapshot(availability: .unavailable(message: "The server did not answer"))
+        runtime.restore()
+        await screen.settle(0.3)
+        XCTAssertEqual(harness.records.requested, [F.movieItem, F.movieItem])
+        XCTAssertEqual(harness.watch.reads, 1)
+
+        // The title is there, but not how far it was watched.
+        harness.watch.current = F.movieInProgress
+        harness.records.sources = [PlaysFrom()]
+        runtime.restore()
+        await screen.settle(0.3)
+        XCTAssertEqual(harness.watch.reads, 2)
+        let read = (harness.records.requested.count, harness.records.asked.count)
+
+        // Now everything was read: nothing is asked again, so a refused
+        // question can't start the next round either.
+        for _ in 0..<3 {
+            runtime.restore()
+            await screen.settle(0.1)
+        }
+        XCTAssertEqual(harness.watch.reads, 2)
+        XCTAssertEqual(harness.records.requested.count, read.0)
+        XCTAssertEqual(harness.records.asked.count, read.1)
+    }
+
+    /// The server is back before a question from the outage has failed: the
+    /// late failure does not stay on the page.
+    @MainActor
+    func testAQuestionStillOnItsWayIsAskedAgainOnceTheServerIsBack() async {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)])
+        let watch = DetailGatedWatch(DetailWatchSnapshot(availability: .unavailable(message: "The server did not answer")))
+        let services = DetailServices(records: harness.records, watch: watch, playback: harness.playback,
+                                      navigator: harness.navigator, readiness: harness.readiness, clock: FixedClock())
+        let model = DetailPageModel(item: F.movieItem, services: services)
+        watch.holdNextRead = true
+        let late = Task { await model.load() }
+        for _ in 0..<1_000 where !watch.readWaiting { await Task.yield() }
+        XCTAssertTrue(watch.readWaiting)
+
+        watch.settle(with: F.movieInProgress)
+        await model.restored()
+        let shown = model.storyActions
+        XCTAssertNotNil(shown)
+        watch.releaseRead()
+        await late.value
+        XCTAssertEqual(model.storyActions, shown)
+    }
 }

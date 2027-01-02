@@ -322,6 +322,53 @@ class ConnectionFaultTest {
         assertNull(host.connection.session.value)
     }
 
+    /**
+     * A proxy, or the app's own bridge, answers 502 at once in place of a server that restarts. It counts
+     * as no answer, on the app's client and on Home's, and the same session comes back. A 502 of the
+     * server's own names the run that gave it and starts no check.
+     */
+    @Test fun aGatewayInPlaceOfARestartingServerIsNoAnswer() {
+        val fake = fake()
+        val host = host(fake).startReady()
+        val authority = host.authority
+        fun gateway(boot: String? = null) = MockResponse().setResponseCode(502)
+            .apply { if (boot != null) setHeader("X-Ferrex-Boot", boot) }
+        fun restorations() = host.connection.session.value!!.restorations
+        fake.route = { if (it.path == "/api/v1/users/me") gateway(boot = "first-run") else null }
+        val from = fake.count()
+        assertEquals(502, host.outside())
+        host.pump(500)
+        assertEquals(0, fake.arrived("/api/v1/setup/status", from).size)
+        assertEquals(0L, restorations())
+
+        // The server is back before the check asks: only the read that met the gateway is missing.
+        fake.route = { if (it.path == "/api/v1/users/me") gateway() else null }
+        assertEquals("the caller still sees the answer", 502, host.outside())
+        host.settle("restored") { restorations() == 1L }
+
+        fake.route = { if (it.path == "/api/v1/native-capabilities") gateway() else null }
+        val binding = HomeBinding(RouteRestoreBinding.current(host.connection.session.value, ContentAccessAuthority.state.value)!!, 1, 1)
+        val credential = host.interceptor.bindAuthRequest(fake.url)
+        val home = OkHttpHomeTransport(capture = {
+            HomeCredentials(credential.bearer!!, { host.interceptor.answered(credential, it) },
+                { host.interceptor.unanswered(credential) }) { host.interceptor.isCurrent(credential) }
+        })
+        val read = CompletableFuture.supplyAsync { kotlinx.coroutines.runBlocking { home.capabilities(binding) } }
+        host.settle("Home answered") { read.isDone }
+        assertTrue(read.get() is ApiResult.HttpError)
+        host.advanceUntil("restored for Home") { restorations() == 2L }
+
+        // The whole server is gone behind it.
+        fake.route = { gateway() }
+        assertEquals(502, host.outside())
+        host.advanceUntil("the outage") { host.retryAtUs != null }
+        assertTrue((host.state as ConnectionState.Unavailable).cached)
+        fake.route = { null }
+        host.advanceUntil("Ready again") { host.ready }
+        assertEquals(3L, restorations())
+        assertEquals(authority, host.authority)
+    }
+
     /** What Home does on each `AuthorityRestored` (and when it first shows): read again what is on screen. */
     private fun ConnectionTestHost.readOnEveryRestore(read: () -> Unit) {
         scope.launch {

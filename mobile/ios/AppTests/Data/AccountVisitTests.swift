@@ -14,7 +14,9 @@ private final class VisitSession: AccountSettingsSession {
 @MainActor
 private final class VisitAccount: AccountServiceSource {
     var failure: AccountServiceError?
+    private(set) var reads = 0
     func overview() async throws -> AccountOverview {
+        reads += 1
         if let failure { throw failure }
         return AccountOverview(username: "Operator", permissions: AccountPermissions(roles: ["admin"]))
     }
@@ -119,9 +121,17 @@ final class AccountVisitTests: XCTestCase {
         await model.loadOverview()
         XCTAssertTrue(model.overviewRefreshFailed)
         XCTAssertTrue(model.administrationPages.contains(.security))
+        account.failure = nil
+        await model.restored()
+        XCTAssertFalse(model.overviewRefreshFailed, "The server is back")
+        XCTAssertEqual(account.reads, 3)
+        await model.restored()
+        XCTAssertEqual(account.reads, 3, "Nothing was left unread")
         account.failure = .denied
         await model.loadOverview()
         XCTAssertTrue(model.administrationPages.isEmpty)
+        await model.restored()
+        XCTAssertEqual(account.reads, 4, "A refusal is an answer")
         account.failure = nil
         session.state = .ready(NativeSessionIdentity(authority: owner.authority, access: owner.access, deviceID: owner.deviceID,
                                                      deviceSessionID: owner.deviceSessionID, scope: .playback))

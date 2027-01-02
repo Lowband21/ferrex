@@ -208,7 +208,7 @@ private fun ProfileDetails(
             Heading(profile.count)
             if (titles.isNotEmpty()) Text(titles.joinToString(" · ") +
                 (if (profile.titleCount > titles.size) " …" else ""), color = Colors.Muted)
-            if (failed) FerrexFeedback("Couldn’t load the profile.", action = FerrexStatusAction("Try again", onClick = retry))
+            if (failed) FerrexFeedback("Couldn’t load the profile.", action = FerrexStatusAction("Try again", rereads = true, onClick = retry))
             else if (profile.about != null) FerrexFeedback("Loading profile…", kind = FeedbackKind.Progress)
         }
         Row(Modifier.fillMaxWidth().padding(vertical = if (tv) 12.dp else 4.dp),

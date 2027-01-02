@@ -349,7 +349,7 @@ internal class AndroidAuthDependencies(
         synchronized(authInterceptor) {
             if (homeBinding() != binding) null else runCatching {
                 val credential = authInterceptor.bindAuthRequest(binding.scope.origin)
-                credential.bearer?.let { bearer -> HomeCredentials(bearer, { authInterceptor.answered(credential, it) }) {
+                credential.bearer?.let { bearer -> HomeCredentials(bearer, { authInterceptor.answered(credential, it) }, { authInterceptor.unanswered(credential) }) {
                     homeBinding() == binding && authInterceptor.isCurrent(credential)
                 } }
             }.getOrNull()

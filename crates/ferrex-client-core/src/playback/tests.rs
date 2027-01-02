@@ -592,21 +592,49 @@ fn a_stream_that_ends_is_asked_for_again() {
         let recovery = film.stopped("media3", trouble, 0);
         assert_eq!(recovery, FilmRecovery::GiveUp, "{status}");
     }
-    // A server that is away or stumbles comes back, whatever plays.
+    // A server that stumbles comes back, whatever plays.
     answer(&mut film, &original());
     for (after_seconds, trouble) in [
-        (0, FilmTrouble::Network),
-        (2, FilmTrouble::Network),
-        (5, refused(500, Some("internal"))),
-        (10, refused(502, None)),
+        (0, refused(500, Some("internal"))),
+        (2, refused(500, None)),
+        (5, refused(429, None)),
+        (10, refused(500, None)),
         (15, refused(500, None)),
-        (15, refused(429, None)),
+        (15, refused(500, None)),
     ] {
         let recovery = film.stopped("media3", trouble, 9_000_000);
         assert_eq!(recovery, FilmRecovery::Ask { after_seconds });
     }
     // None of it says anything about the player.
     assert_eq!(ask(&mut film, 0).get("failed"), None);
+}
+
+#[test]
+fn a_film_waits_for_a_server_that_restarts() {
+    let mut film = film();
+    ask(&mut film, 0);
+    answer(&mut film, &converted());
+    let mut away = [FilmTrouble::Network, refused(502, None)]
+        .into_iter()
+        .cycle();
+    let mut stopped = |film: &mut FilmPlayback| {
+        film.stopped("media3", away.next().unwrap(), 5_000)
+    };
+    for after_seconds in [0, 2, 5, 10, 10, 10, 10, 10] {
+        let recovery = stopped(&mut film);
+        assert_eq!(recovery, FilmRecovery::Ask { after_seconds });
+    }
+    // It is back and has to make the stream again. Nothing of that was tried.
+    let forgotten = refused(404, Some("playback-ended"));
+    assert_eq!(film.stopped("media3", forgotten, 5_000), NOW);
+    assert_eq!(ask(&mut film, 5_000).get("failed"), None);
+
+    // It does not come back.
+    let mut waited = 57;
+    while let FilmRecovery::Ask { after_seconds } = stopped(&mut film) {
+        waited += after_seconds;
+    }
+    assert_eq!(waited, 117);
 }
 
 #[test]

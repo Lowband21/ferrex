@@ -3,10 +3,20 @@
 package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.auth.AuthenticatedDeviceIdentity
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.companion.wire.RuntimeState
+import com.ferrex.android.core.companion.wire.WireUuid
+import com.ferrex.android.core.di.AdmissionFailure
+import com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot
+import com.ferrex.android.core.di.OrdinaryLaunchResult
+import com.ferrex.android.core.di.OrdinaryRootAuthority
+import com.ferrex.android.core.playback.ordinary.OrdinaryHttpBinding
+import com.ferrex.android.core.playback.ordinary.OrdinaryViewingFileStore
 import com.ferrex.android.core.playback.receiver.captureNativePlaybackFacts
+import com.ferrex.android.core.playback.receiver.rxEndpoint
+import com.ferrex.android.core.playback.receiver.rxId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -28,6 +38,8 @@ class ChannelRuntimeControllerBindingTest {
             ApiResult.Success(PreparedPlayback(route, "https://example.test/unused", position ?: 700, 60))
         }) {
         val owner = CoroutineScope(SupervisorJob() + dispatcher)
+        /** How long the device was asleep. Its clock went on, and no pause in here did. */
+        var slept = 0L
         val changes = MutableStateFlow(0)
         var authority = true
         var serviceAccepted = true
@@ -54,7 +66,7 @@ class ChannelRuntimeControllerBindingTest {
                 override fun listen(events: SessionPlayer.Events) { this@Fixture.events = events }
                 override fun release() { releases++ }
             }
-        }, requestService = { serviceAccepted })
+        }, requestService = { serviceAccepted }, clock = { test.testScheduler.currentTime + slept })
         val acknowledgements = mutableListOf<ChannelMutation>()
         val rejectedLoads = mutableListOf<ChannelPlaybackContext>()
         val binding = ChannelRuntimeControllerBinding(host, transportPort(transport), store, owner, { authority }, changes,
@@ -113,7 +125,7 @@ class ChannelRuntimeControllerBindingTest {
             override suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue> {
                 delegate.mutations += mutation
                 beforeMutation(mutation)?.let { return it }
-                val response = if (advanceAtEof && mutation.commandKind in setOf("advance", "complete_item")) {
+                val response = if (advanceAtEof && mutation.commandKind in setOf("advance", "complete_item", "skip_turn", "next_item")) {
                     val revision = mutation.expectedModeRevision!! + 1
                     val generation = mode.generation + 1
                     val nextSession: ChannelSessionDocument
@@ -490,8 +502,12 @@ class ChannelRuntimeControllerBindingTest {
                 runCurrent(); f.events.ended(); runCurrent()
                 val original = f.binding.controller.admittedState().pending!!.mutation
                 assertEquals(original, f.store.records.values.single().mutation)
-                advanceTimeBy(5_001); runCurrent()
+                advanceTimeBy(60_000); runCurrent()
+                assertNotNull("the ended picture stays while the answer may still come", f.host.activeRoute)
+                assertTrue(f.host.awaitsServer.value)
+                advanceTimeBy(65_001); runCurrent()
                 assertNull(f.host.activeRoute)
+                assertFalse(f.host.awaitsServer.value)
                 assertTrue(f.binding.controller.admittedState().sending)
                 assertEquals(original, f.binding.controller.admittedState().pending!!.mutation)
                 assertEquals(original, f.store.records.values.single().mutation)
@@ -509,12 +525,14 @@ class ChannelRuntimeControllerBindingTest {
     }
 
     private fun terminalControlNative(
-        endedAt: (() -> Long)? = null, duration: Long = 1_000L, onSeek: () -> Unit = {}
+        endedAt: (() -> Long)? = null, duration: Long = 1_000L,
+        wanted: java.util.concurrent.atomic.AtomicBoolean? = null, onSeek: () -> Unit = {}
     ): androidx.media3.common.Player {
         var volume = 1f
         val commands = androidx.media3.common.Player.Commands.Builder().addAll(
             androidx.media3.common.Player.COMMAND_GET_VOLUME, androidx.media3.common.Player.COMMAND_SET_VOLUME,
-            androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build()
+            androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+            .addIf(androidx.media3.common.Player.COMMAND_PLAY_PAUSE, wanted != null).build()
         return java.lang.reflect.Proxy.newProxyInstance(androidx.media3.common.Player::class.java.classLoader,
             arrayOf(androidx.media3.common.Player::class.java)) { self, method, args -> when (method.name) {
                 "getApplicationLooper" -> android.os.Looper.getMainLooper()
@@ -525,7 +543,9 @@ class ChannelRuntimeControllerBindingTest {
                 "getPlaybackState" -> if (endedAt != null) androidx.media3.common.Player.STATE_ENDED else androidx.media3.common.Player.STATE_READY
                 "getCurrentPosition" -> endedAt?.invoke() ?: 700L
                 "getDuration", "getBufferedPosition" -> duration
-                "getPlayWhenReady", "isPlaying" -> true
+                "getPlayWhenReady" -> wanted?.get() ?: true
+                "setPlayWhenReady" -> { wanted?.set(args!![0] as Boolean); null }
+                "isPlaying" -> true
                 "seekTo" -> { onSeek(); null }
                 "hashCode" -> System.identityHashCode(self)
                 "equals" -> self === args?.get(0)
@@ -566,7 +586,9 @@ class ChannelRuntimeControllerBindingTest {
                 assertTrue(f.host.localMutationSequence > input)
                 assertTrue(f.host.retainsChannelEnd(execution, end))
                 if (outcome == "deadline") {
-                    advanceTimeBy(5_001); runCurrent()
+                    advanceTimeBy(60_000); runCurrent()
+                    assertTrue(f.host.retainsChannelEnd(execution, end))
+                    advanceTimeBy(65_001); runCurrent()
                     assertNull(f.host.activeRoute)
                     assertEquals(original, f.store.records.values.single().mutation)
                 }
@@ -1237,6 +1259,321 @@ class ChannelRuntimeControllerBindingTest {
             assertNull(f.binding.controller.admittedState().pending)
             assertEquals(4, f.acknowledgements.size)
             assertEquals(0, f.ordinary)
+        } finally { f.close() }
+    }
+
+    /**
+     * A channel that plays from a server which is away for as long as [down] says, and [noticedMs] after the question at the
+     * soonest. Every wait takes simulated time.
+     */
+    private fun TestScope.playingWhile(native: androidx.media3.common.Player? = null, noticedMs: Long = 0, down: () -> Boolean): Fixture {
+        val f = Fixture(this, StandardTestDispatcher(testScheduler), native = native, transportPort = { fake ->
+            // The gateway in front of the server answers in its place.
+            val server = playbackTransport(true, fake, advanceAtEof = true) {
+                if (!down()) null else {
+                    delay(noticedMs)
+                    ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", 502, ChannelDelivery.Uncertain, it.operationId))
+                }
+            }
+            object : ChannelTransport by server {
+                override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) =
+                    if (down()) ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.ReadOnly))
+                    else server.mode(binding, negotiation)
+            }
+        })
+        f.binding.controller.bind(channelBinding()); runCurrent()
+        f.binding.controller.open(CH_CHANNEL); runCurrent()
+        assertTrue(f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))); runCurrent()
+        assertEquals(1, f.preparations)
+        return f
+    }
+
+    @Test fun anItemThatEndsWhileTheServerRestartsIsFollowedByTheNextOne() = runTest(dispatcher) {
+        var down = false
+        val f = playingWhile { down }
+        try {
+            down = true
+            f.position = f.duration
+            f.events.ended(); runCurrent(); advanceTimeBy(60_000); runCurrent()
+            assertTrue("the ended picture stays", f.host.context is ChannelExecutionContext)
+            assertTrue(f.host.awaitsServer.value)
+            assertNull(f.host.channelStatus.value?.problem)
+            assertEquals(1, f.preparations)
+            down = false; advanceTimeBy(5_001); runCurrent()
+            assertEquals(2, f.preparations)
+            assertFalse(f.host.awaitsServer.value)
+            val end = f.transport.mutations.filter { it.commandKind == "complete_item" }.map { it.operationId }.distinct().single()
+            assertEquals(end, ((f.host.context as ChannelExecutionContext).channel as ChannelPlaybackContext.Personal).ticket.viewing_binding.viewing_id)
+        } finally { f.close() }
+    }
+
+    /** The last place was just on its way, over a connection that takes long to notice. The end comes only after it. */
+    @Test fun anEndBehindAPlaceThatNobodyAnswersIsFollowedByTheNextItemToo() = runTest(dispatcher) {
+        var down = false
+        val f = playingWhile(noticedMs = 30_000) { down }
+        try {
+            down = true; advanceTimeBy(10_001); runCurrent()
+            assertEquals(listOf("resume", "checkpoint"), f.kinds())
+            f.position = f.duration
+            f.events.ended(); runCurrent(); advanceTimeBy(29_000); runCurrent()
+            assertEquals(listOf("resume", "checkpoint"), f.kinds())
+            assertTrue("the ended picture stays", f.host.context is ChannelExecutionContext)
+            advanceTimeBy(40_000); runCurrent()
+            assertTrue(f.host.context is ChannelExecutionContext)
+            assertTrue(f.host.awaitsServer.value)
+            assertEquals("complete_item", f.kinds().last())
+            down = false; advanceTimeBy(35_001); runCurrent()
+            assertEquals(2, f.preparations)
+            assertFalse(f.host.awaitsServer.value)
+        } finally { f.close() }
+    }
+
+    @Test fun anItemThatEndsLeavesTheScreenOnceTheServerStaysAway() = runTest(dispatcher) {
+        var down = false
+        val f = playingWhile { down }
+        try {
+            down = true
+            f.position = f.duration
+            f.events.ended(); runCurrent(); advanceTimeBy(115_000); runCurrent()
+            assertTrue(f.host.context is ChannelExecutionContext)
+            advanceTimeBy(20_000); runCurrent()
+            assertNull(f.host.activeRoute)
+            assertFalse(f.host.awaitsServer.value)
+            assertNotNull("it can still be sent by hand", f.binding.controller.admittedState().pending)
+            assertEquals(1, f.preparations)
+        } finally { f.close() }
+    }
+
+    /** Nothing plays between two items, so Pause and Play are about the one that comes. */
+    @Test fun aPauseBetweenTwoItemsHoldsTheNextOne() = runTest(dispatcher) {
+        for (last in listOf("Pause", "no headphones", "Play again")) {
+            var down = false
+            val wanted = java.util.concurrent.atomic.AtomicBoolean(true)
+            val f = playingWhile(terminalControlNative(wanted = wanted)) { down }
+            try {
+                down = true
+                f.position = f.duration
+                f.events.ended(); runCurrent(); advanceTimeBy(20_000); runCurrent()
+                if (last == "no headphones") { wanted.set(false); f.events.systemPaused() } // the player has stopped by itself
+                else assertTrue(last, f.host.dispatchControl(PlaybackControl.SetPlaying(false)))
+                if (last == "Play again") assertTrue(f.host.dispatchControl(PlaybackControl.SetPlaying(true)))
+                runCurrent()
+                assertTrue("the ended picture stays", f.host.context is ChannelExecutionContext)
+                assertTrue(f.host.awaitsServer.value)
+                down = false; advanceTimeBy(5_001); runCurrent()
+                assertEquals(last, 2, f.preparations)
+                assertEquals(last, last == "Play again", f.preparedStates.last().playWhenReady)
+                assertEquals("the server hears of the end only", setOf("resume", "complete_item"), f.kinds().toSet())
+            } finally { f.close() }
+        }
+    }
+
+    /** Next stops what plays until the server answers. By then the viewer may want silence, or not any more. */
+    @Test fun aNextThatWaitsBeginsAsItWasLastWanted() = runTest(dispatcher) {
+        for (last in listOf("nothing", "Pause", "no headphones", "Play again")) {
+            var down = false
+            val wanted = java.util.concurrent.atomic.AtomicBoolean(true)
+            val f = playingWhile(terminalControlNative(wanted = wanted)) { down }
+            try {
+                f.host.hush() // Before that somebody had wanted silence, and then Next.
+                down = true
+                val playing = (f.host.context as ChannelExecutionContext).channel
+                val next = async { f.binding.nextTurn(playing) }; runCurrent(); advanceTimeBy(20_000); runCurrent()
+                assertFalse(next.isCompleted)
+                assertFalse("what plays stands still for it", wanted.get())
+                assertTrue(f.host.awaitsServer.value)
+                // The player stands still already, so only the host hears of the headphones.
+                if (last == "no headphones") f.host.hush()
+                else if (last != "nothing") assertTrue(last, f.host.dispatchControl(PlaybackControl.SetPlaying(false)))
+                if (last == "Play again") assertTrue(f.host.dispatchControl(PlaybackControl.SetPlaying(true)))
+                runCurrent()
+                down = false; advanceTimeBy(5_001); runCurrent()
+                assertTrue(next.await() is ApiResult.Success)
+                assertEquals(last, 2, f.preparations)
+                assertEquals(last, last == "nothing" || last == "Play again", f.preparedStates.last().playWhenReady)
+                assertNull(last, f.host.channelStatus.value?.problem)
+                assertEquals("the server hears of Next only", setOf("resume", "skip_turn"), f.kinds().toSet())
+            } finally { f.close() }
+        }
+    }
+
+    /** The server has answered, and the next item still has to be looked up. Headphones can come off then as well. */
+    @Test fun anItemThatIsStillLookedUpBeginsAsItWasLastWanted() = runTest(dispatcher) {
+        for (gone in listOf(false, true)) {
+            val f = playingWhile { false }
+            try {
+                val details = CompletableDeferred<Unit>()
+                f.routeReady = false
+                f.resolveColdRoute = { details.await(); f.routeReady = true; true }
+                f.position = f.duration
+                f.events.ended(); runCurrent()
+                assertEquals("resume, complete_item", f.kinds().joinToString())
+                assertEquals(1, f.preparations)
+                if (gone) f.host.hush()
+                details.complete(Unit); runCurrent()
+                assertEquals(2, f.preparations)
+                assertEquals(!gone, f.preparedStates.last().playWhenReady)
+            } finally { f.close() }
+        }
+    }
+
+    /** The server answers once something wakes the device. Nobody sits in front of it any more, so no sound begins. */
+    @Test fun whatFollowsAfterTheDeviceSleptBeginsPaused() = runTest(dispatcher) {
+        for (slept in listOf(0L, 3_600_000L)) {
+            var down = false
+            val f = playingWhile { down }
+            try {
+                down = true
+                f.position = f.duration
+                f.events.ended(); runCurrent(); advanceTimeBy(20_000); runCurrent()
+                f.slept = slept
+                down = false; advanceTimeBy(5_001); runCurrent()
+                assertEquals(2, f.preparations)
+                assertEquals(slept == 0L, f.preparedStates.last().playWhenReady)
+            } finally { f.close() }
+        }
+    }
+
+    /** Somebody may have gone by then, so the server's return begins nothing. Retry does, and aloud: they just asked for it. */
+    @Test fun aNextThatWasGivenUpBeginsOnceSomebodyAsksAgain() = runTest(dispatcher) {
+        var down = false
+        val f = playingWhile(terminalControlNative(wanted = java.util.concurrent.atomic.AtomicBoolean(true))) { down }
+        try {
+            down = true
+            val playing = (f.host.context as ChannelExecutionContext).channel
+            val next = async { f.binding.nextTurn(playing) }; runCurrent(); advanceTimeBy(125_000); runCurrent()
+            assertFalse(next.await() is ApiResult.Success)
+            f.host.hush()
+            down = false; f.binding.controller.restored(); runCurrent(); advanceTimeBy(5_001); runCurrent()
+            assertEquals(1, f.preparations)
+            val shown = requireNotNull(f.host.channelStatus.value)
+            assertNotNull(shown.problem)
+            f.host.retryChannel(shown); runCurrent()
+            assertEquals(2, f.preparations)
+            assertTrue(f.preparedStates.last().playWhenReady)
+            assertNull(f.host.channelStatus.value?.problem)
+        } finally { f.close() }
+    }
+
+    /** Somebody leaves while the server is away. It hears of that, and of the last place, once it is back. */
+    @Test fun aChannelLeftDuringARestartIsClosedOnceTheServerIsBack() = runTest(dispatcher) {
+        var down = false
+        val f = playingWhile { down }
+        try {
+            down = true; f.position = 800
+            f.host.finish(); runCurrent(); advanceTimeBy(60_000); runCurrent()
+            assertNull(f.host.context)
+            assertFalse(f.kinds().contains("exit"))
+            assertFalse("nothing here waits to play", f.host.awaitsServer.value)
+            down = false; advanceTimeBy(5_001); runCurrent()
+            assertNull(f.binding.controller.admittedState().mode!!.active_channel_id)
+            val exits = f.transport.mutations.filter { it.commandKind == "exit" }
+            val exit = channelJson.decodeFromString<PersonalCommandRequest>(exits.single().body).command as PersonalCommand.Exit
+            assertEquals(800L, exit.observation?.position_ms)
+            advanceTimeBy(60_000); runCurrent()
+            assertEquals(1, f.kinds().count { it == "exit" })
+        } finally { f.close() }
+    }
+
+    /** Films and episodes on the same screen. [begun] hears of each one that is about to begin, and nothing more comes of it. */
+    private fun TestScope.titles(f: Fixture, begun: () -> Unit): AndroidOrdinaryPlaybackRoot {
+        val content = channelBinding()
+        val endpoint = rxEndpoint().copy(serverOrigin = content.origin, serverId = WireUuid(content.route.identity.serverId),
+            accountId = WireUuid(content.route.identity.accountId), clientDeviceId = WireUuid(content.deviceId))
+        val device = AuthenticatedDeviceIdentity(content.origin, endpoint.accountId.value, "login", content.route.sessionKey,
+            endpoint.serverAuthSessionId.value, endpoint.deviceSessionId.value, endpoint.clientDeviceId.value)
+        val authority = OrdinaryRootAuthority(device, content, OrdinaryHttpBinding(endpoint, { true }) { error("Nothing is sent") }, endpoint)
+        return AndroidOrdinaryPlaybackRoot(f.host, f.binding.controller, f.owner, f.changes,
+            OrdinaryViewingFileStore({ begun(); error("Nothing is kept") }, StandardTestDispatcher(testScheduler)),
+            okhttp3.OkHttpClient(), { authority }, { true }, { _, _, _ -> true }, { _, _, _ -> error("Nothing is prepared") }, {},
+            { PlaybackAdmission.Ready(Unit) })
+    }
+    private fun film(id: Int) = PlaybackRouteContract(rxId(id).value, rxId(10).value, BrowseMediaType.Movie, 0.0, false, "source")
+
+    /** The server hears of the channel's end first. While it is away, both wait for it. */
+    @Test fun aFilmChosenInAChannelBeginsOnceTheServerIsBack() = runTest(dispatcher) {
+        for (back in listOf(true, false)) {
+            var down = false; var begun = 0
+            val f = playingWhile { down }
+            try {
+                val titles = titles(f) { begun++ }
+                val heard = mutableListOf<OrdinaryLaunchResult>()
+                down = true
+                assertTrue(titles.request(film(221), callerCurrent = { true }) { heard += it })
+                runCurrent(); assertNull("the channel has left the screen", f.host.context)
+                advanceTimeBy(2_900); runCurrent()
+                assertFalse("an answer may take this long", f.host.awaitsServer.value)
+                assertFalse(titles.request(film(222), callerCurrent = { true }) { fail("The first one is about to begin") })
+                advanceTimeBy(57_000); runCurrent()
+                assertTrue(f.host.awaitsServer.value)
+                if (back) {
+                    down = false; advanceTimeBy(5_001); runCurrent()
+                    assertNull(f.binding.controller.admittedState().mode!!.active_channel_id)
+                    assertEquals(1, f.kinds().count { it == "exit" })
+                } else {
+                    advanceTimeBy(60_000); runCurrent(); assertTrue(heard.isEmpty())
+                    advanceTimeBy(1_200); runCurrent()
+                    assertEquals(listOf(OrdinaryLaunchResult.Unavailable(admission = AdmissionFailure.ChannelExitUnconfirmed)), heard)
+                }
+                assertEquals(if (back) 1 else 0, begun)
+                assertFalse(f.host.awaitsServer.value)
+            } finally { f.close() }
+        }
+    }
+
+    /** Nobody is shown that a film waits which they do not want any more. The channel closes all the same. */
+    @Test fun aFilmThatNobodyWantsAnyMoreWaitsNoLongerForTheChannelToClose() = runTest(dispatcher) {
+        var down = false; var begun = 0; var wanted = true
+        val f = playingWhile { down }
+        try {
+            val titles = titles(f) { begun++ }
+            down = true
+            assertTrue(titles.request(film(221), callerCurrent = { wanted }) { fail("Nobody is there to hear it") })
+            runCurrent(); advanceTimeBy(10_000); runCurrent()
+            assertTrue(f.host.awaitsServer.value)
+            wanted = false; advanceTimeBy(1_001); runCurrent()
+            assertFalse(f.host.awaitsServer.value)
+            down = false; advanceTimeBy(5_001); runCurrent()
+            assertNull(f.binding.controller.admittedState().mode!!.active_channel_id)
+            assertEquals(0, begun)
+        } finally { f.close() }
+    }
+
+    /** As with any other start that waits: the last choice counts. */
+    @Test fun anotherChoiceReplacesTheFilmThatWaitsForTheChannelToClose() = runTest(dispatcher) {
+        var down = false; var begun = 0
+        val f = playingWhile { down }
+        try {
+            val titles = titles(f) { begun++ }
+            down = true
+            assertTrue(titles.request(film(221), callerCurrent = { true }) { fail("Nobody waits for this one any more") })
+            runCurrent(); advanceTimeBy(10_000); runCurrent()
+            assertTrue(f.host.awaitsServer.value); assertEquals(0, begun)
+            val heard = mutableListOf<OrdinaryLaunchResult>()
+            assertTrue(titles.request(film(222), callerCurrent = { true }) { heard += it })
+            runCurrent()
+            assertEquals(1, begun); assertEquals(1, heard.size)
+            assertFalse(f.host.awaitsServer.value)
+            down = false; advanceTimeBy(5_001); runCurrent()
+            assertEquals("the server hears of the channel's end all the same", 1, f.kinds().count { it == "exit" })
+            assertNull(f.binding.controller.admittedState().mode!!.active_channel_id)
+            assertEquals(1, begun)
+        } finally { f.close() }
+    }
+
+    /** A place that could not be saved leads to a read that fails as well. The picture goes on, so nothing is said. */
+    @Test fun whatPlaysOnThroughARestartReportsNoProblem() = runTest(dispatcher) {
+        var down = false
+        val f = playingWhile { down }
+        try {
+            down = true; advanceTimeBy(10_001); runCurrent()
+            assertTrue("the board could not be read", f.binding.controller.admittedState().failure!!.isAbsence)
+            assertNull(f.host.channelStatus.value?.problem)
+            assertFalse(f.host.awaitsServer.value)
+            down = false; f.binding.controller.restored(); runCurrent()
+            assertNull(f.binding.controller.admittedState().failure)
+            assertNull(f.host.channelStatus.value?.problem)
+            assertEquals(1, f.preparations)
         } finally { f.close() }
     }
 

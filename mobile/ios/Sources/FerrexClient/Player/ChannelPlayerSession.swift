@@ -10,9 +10,12 @@ protocol ChannelEngine: AnyObject {
     func resolveLibrary(_ session: ChannelPlayerSession, item: ContentId, position: UInt64, launch: UUID) async throws -> CatalogBrowser
     func resumeConfirmed(_ session: ChannelPlayerSession)
     func channelFinished(_ session: ChannelPlayerSession, failure: String?)
+    /// The channel waits for the server: find out now whether it is back.
+    func lookForServer()
 }
 
 extension ChannelEngine {
+    func lookForServer() {}
     func resolveLibrary(_ session: ChannelPlayerSession, item: ContentId, position: UInt64, launch: UUID) async throws -> CatalogBrowser {
         throw ChannelDeliveryError.changed
     }
@@ -38,13 +41,23 @@ final class ChannelPlayerSession {
         library?.close()
         library = nil
     }
+    /// What the library plays in this slot, and from where.
+    @ObservationIgnored private var libraryTitle: (item: ContentId, startMS: UInt64)?
+    /// It was lost, and is opened once more before anything else happens.
+    @ObservationIgnored private var reopens = false
+    @ObservationIgnored private var losses: [ContinuousClock.Instant] = []
     private(set) var changing = true
+    /// It goes on only with the answer of a server that is away.
+    private(set) var awaitsServer = false
     private(set) var done = false
     private var closing = false
     private var requestActive = false
     private var shouldResume = false
     private var pauseRequested = false
     private var queued: ChannelControl?
+    /// Nobody has answered this one yet. It goes first, before anything else is sent.
+    private var unanswered: ChannelControl?
+    @ObservationIgnored private let patience: PlayerController.Patience
     @ObservationIgnored private var last: NativeChannelPosition?
     private var sequence: UInt64 = 0
     private var engine: UInt64 = 0
@@ -52,7 +65,9 @@ final class ChannelPlayerSession {
     private var lastPosition: UInt64?
     private var loadError: String?
 
-    init(title: String, caller: CallerToken, port: any ChannelPlaybackPort, player: any ChannelEngine) {
+    init(title: String, caller: CallerToken, port: any ChannelPlaybackPort, player: any ChannelEngine,
+         patience: PlayerController.Patience = .init()) {
+        self.patience = patience
         self.title = title
         self.caller = caller
         self.port = port
@@ -128,10 +143,13 @@ final class ChannelPlayerSession {
         }
     }
 
-    func navigate(_ action: ChannelControl, position: NativeChannelPosition?) {
-        guard allows(action) else { return }
+    @discardableResult
+    func navigate(_ action: ChannelControl, position: NativeChannelPosition?) -> Bool {
+        guard allows(action) else { return false }
         remember(position)
+        stopLibrary()
         submit(action)
+        return true
     }
 
     func ended(_ position: NativeChannelPosition?) {
@@ -142,12 +160,33 @@ final class ChannelPlayerSession {
             return
         }
         remember(position)
+        stopLibrary()
         submit(.ended)
+    }
+
+    /// A title from the library stops within seconds once nobody confirms any more that it may play. It keeps its slot,
+    /// and goes on from where it was when the server is back. If it may not play, that answer comes to its opening.
+    func lost(_ position: NativeChannelPosition?, now: ContinuousClock.Instant = .now) {
+        remember(position)
+        guard !closing, !done, library != nil, let title = libraryTitle else { return }
+        stopLibrary()
+        losses.removeAll { $0.duration(to: now) > .seconds(60) }
+        guard losses.count < 3 else { return failed(nil, interrupted: true) }
+        losses.append(now)
+        var start = last?.positionMS ?? title.startMS
+        // An end that could not be saved comes once more, after the last seconds before it.
+        if let duration = last?.durationMS { start = min(start, duration > 5_000 ? duration - 5_000 : 0) }
+        libraryTitle = (title.item, start)
+        reopens = true
+        changing = true
+        if !requestActive { reopen() }
     }
 
     func failed(_ position: NativeChannelPosition?, interrupted: Bool = false, saying reason: String? = nil) {
         remember(position)
         guard !closing, !done else { return }
+        // The server has been away for a while already, and so the title is not to blame.
+        if unanswered != nil { return self.interrupted() }
         loadError = reason ?? (interrupted
             ? "Playback stopped before the end. Retry this title in Channels."
             : "This programme couldn’t play. Refresh Channels to check availability.")
@@ -198,18 +237,55 @@ final class ChannelPlayerSession {
             return
         }
         requestActive = true
-        let value = sample(for: action)
+        guard let unanswered else { return send(action, sample: sample(for: action)) }
+        if action != .checkpoint { queued = action }
+        lastSent = .now
+        send(unanswered, sample: nil)
+    }
+
+    private func send(_ action: ChannelControl, sample: ChannelSample?) {
+        let repeated = unanswered != nil
         Task { @MainActor in
             do {
-                let receipt = try await port.control(action, sample: value)
+                // A title that did not play while the server was away may play once it is back. Nobody tells the server
+                // then that it is broken.
+                let receipt = try await outlast(while: { awaited && action != .loadFailed && queued != .loadFailed }) { again in
+                    try await again || repeated ? port.again() : port.control(action, sample: sample)
+                }
+                unanswered = nil
                 await accepted(receipt, for: action)
+            } catch ChannelDeliveryError.away where !awaited {
+                // What plays goes on without it, and the next report sends it again.
+                unanswered = action
+                requestActive = false
             } catch {
                 interrupted()
             }
         }
     }
 
+    /// Somebody waits for the answer, other than to a place that is only saved along the way.
+    private var awaited: Bool { changing || closing || queued != nil }
+
+    /// Asks a server that is away again for as long as its answer is needed. One that restarts is back within a minute or so.
+    private func outlast<Answer>(while needed: @MainActor () -> Bool,
+                                 _ ask: @MainActor (_ again: Bool) async throws -> Answer) async throws -> Answer {
+        var absence = PlayerController.Absence()
+        defer { if awaitsServer { awaitsServer = false } }
+        while true {
+            do {
+                return try await ask(absence.tries > 0)
+            } catch ChannelDeliveryError.away {
+                guard !done, needed(), let pause = absence.pause(patience) else { throw ChannelDeliveryError.away }
+                if !awaitsServer { awaitsServer = true }
+                player?.lookForServer()
+                try await Task.sleep(for: pause)
+            }
+        }
+    }
+
     private func accepted(_ receipt: ChannelPlaybackView, for action: ChannelControl?) async {
+        guard !done else { return }
         view = receipt
         lineupRevision = port.lineupRevision
         if action == .exit { complete(); return }
@@ -221,6 +297,8 @@ final class ChannelPlayerSession {
         if let item = receipt.load {
             // Neither a position nor a queued control belongs to the new occurrence.
             stopLibrary()
+            libraryTitle = nil
+            losses = []
             queued = nil
             launch = nil
             last = nil
@@ -231,7 +309,7 @@ final class ChannelPlayerSession {
             sequence = 0
             if closing { requestActive = false; release(); return }
             do {
-                let (subject, name) = try await port.resolve(item)
+                let (subject, name) = try await outlast(while: { !closing }) { _ in try await port.resolve(item) }
                 requestActive = false
                 guard !closing, let player else { release(); return }
                 launch = UUID()
@@ -241,30 +319,16 @@ final class ChannelPlayerSession {
                                                 subject: subject, start: .at(seconds: Double(receipt.startMs) / 1_000),
                                                 mpv: false, caller: caller, title: name)
                 player.playConfirmed(self, request: request)
-            } catch {
-                if !closing, !done, receipt.session.kind == .finite, let player {
-                    let id = UUID()
-                    launch = id
-                    if let browser = try? await player.resolveLibrary(self, item: item, position: receipt.startMs, launch: id) {
-                        guard acceptsLibrary(id), let video = browser.screen.playback else {
-                            browser.close()
-                            requestActive = false
-                            if closing { release() }
-                            return
-                        }
-                        requestActive = false
-                        engine = UInt64.random(in: 1...UInt64(Int64.max))
-                        changing = false
-                        video.channelSession = self
-                        library = browser
-                        return
-                    }
-                    launch = nil
-                }
+            } catch ChannelDeliveryError.away {
                 requestActive = false
-                if closing { release(); return }
-                loadError = "This programme is no longer available. Refresh Channels to check the lineup."
-                submit(.loadFailed)
+                if closing { release() } else { interrupted() }
+            } catch {
+                guard !closing, !done, receipt.session.kind == .finite else { unavailable(); return }
+                let id = UUID()
+                launch = id
+                engine = UInt64.random(in: 1...UInt64(Int64.max))
+                libraryTitle = (item, receipt.startMs)
+                _ = await openLibrary(id)
             }
             return
         }
@@ -275,6 +339,7 @@ final class ChannelPlayerSession {
             submit(queued)
             return
         }
+        if reopens { reopen(); return }
         switch action {
         case .checkpoint, .pause:
             changing = false
@@ -294,7 +359,61 @@ final class ChannelPlayerSession {
         }
     }
 
-    private func interrupted() {
+    /// Opens the library's title of this slot, for the first time or once more.
+    private func openLibrary(_ id: UUID) async -> CatalogPlayer? {
+        guard let title = libraryTitle else { return nil }
+        let browser: CatalogBrowser
+        do {
+            browser = try await outlast(while: { !closing }) { _ in
+                guard let player else { throw ChannelDeliveryError.changed }
+                return try await player.resolveLibrary(self, item: title.item, position: title.startMS, launch: id)
+            }
+        } catch ChannelDeliveryError.away where !closing {
+            interrupted()
+            return nil
+        } catch {
+            unavailable()
+            return nil
+        }
+        guard acceptsLibrary(id), let video = browser.screen.playback else {
+            browser.close()
+            unavailable()
+            return nil
+        }
+        requestActive = false
+        changing = false
+        video.channelSession = self
+        library = browser
+        return video
+    }
+
+    private func reopen() {
+        reopens = false
+        guard let launch else { return }
+        requestActive = true
+        Task { @MainActor in
+            guard let video = await openLibrary(launch) else { return }
+            // Whoever paused it finds it paused, and the server hears of it if it has not yet.
+            if pauseRequested || view?.session.phase == .paused { video.pause() }
+            if pauseRequested { paused(last) }
+            else if shouldResume {
+                shouldResume = false
+                resume()
+            }
+        }
+    }
+
+    /// Neither the player nor the library has this title.
+    private func unavailable() {
+        requestActive = false
+        if closing { release(); return }
+        launch = nil
+        loadError = "This programme is no longer available. Refresh Channels to check the lineup."
+        submit(.loadFailed)
+    }
+
+    /// Nobody knows how far the server has followed. It is asked again from the guide.
+    func interrupted() {
         loadError = "Playback couldn’t be confirmed. Refresh Channels to check your saved position."
         complete(uncertain: true)
     }

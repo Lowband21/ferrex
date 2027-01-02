@@ -36,6 +36,7 @@ public final class LiveSessionRuntime: SessionRuntime, SessionDeviceSignIn {
 
     public var state: NativeSessionState { owner.session.state }
     public var view: ConnectionView? { owner.session.view }
+    public var restorations: UInt64 { owner.session.restorations }
     public var onChange: (@MainActor () -> Void)? {
         get { owner.onChange }
         set { owner.onChange = newValue }

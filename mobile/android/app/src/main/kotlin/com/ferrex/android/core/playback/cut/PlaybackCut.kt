@@ -214,7 +214,11 @@ internal class PlaybackCut(
         if (stops) stopAfter = end.route.logicalMediaId
         val about = if (admitted(end.launch)) host.queueBinding?.ending(end.route) else null
         val seen = sitting(end.launch).apply { over = true }
-        if (about == null) return
+        val next = about?.following as? Following.Episode
+        // Whoever pressed Next before the end has chosen already, and can still think better of it.
+        val asked = host.queueBinding?.asked
+        // Nothing here could tell of any other title that is on its way.
+        if (about == null || asked != null && asked.logicalMediaId != next?.route?.logicalMediaId) return
         seen.runs.observe(end.positionMs, clock(), host.partySpeed())
         val duration = end.durationMs.takeIf { it > 0 } ?: end.positionMs
         val moments = seen.reel.moments(seen.runs, duration).map { CutMoment(it.atMs, excerptMs(it.atMs, duration), it.picture) }
@@ -222,8 +226,9 @@ internal class PlaybackCut(
         ending = CutEnding(end.launch, end.route, about, duration, moments,
             ChosenTracks(host.trackIntent, host.player?.trackSelectionParameters, order?.dialogue), host.login(), order, host.playsOwnFile)
         chosen = moments.lastIndex.coerceAtLeast(0)
-        val next = about.following as? Following.Episode
-        way = if (next != null && !next.waits && !stops) Way.ByItself else Way.Waits
+        way = if (asked != null) Way.Asked else if (next != null && !next.waits && !stops) Way.ByItself else Way.Waits
+        wanted = asked
+        expected = asked
         stage = CutStage.Black
         // Somebody may still be winding forward.
         changedAtMs = clock()
@@ -431,6 +436,7 @@ internal class PlaybackCut(
         val opening = following
         way = Way.Waits
         wanted = null
+        host.awaitServer(false)
         settle(past)
         // It was on its way already, and nobody has seen anything of it.
         if (opening != null && host.launchId == opening) host.finish(opening, rest = true)

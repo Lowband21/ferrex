@@ -72,4 +72,26 @@ class OrdinaryViewingHttpTransportTest {
         } finally { server.shutdown() }
     }
 
+    /** A gateway answers for a server that restarts, and knows nothing of the request. What the server says itself is signed. */
+    @Test fun onlyWhatTheServerSaysItselfIsAnAnswer() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            val scope = rxEndpoint().copy(serverOrigin = origin)
+            val client = OrdinaryViewingHttpTransport(scope, OrdinaryHttpBinding(scope, { true }) { path -> okhttp3.Request.Builder().url(origin + path) }, OkHttpClient())
+            val media = (rxContext() as PlaybackContext.Ordinary).binding.mediaId
+            val body = connectedJson.encodeToString(BeginOrdinaryViewingRequest(StartIntent.Resume, rxId(20), media, null))
+            suspend fun answer(status: Int, signed: Boolean): OrdinaryHttpResult.Failure {
+                server.enqueue(MockResponse().setResponseCode(status).apply { if (signed) setHeader("X-Ferrex-Boot", "run") })
+                return client.begin(body) as OrdinaryHttpResult.Failure
+            }
+            for (status in 502..504) {
+                assertEquals(OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, status, absent = true), answer(status, signed = false))
+                assertFalse("$status", answer(status, signed = true).absent)
+            }
+            for (status in listOf(401, 409, 429, 500)) assertFalse("$status", answer(status, signed = false).absent)
+            server.shutdown()
+            assertEquals(OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, absent = true), client.begin(body))
+        } finally { server.shutdown() }
+    }
 }

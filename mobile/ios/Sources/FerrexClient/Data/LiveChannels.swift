@@ -73,6 +73,8 @@ enum ChannelDeliveryError: Error {
     case changed
     case uncertain
     case refused
+    /// Nobody answered. The server is away, and will be back.
+    case away
 }
 
 extension ChannelCard {

@@ -6,6 +6,7 @@ import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.library.*
+import com.ferrex.android.ui.components.RereadAfterOutage
 import com.ferrex.android.ui.home.PhoneBrowseQueryBinding
 import com.ferrex.android.ui.home.rememberPhoneBrowseQuery
 import kotlinx.coroutines.CoroutineStart
@@ -124,6 +125,7 @@ internal fun rememberPhoneCollectionLibrary(
         if(!sameDefinition || !sameReceipt || retained.draftNeedsReload) controller.open(collectionId)?.join()
         if (receipt != null && controller.state.value.binding == binding) liveConfirmed(collectionId)
     }
+    RereadAfterOutage { if (collectionId != null && definition == null && state.readNotice != null) controller?.open(collectionId) }
     val query = key("collection-library-query", binding, view?.viewportKey, view?.definitionRevision) {
         var encodedSelection by rememberSaveable { mutableStateOf<String?>(null) }
         val selection = encodedSelection?.let(::decodeCollectionSelection) ?: view?.query?.let { LibraryBrowseSelection(applied = it, draft = it) } ?: LibraryBrowseSelection()

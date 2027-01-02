@@ -142,6 +142,10 @@ public final class AccountSettingsModel {
     public private(set) var overview: AccountOverviewState = .idle
     /// The last refresh failed while a loaded overview stays on screen.
     public private(set) var overviewRefreshFailed = false
+    /// The last read of the overview got no usable answer. A refusal is one.
+    @ObservationIgnored private var overviewUnread = false
+    /// The subtitle preference is not known since its last request failed.
+    @ObservationIgnored private var subtitlesUnread = false
     public private(set) var subtitles = SubtitlePreferenceState()
     public private(set) var diagnosticsPanel = DiagnosticsPanelState()
     public private(set) var diagnosticsRecorded: DiagnosticsRecordedSummary?
@@ -347,11 +351,21 @@ public final class AccountSettingsModel {
         server = nil
         overview = .idle
         overviewRefreshFailed = false
+        overviewUnread = false
         subtitles = SubtitlePreferenceState()
+        subtitlesUnread = false
         confirmation = nil
     }
 
+    /// The server is back in the same session: what its last read left
+    /// unanswered is read again. A choice that was not saved is not sent again.
+    func restored() async {
+        if overviewUnread { await loadOverview() }
+        if subtitlesUnread { await loadSubtitleMode() }
+    }
+
     public func loadOverview() async {
+        overviewUnread = false
         overviewRequest &+= 1
         let request = overviewRequest
         guard let scope = accountBinding else {
@@ -377,6 +391,7 @@ public final class AccountSettingsModel {
             guard scope == accountBinding, request == overviewRequest else { return }
             // A failed refresh (offline pull) keeps what loaded, Administration
             // included, and says so; only a first load fails outright.
+            overviewUnread = true
             if case .loaded = overview {
                 overviewRefreshFailed = true
             } else {
@@ -396,6 +411,7 @@ public final class AccountSettingsModel {
         let request = subtitleRequest
         subtitles.pending = true
         subtitles.message = nil
+        subtitlesUnread = false
         defer { if scope == accountBinding, request == subtitleRequest { subtitles.pending = false } }
         do {
             let mode = try await account.subtitleMode()
@@ -412,6 +428,7 @@ public final class AccountSettingsModel {
         } catch {
             guard scope == accountBinding, request == subtitleRequest else { return }
             subtitles.message = "Could not load subtitle preferences."
+            subtitlesUnread = error as? AccountServiceError != .denied
         }
     }
 
@@ -437,6 +454,7 @@ public final class AccountSettingsModel {
             guard scope == accountBinding, request == subtitleRequest else { return }
             subtitles.mode = nil
             subtitles.message = "Could not save subtitle preferences. Refresh to check."
+            subtitlesUnread = error as? AccountServiceError != .denied
         }
     }
 

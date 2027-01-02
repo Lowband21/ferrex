@@ -67,7 +67,7 @@ class PlaybackSessionDispatchTest {
         authority()?.let { targets.retain(it, DetailLoadResult.Movie(source, MovieDetail(movieId, libraryId, "Fixture", null, null,
             null, null, null, null, emptyList(), null, null, null, fileId, null, DetailImageSet()))) }
     }
-    private fun dependencies(scope: CoroutineScope, dispatcher: CoroutineDispatcher): PlaybackSessionDependencies {
+    private fun dependencies(scope: CoroutineScope, dispatcher: CoroutineDispatcher, pauses: List<Long> = emptyList()): PlaybackSessionDependencies {
         val targets = PlaybackTargetAdmission(::authority, { LibraryRepositoryState() }, object : CollectionOccurrenceResolver {
             override suspend fun resolve(authority: CollectionAuthority, id: CollectionMediaId): ApiResult<DetailLoadResult> = error("No metadata IO in dispatch tests")
         })
@@ -75,7 +75,7 @@ class PlaybackSessionDispatchTest {
         retainMetadata(targets)
         // A refusal is reported with the credential it answered; only a current one counts (the host's rule, D6).
         return PlaybackSessionDependencies(sessions, authorities, auth, scope, { credential, status ->
-            if (status in setOf(401, 403) && auth.isCurrent(credential)) invalidated++ }, { committed++ }, dispatcher, { now }, targets)
+            if (status in setOf(401, 403) && auth.isCurrent(credential)) invalidated++ }, { committed++ }, dispatcher, { now }, targets, pauses)
     }
     private fun ticketResponse() = MockResponse().setBody("""{"status":"success","data":{"access_token":"ticket","expires_in":100}}""")
 
@@ -193,6 +193,45 @@ class PlaybackSessionDispatchTest {
             assertTrue(dependencies.bind(route)!!.progress!!.reportProgress(route, 2.0, 100.0) is ApiResult.NetworkError)
             assertEquals(1, server.requestCount)
         } finally { process.cancel() }
+    }
+
+    @Test fun whatFollowsATitleWaitsForAServerThatRestarts() = runBlocking {
+        val process = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val dependencies = dependencies(process, Dispatchers.IO, List(50) { 20L })
+            val advanced = CompletableDeferred<Unit>()
+            dependencies.captureQueueEof = { _, _ ->
+                PlaybackQueueEofCapture(advance = { advanced.complete(Unit) }, failed = { fail("The server came back") }, waits = { true })
+            }
+            val bound = dependencies.bind(route)!!
+            // The report before the end was lost, and then there was nothing but a proxy.
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(MockResponse().setResponseCode(502))
+            server.enqueue(MockResponse().setResponseCode(204))
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(MockResponse().setResponseCode(204))
+            val report = async { bound.progress!!.reportProgress(route, 90.0, 100.0) }
+            withContext(Dispatchers.IO) { assertNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
+            bound.ended(100_000, 100_000)
+            withTimeout(7_000) { advanced.await() }
+            assertTrue(report.await() is ApiResult.Success)
+            val later = List(4) { server.takeRequest().body.readUtf8() }
+            assertEquals("The lost report again, then the end", listOf(later[0], later[0], later[2], later[2]), later)
+            assertTrue(later[2].contains("100.0")); assertFalse(later[0] == later[2])
+            assertEquals(5, server.requestCount)
+        } finally { process.cancel() }
+    }
+
+    @Test fun nobodyHasToLookAtAnEndThatTheServerDoesNotAnswer() = runTest {
+        val dependencies = dependencies(this, Dispatchers.IO, List(50) { 1_000L })
+        var failed = 0
+        dependencies.captureQueueEof = { _, _ -> PlaybackQueueEofCapture(advance = { fail("No receipt"); false }, failed = { failed++ }, waits = { false }) }
+        repeat(60) { server.enqueue(MockResponse().setResponseCode(503)) }
+        dependencies.bind(route)!!.ended(100_000, 100_000)
+        advanceTimeBy(3_100)
+        assertEquals(1, failed)
+        advanceUntilIdle()
+        assertEquals(1, failed)
     }
 
     @Test fun queuedTicketResumeAndProgressCannotBorrowReplacementLoginOrOrigin() = runTest {

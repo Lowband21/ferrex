@@ -2,6 +2,7 @@ package com.ferrex.android.ui.home
 
 import com.ferrex.android.ui.components.FerrexFeedback
 import com.ferrex.android.ui.components.FeedbackKind
+import com.ferrex.android.ui.components.LocalRestorations
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,6 +48,7 @@ import com.ferrex.presentation.ffi.catalogAction
 import com.ferrex.presentation.ffi.dialogueChoices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -166,15 +168,21 @@ internal fun rememberPersonalLibraries(
         }.getOrNull()
     } ?: return null
     DisposableEffect(browser) { onDispose { browser.close() } }
+    val restorations by rememberUpdatedState(LocalRestorations.current)
     LaunchedEffect(browser) {
-        browser.start()
-        while (browser.state.value.controls != null || browser.state.value.browseLibraries.isNotEmpty()) {
-            delay(4_000)
-            val screen = browser.state.value
-            if (!browser.network.current()) { browser.revoke(); break }
-            if (!screen.busy && screen.playback == null && (screen.controls != null || screen.browseLibraries.isNotEmpty())) {
-                browser.act(screen.visit, CatalogCommand.Check)
+        while (true) {
+            val before = restorations
+            browser.start()
+            while (browser.state.value.controls != null || browser.state.value.browseLibraries.isNotEmpty()) {
+                delay(4_000)
+                val screen = browser.state.value
+                if (!browser.network.current()) { browser.revoke(); return@LaunchedEffect }
+                if (!screen.busy && screen.playback == null && (screen.controls != null || screen.browseLibraries.isNotEmpty())) {
+                    browser.act(screen.visit, CatalogCommand.Check)
+                }
             }
+            // Nothing could be read. An outage may be why, so its end is the time to ask again.
+            snapshotFlow { restorations }.first { it != before }
         }
     }
     return key(browser) { rememberLibraryActions(browser, collections) }

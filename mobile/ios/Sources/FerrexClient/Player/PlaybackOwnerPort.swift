@@ -43,6 +43,8 @@ protocol PlaybackOwnerPort: AnyObject {
     func refreshPlaybackSound()
     /// Playback can be admitted now (permits bound to a verified grant, a route).
     var substrateReady: Bool { get }
+    /// Somebody waits for the server: find out now whether it is back, and not when the next check is due.
+    func lookForServer()
     var player: AVPlayer { get }
     var localSurface: UIView { get }
     var localVideoSize: CGSize { get }
@@ -120,6 +122,7 @@ final class LivePlaybackOwner: PlaybackOwnerPort {
         }
     }
     var substrateReady: Bool { owner.playback.substrateReady }
+    func lookForServer() { owner.lookForServer() }
     var player: AVPlayer { owner.player }
     var localSurface: UIView { owner.localSurface }
     var localVideoSize: CGSize { owner.localVideoSize }

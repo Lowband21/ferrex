@@ -88,6 +88,27 @@ private class Inbox {
 
 private val LocalInbox = staticCompositionLocalOf<Inbox?> { null }
 
+/** How often this session's server was away and came back. */
+internal val LocalRestorations = compositionLocalOf { 0L }
+
+/**
+ * Reads again as soon as the server is back: a read that an outage cut short would otherwise leave
+ * its warning until someone pressed Retry. Compose it always and let [read] see whether something is
+ * missing, because a page puts such a warning and its Retry away while the connection is down.
+ */
+@Composable
+internal fun RereadAfterOutage(read: () -> Unit) {
+    val restorations = LocalRestorations.current
+    val current = rememberUpdatedState(read)
+    val seen = remember { longArrayOf(restorations) }
+    LaunchedEffect(restorations) {
+        if (seen[0] != restorations) {
+            seen[0] = restorations
+            current.value()
+        }
+    }
+}
+
 /** A shell with its own remote navigation can keep review in that focus order. */
 @Composable
 internal fun FerrexIssueAccess(content: @Composable (Int, () -> Unit) -> Unit) {
@@ -125,6 +146,7 @@ internal fun FerrexFeedback(
     val report = remember(key, testTag, toastAlignment) {
         Report(key, acknowledged, currentActions, currentDismiss, testTag, toastAlignment)
     }
+    RereadAfterOutage { currentActions.value.firstOrNull { it.rereads && it.enabled }?.onClick?.invoke() }
     if (inbox == null) {
         // Standalone components in previews have no app window host.
         Popup(alignment = toastAlignment) {

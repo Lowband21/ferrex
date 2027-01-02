@@ -349,7 +349,8 @@ class ChannelFeatureAdapterTest {
                 if (request.method == "POST" && path == "/api/v1/channel-mode/commands") {
                     commandEntered.countDown()
                     check(commandRelease.await(5, TimeUnit.SECONDS))
-                    return MockResponse().setResponseCode(503).setBody("""{"error":{"code":"channel_temporarily_unavailable"}}""")
+                    return MockResponse().setResponseCode(503).setHeader("X-Ferrex-Boot", "fixture")
+                        .setBody("""{"error":{"code":"channel_temporarily_unavailable"}}""")
                 }
                 return when (path) {
                     "/api/v1/channels/capabilities" -> channelResponse(channelCapabilities())

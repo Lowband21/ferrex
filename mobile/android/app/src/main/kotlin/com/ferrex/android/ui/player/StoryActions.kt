@@ -37,6 +37,7 @@ import com.ferrex.android.core.playback.StoryMode
 import com.ferrex.android.core.playback.StorySession
 import com.ferrex.android.core.playback.StoryShortcut
 import com.ferrex.android.ui.components.RemoteDialogFocus
+import com.ferrex.android.ui.components.RereadAfterOutage
 import com.ferrex.android.ui.components.storyVisibilityLabel
 
 /** The short replay has no parent menu. A miss stays at the same
@@ -117,6 +118,7 @@ internal fun StoryActions(story: StorySession, tv: Boolean) {
     }
 
     val checking = story.pauseSupported && context == null && token?.failed != true
+    RereadAfterOutage { if (token?.failed == true) story.retryContext() }
     val status = when {
         story.busy -> "Preparing your request…"
         token?.failed == true -> "Couldn’t check this moment. Try an action or check again."

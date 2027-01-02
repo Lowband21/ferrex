@@ -109,6 +109,7 @@ struct ManagementSheet: View {
         .overlay { if privateFolder && phase != .active { Color.black.ignoresSafeArea() } }
         .interactiveDismissDisabled(busy)
         .task { await form.load() }
+        .onServerReturn { if form.scanMessage != nil { Task { await form.checkScans() } } }
         .onDisappear { password = "" }
     }
 

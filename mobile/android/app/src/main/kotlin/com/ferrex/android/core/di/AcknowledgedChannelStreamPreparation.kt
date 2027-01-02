@@ -6,6 +6,7 @@ import com.ferrex.android.core.api.ferrexTransport
 
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.api.unanswered
 import com.ferrex.android.core.api.FerrexApiClient
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.channels.*
@@ -26,8 +27,10 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
-/** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6). */
-internal class ChannelStreamCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val current: () -> Boolean) {
+/** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6), and
+ * [unanswered] that the server gave none. */
+internal class ChannelStreamCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val unanswered: () -> Unit = {},
+    val current: () -> Boolean) {
     override fun toString() = "ChannelStreamCredentials(redacted)"
 }
 
@@ -94,8 +97,12 @@ internal class CapturedPlaybackStreamPreparation {
             val call = client.newCall(request)
             waiter.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) { waiter.resume(ApiResult.NetworkError("Playback stream authorization unavailable")) }
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!call.isCanceled() && credentials.current()) credentials.unanswered()
+                    waiter.resume(ApiResult.NetworkError("Playback stream authorization unavailable"))
+                }
                 override fun onResponse(call: Call, response: Response) {
+                    if (response.unanswered) credentials.unanswered()
                     val result = response.use { reply ->
                         try {
                             if (!credentials.current()) return@use ApiResult.NetworkError("Playback preparation authority changed")

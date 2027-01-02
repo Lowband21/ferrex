@@ -1069,7 +1069,7 @@ internal fun TvHomeScreen(
                                 detail.copy(libraryId = detail.libraryId ?: com.ferrex.android.core.playback.MediaRoutePersistence
                                     .decodeRouteString(resolved.sourceDetailRoute)?.libraryId).toRouteString()
                             }.orEmpty(), callerLibraryId = if (originatingTab == HomeLibraryTab.Movies) originatingMovieLibrary else originatingSeriesLibrary,
-                            callerCurrent = current) { result ->
+                            callerCurrent = current, onPage = true) { result ->
                             when (result) {
                                 com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> nav.playStarted(pressedCaller)?.let(nav::playbackInstalled)
                                 is com.ferrex.android.core.di.OrdinaryLaunchResult.Unavailable -> if (current()) playbackNotice = result.message

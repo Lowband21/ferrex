@@ -161,7 +161,8 @@ async fn until(
     adapter: &mut MpvPlaybackAdapter,
     happens: impl Fn(&MpvPlaybackAdapter) -> bool,
 ) {
-    for _ in 0..1000 {
+    // A film waits two minutes for a server that is away.
+    for _ in 0..1500 {
         adapter.poll_events();
         if happens(adapter) {
             return;

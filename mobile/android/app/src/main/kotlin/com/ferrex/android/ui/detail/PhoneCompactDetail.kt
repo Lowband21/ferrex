@@ -109,7 +109,9 @@ class PhoneDetailComposition(
 )
 /** A control beside the page's Rust actions; [control] says which, so the bar places it. */
 class PhoneDetailSecondaryAction(val control: BarControl, val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
-class PhoneDetailRecovery(val label: String, val actionLabel: String? = null, val enabled: Boolean = true, val onAction: (() -> Unit)? = null)
+/** [rereads]: the action only reads, so the page does it by itself once the server is back. */
+class PhoneDetailRecovery(val label: String, val actionLabel: String? = null, val enabled: Boolean = true,
+    val rereads: Boolean = false, val onAction: (() -> Unit)? = null)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -240,7 +242,7 @@ internal fun PhoneCompactDetail(
         PhoneDetailRecoveryNotice(PhoneDetailRecovery(when (freshness.kind) {
             DetailFreshnessKind.StaleOffline -> "Offline details"
             else -> "Couldn't update details"
-        }, retry?.let { "Retry" }, retry?.enabled ?: false, retry?.let { { callbacks.onAction(it) } }),
+        }, retry?.let { "Retry" }, retry?.enabled ?: false, rereads = true, retry?.let { { callbacks.onAction(it) } }),
             FeedbackKind.WarningToast)
     }
 
@@ -401,7 +403,7 @@ internal fun PhoneCompactDetail(
 @Composable
 internal fun PhoneDetailRecoveryNotice(notice: PhoneDetailRecovery, kind: FeedbackKind = FeedbackKind.Alert) {
     val action = if (notice.actionLabel != null && notice.onAction != null)
-        FerrexStatusAction(notice.actionLabel, enabled = notice.enabled, onClick = notice.onAction) else null
+        FerrexStatusAction(notice.actionLabel, enabled = notice.enabled, rereads = notice.rereads, onClick = notice.onAction) else null
     FerrexFeedback(notice.label, kind = kind, action = action)
 }
 

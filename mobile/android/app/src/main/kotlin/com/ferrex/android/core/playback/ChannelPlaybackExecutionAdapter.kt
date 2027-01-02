@@ -61,6 +61,8 @@ internal interface ChannelPlaybackRuntimePort {
     suspend fun prepare(context: ChannelPlaybackContext, route: PlaybackRouteContract, positionMs: Long?): ApiResult<PreparedPlayback>
     /** Success can mean local admission only; actual acknowledgement/effects remain with the command owner. */
     suspend fun submit(context: ChannelPlaybackContext, command: ChannelRuntimeCommand): ApiResult<Unit>
+    /** Whether a submitted command waited for a server that was away. Returns once it no longer does. */
+    suspend fun outwaited(): Boolean = false
 }
 
 /** Maps real engine observations into existing Channel commands without an ordinary writer. */
@@ -155,7 +157,8 @@ internal class ChannelPlaybackExecutionAdapter(
                 }
             }
             processScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                val deadline = if (eof) launch { delay(5_000); retireEnded() } else null
+                // What follows begins with the answer of a server that restarts, so its picture stays until then.
+                val deadline = if (eof) launch { do delay(5_000) while (port.outwaited()); retireEnded() } else null
                 try {
                     if (!eof || sourceCurrent(source, epoch)) {
                         if (port.submit(source, command) !is ApiResult.Success) retireEnded()

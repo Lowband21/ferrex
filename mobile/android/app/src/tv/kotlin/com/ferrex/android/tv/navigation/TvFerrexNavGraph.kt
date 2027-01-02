@@ -3,6 +3,7 @@ package com.ferrex.android.tv.navigation
 import com.ferrex.android.tv.ui.TvScaledDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,6 +53,7 @@ import com.ferrex.android.core.watch.WatchStateInvalidationBus
 import com.ferrex.android.tv.ui.TvDiagnosticsScreen
 import com.ferrex.android.tv.ui.TvHomeScreen
 import com.ferrex.android.tv.ui.TvLoadingScreen
+import com.ferrex.android.ui.components.LocalRestorations
 import com.ferrex.android.ui.recovery.ContentAccessScreen
 import com.ferrex.android.tv.ui.TvLoginScreen
 import com.ferrex.android.tv.ui.TvRecoverableScreen
@@ -216,7 +218,7 @@ internal fun TvFerrexNavGraph(
             onPhoneSignIn = tvAuthorization?.let { owner -> owner::openTv },
         )
         state == null && current != null -> TvRecoverableScreen(current, current.state.serverOrNull, ::act)
-        state != null -> ContentAccessGate(state.serverUrl, state.user.id,
+        state != null -> CompositionLocalProvider(LocalRestorations provides state.restorations) { ContentAccessGate(state.serverUrl, state.user.id,
             unavailable = {
                 ContentAccessScreen(state.view, tv = true) {
                     TvActionPanel(actions = tvConnectionActions(state.view.actions, onAction = ::act),
@@ -257,7 +259,7 @@ internal fun TvFerrexNavGraph(
             onRetryConnection = { act(ConnectionActionKind.RETRY) },
             onOpenDiagnostics = { diagnosticsOpen = true },
             )
-        }
+        } }
     }
 
     if (diagnosticsOpen) {

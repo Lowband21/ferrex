@@ -112,7 +112,7 @@ Choose **Stop after this episode** to stop just once. On Android it’s also in 
 
 To wait between episodes every time, turn off **Play the next episode** in desktop playback settings. In desktop TV mode, choose **Next episode** in Settings until it reads **Waits for Play**. On iPhone, go to **Settings** → **App & connection** → **Playback on this iPhone** and turn off **Autoplay next episode**.
 
-If the next episode takes a while to open, choose **Stay here** to cancel that start. **Play next episode** stays available. If Ferrex couldn’t find what follows, **Retry** checks the order and waits for you to press Play. You may also see a choice at a gap in the season or a stop in your series order.
+If the next episode takes a while to open, choose **Stay here** to cancel that start. **Play next episode** stays available. If the server is restarting just then, the episode waits up to two minutes for it and starts by itself. If Ferrex couldn’t find what follows, **Retry** checks the order and waits for you to press Play. You may also see a choice at a gap in the season or a stop in your series order.
 
 After a film, the screen goes dark for a moment. **Look back** brings up a picture. **Play again** starts the whole film over. If the controls fade, tap or move the pointer to bring them back.
 

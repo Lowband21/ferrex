@@ -23,6 +23,10 @@ internal class ChannelController(
     internal data class Settlement(val operationId: String, val result: ChannelResult<Unit>)
     private val mutableSettlement = MutableStateFlow<Settlement?>(null)
     val settlement: StateFlow<Settlement?> = mutableSettlement.asStateFlow()
+    private val mutableAwaitsServer = MutableStateFlow(false)
+    /** What a channel plays next waits for a server that is away. */
+    val awaitsServer: StateFlow<Boolean> = mutableAwaitsServer.asStateFlow()
+    private val returned = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val mutableState = MutableStateFlow(ChannelFeatureState())
     val state: StateFlow<ChannelFeatureState> = mutableState.asStateFlow()
     private val sourceWrites = Mutex()
@@ -145,7 +149,7 @@ internal class ChannelController(
 
     private data class Fence(val binding: ChannelBinding, val scene: ChannelScene, val read: Long)
     private data class Submission(val record: ChannelPendingRecord, val scene: ChannelScene, val admission: JournalAdmission,
-        val runtime: ChannelPlaybackContext? = null, val livePlaybackIntent: Boolean = true, val startPaused: Boolean = false, val remoteOrigin: Boolean = false,
+        val runtime: ChannelPlaybackContext? = null, val livePlaybackIntent: Boolean = true, val startPaused: () -> Boolean = { false }, val remoteOrigin: Boolean = false,
         val sourceContinuation: SourceContinuation? = null, val nativeContinuationCurrent: () -> Boolean = { true })
     private data class SourceContinuation(val original: ChannelSourceAction, val current: () -> Boolean)
 
@@ -833,7 +837,7 @@ internal class ChannelController(
             else ChannelMutation.update(id, preview.id, expectedRevision!!, preview is ChannelAuthoringPreview.Personal, capabilities.negotiation())
         submit(binding, mutation)
     }
-    fun finite(binding: ChannelBinding, channelId: String, command: FiniteCommand, runtime: ChannelPlaybackContext.Finite? = null, commandId: String = UUID.randomUUID().toString(), startPaused: Boolean = false, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): Boolean = synchronized(lock) {
+    fun finite(binding: ChannelBinding, channelId: String, command: FiniteCommand, runtime: ChannelPlaybackContext.Finite? = null, commandId: String = UUID.randomUUID().toString(), startPaused: () -> Boolean = { false }, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): Boolean = synchronized(lock) {
         val s = admittedState(); val capabilities = s.capabilities ?: return false; val mode = retainedMode ?: return false
         if (!current(binding) || !capabilities.finiteSupported) return false
         val session = (retainedSessions[channelId] as? ChannelSessionDocument.Finite)?.session
@@ -843,7 +847,7 @@ internal class ChannelController(
         val request = FiniteCommandRequest(commandId, mode.revision, checked?.revision, definition, binding.deviceId, command)
         submit(binding, ChannelMutation.finite(channelId, request, capabilities.negotiation()), runtime, startPaused, remoteOrigin, nativeContinuationCurrent)
     }
-    fun personal(binding: ChannelBinding, channelId: String, command: PersonalCommand, runtime: ChannelPlaybackContext.Personal? = null, commandId: String = UUID.randomUUID().toString(), startPaused: Boolean = false, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): Boolean = synchronized(lock) {
+    fun personal(binding: ChannelBinding, channelId: String, command: PersonalCommand, runtime: ChannelPlaybackContext.Personal? = null, commandId: String = UUID.randomUUID().toString(), startPaused: () -> Boolean = { false }, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): Boolean = synchronized(lock) {
         val s = admittedState(); val capabilities = s.capabilities ?: return false; val mode = retainedMode ?: return false
         if (!current(binding) || !capabilities.personalSupported) return false
         val session = (retainedSessions[channelId] as? ChannelSessionDocument.Personal)?.session
@@ -959,7 +963,7 @@ internal class ChannelController(
         if (target == ChannelArchiveTarget.Personal && !capabilities.personalSupported) return false
         return submit(binding, ChannelMutation.archive(document.id, ChannelArchiveRequest(document.revision, archived), capabilities.negotiation(), target))
     }
-    private fun submit(binding: ChannelBinding, mutation: ChannelMutation, runtime: ChannelPlaybackContext? = null, startPaused: Boolean = false, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): Boolean {
+    private fun submit(binding: ChannelBinding, mutation: ChannelMutation, runtime: ChannelPlaybackContext? = null, startPaused: () -> Boolean = { false }, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): Boolean {
         val s = mutableState.value
         if (!current(binding) || !s.recoveryRestored || s.pending != null || s.sending || mutationJob?.isActive == true) return false
         try { mutation.validate(binding.deviceId) } catch (_: Exception) { fail("channel_request_invalid"); return false }
@@ -996,6 +1000,25 @@ internal class ChannelController(
         }
         true
     }
+    /** The server is back after an outage. What it did not answer is asked again, before anyone has to do it by hand. */
+    fun restored() {
+        returned.tryEmit(Unit)
+        synchronized(lock) {
+            val s = admittedState(); val binding = s.binding ?: return
+            val home = mutableHome.value
+            if (homeVisible && home.key?.binding == binding && home.failure?.isAbsence == true)
+                loadHomeSummaries(binding, home.key.channelIds, refresh = true)
+            val following = mutableFollowing.value
+            if (following.key?.binding == binding && following.failure?.isAbsence == true) readFollowing(binding, refresh = true)
+            val failure = s.failure?.takeIf { it.isAbsence }; val pending = s.pending?.mutation
+            when {
+                // Whoever wanted to start something may be gone by now, and is asked once more.
+                failure != null && pending != null -> if (!pending.starts || pending.ends) retryPending()
+                failure != null -> reload()
+                s.failure == null && s.forecastFailure?.isAbsence == true -> refreshForecast()
+            }
+        }
+    }
     /**
      * A short native end still permits in-place retry. Only if the viewer
      * leaves instead, preserve the last frame and the failed delivery before
@@ -1026,29 +1049,36 @@ internal class ChannelController(
         return ChannelResult.Success(Unit)
     }
 
-    /** Explicit Exit supersedes a failed observation after factual server readback. */
-    suspend fun prepareExit(channelId: String, stillCurrent: () -> Boolean = { true }): ChannelResult<Unit> {
-        val starting = synchronized(lock) {
+    /**
+     * Explicit Exit supersedes a failed observation after factual server readback. With [patient], a server that is away
+     * is asked again until it is back, unless something newer is wanted by then.
+     */
+    suspend fun prepareExit(channelId: String, patient: Boolean = false, stillCurrent: () -> Boolean = { true }): ChannelResult<Unit> {
+        val (binding, admission, asked) = synchronized(lock) {
             val binding = mutableState.value.binding ?: return channelLocalFailure("channel_authority_changed")
             val admission = journal ?: return channelLocalFailure("channel_authority_changed")
             Triple(binding, admission, admission.pending)
         }
-        state.first { !it.sending }; yield()
-        val finishing = synchronized(lock) {
-            if (journal !== starting.second || mutableState.value.binding != starting.first || !current(starting.first)) return channelLocalFailure("channel_authority_changed")
-            val pending = starting.second.pending
-            if (pending != null && (pending.mutation.operationId != starting.third?.mutation?.operationId || pending.mutation.body != starting.third?.mutation?.body)) return channelLocalFailure("channel_exit_superseded")
-            mutationJob
+        val pauses = (if (patient) ABSENCE_PAUSES else emptyList()).iterator()
+        var pending: ChannelPendingRecord?
+        while (true) {
+            state.first { !it.sending }; yield()
+            val finishing = synchronized(lock) {
+                if (journal !== admission || mutableState.value.binding != binding || !current(binding)) return channelLocalFailure("channel_authority_changed")
+                val latest = admission.pending
+                if (latest != null && (latest.mutation.operationId != asked?.mutation?.operationId || latest.mutation.body != asked?.mutation?.body)) return channelLocalFailure("channel_exit_superseded")
+                mutationJob
+            }
+            finishing?.join()
+            pending = synchronized(lock) {
+                if (journal !== admission || mutableState.value.binding != binding || !current(binding)) return channelLocalFailure("channel_authority_changed")
+                if (mutableState.value.sending || mutationJob?.isActive == true || admission.pending?.mutation?.operationId?.let { it != asked?.mutation?.operationId } == true) return channelLocalFailure("channel_exit_superseded")
+                admission.pending
+            }
+            val failed = refreshRuntime(channelId) as? ChannelResult.Failure ?: break
+            if (!failed.error.isAbsence || !pauses.hasNext() || !stillCurrent()) return failed
+            withTimeoutOrNull(pauses.next()) { returned.first() }
         }
-        finishing?.join()
-        val captured = synchronized(lock) {
-            val (binding, admission, original) = starting
-            if (journal !== admission || mutableState.value.binding != binding || !current(binding)) return channelLocalFailure("channel_authority_changed")
-            if (mutableState.value.sending || mutationJob?.isActive == true || admission.pending?.mutation?.operationId?.let { it != original?.mutation?.operationId } == true) return channelLocalFailure("channel_exit_superseded")
-            Triple(binding, admission, admission.pending)
-        }
-        val (binding, admission, pending) = captured
-        when (val refreshed = refreshRuntime(channelId)) { is ChannelResult.Failure -> return refreshed; else -> Unit }
         synchronized(lock) {
             if (journal !== admission || mutableState.value.binding != binding || !current(binding)) return channelLocalFailure("channel_authority_changed")
             if (mutableState.value.sending || mutationJob?.isActive == true || admission.pending !== pending) return channelLocalFailure("channel_exit_superseded")
@@ -1201,13 +1231,27 @@ internal class ChannelController(
                 }
                 return result
             }
-            var result = send()
-            if (mutation.critical) for (waitMs in listOf(1_000L, 2_000L, 4_000L)) {
-                val failure = (result as? ChannelResult.Failure)?.error ?: break
-                if (failure.httpStatus in setOf(401, 403) || !current(binding)) break
-                delay(waitMs)
-                result = send() // identical command ID and bytes, even after a lost ACK
-            }
+            // What plays here goes on with the answer, or has ended. Anything else tells soon that it did not work.
+            val holds = submission.runtime != null && mutation.critical && mutation.commandKind != "exit"
+            val patience = if (holds || mutation.commandKind == "exit") launch { delay(ABSENCE_MS); mutableAwaitsServer.value = false } else null
+            // Some connections need longer than this to find out that nobody is there.
+            val slow = if (holds) launch { delay(SLOW_MS); mutableAwaitsServer.value = true } else null
+            val result = try {
+                var answer = send()
+                slow?.cancel()
+                val answers = ANSWER_PAUSES.iterator()
+                val absences = ABSENCE_PAUSES.iterator()
+                while (mutation.critical) {
+                    val failure = (answer as? ChannelResult.Failure)?.error ?: break
+                    if (failure.httpStatus in setOf(401, 403) || !current(binding)) break
+                    val pauses = if (failure.isAbsence && patience != null) absences else answers
+                    if (patience?.isActive == false || !pauses.hasNext()) break
+                    mutableAwaitsServer.value = holds && failure.isAbsence
+                    withTimeoutOrNull(pauses.next()) { returned.first() }
+                    answer = send() // identical command ID and bytes, even after a lost ACK
+                }
+                answer
+            } finally { patience?.cancel(); slow?.cancel(); mutableAwaitsServer.value = false }
             if (result is ChannelResult.Failure) {
                 val failure = result.error.let { if (hadUncertainty) it.copy(delivery = ChannelDelivery.Uncertain) else it }
                 if (failure.code == "channel_playback_owned_by_another_device") mutation.channelId?.let { refreshRuntime(it) }
@@ -1224,9 +1268,11 @@ internal class ChannelController(
                 }
                 val learned = synchronized(lock) {
                     val uncertain = hadUncertainty || admission.pending?.hadUncertainDelivery == true || failure.delivery == ChannelDelivery.Uncertain
+                    // What plays here stands still already, and the server has to hear of that once it is back.
+                    val kept = mutation.commandKind == "pause" && failure.isAbsence
                     original.copy(hadUncertainDelivery = uncertain).also {
                         admission.pending = it
-                        admission.settled = if (!uncertain && failure.delivery in setOf(ChannelDelivery.NotDispatched, ChannelDelivery.Rejected)) SettledOutcome.Rejected(failure) else null
+                        admission.settled = if (!uncertain && !kept && failure.delivery in setOf(ChannelDelivery.NotDispatched, ChannelDelivery.Rejected)) SettledOutcome.Rejected(failure) else null
                         publishJournal(admission)
                         if (current(binding)) change { state -> state.copy(failure = failure) }
                     }
@@ -1255,6 +1301,7 @@ internal class ChannelController(
         val currentBinding = mutableState.value.binding?.takeIf { ChannelJournalScope.from(it) == ChannelJournalScope.from(binding) && current(it) } ?: return
         // Capture native/input identity before this receipt publishes its own new mode/generation.
         val nativeContinuationCurrent = runCatching(submission.nativeContinuationCurrent).getOrDefault(false)
+        val startPaused = runCatching(submission.startPaused).getOrDefault(false)
         // Our acknowledged next generation invalidates the outgoing native source. Decide
         // whether that source still owns this continuation before publishing the new mode:
         // Main.immediate collectors can retire it synchronously during that publication.
@@ -1308,7 +1355,7 @@ internal class ChannelController(
                             is ChannelDirective.Personal -> ChannelPlaybackContext.Personal(currentBinding, response.mode.revision, sessionRevision, directive.ticket)
                         }
                         if (submission.sourceContinuation != null) sourceContinuation = context else runCatching {
-                            effects.onPlaybackWithState(context, submission.startPaused, submission.remoteOrigin, mutation.operationId)
+                            effects.onPlaybackWithState(context, startPaused, submission.remoteOrigin, mutation.operationId)
                         }.onFailure {
                             com.ferrex.android.core.diagnostics.DiagnosticLog.warn("ChannelController", "Accepted channel native effect failed locally")
                         }
@@ -1386,6 +1433,16 @@ internal class ChannelController(
                 }
             }
         }
+    }
+
+    private companion object {
+        /** The server answered without a decision. */
+        val ANSWER_PAUSES = listOf(1_000L, 2_000L, 4_000L)
+        /** It did not answer. A restart takes about a minute, rarely two. */
+        const val ABSENCE_MS = 120_000L
+        val ABSENCE_PAUSES = ANSWER_PAUSES + List(23) { 5_000L }
+        /** A server that is there answers faster than this. */
+        const val SLOW_MS = 3_000L
     }
 }
 private inline fun <T, R> ChannelResult<T>.mapPreview(block: (T) -> R): ChannelResult<R> = when (this) {

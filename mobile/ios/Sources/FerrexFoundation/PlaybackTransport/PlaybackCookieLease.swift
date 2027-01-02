@@ -14,14 +14,17 @@ public enum PlaybackTransportError: Error, Sendable, Equatable {
     /// lost). The session's authority is untouched.
     case streamFailed
     /// The server answered the ticket request with this refusal (a 4xx: the
-    /// file is missing or gone, or access was refused). A status code carries
-    /// no secret, so it is passed through for the player's copy.
+    /// file is missing or gone, or access was refused; or an error of its
+    /// own). A status code carries no secret, so it is passed through for the
+    /// player's copy.
     case ticketRefused(status: Int)
+    /// The server has given out a ticket, but not the stream, with this status.
+    case streamRefused(status: Int)
     /// This account may see films, but not play them.
     case notAllowed
-    /// The server could not be asked for the first ticket (no answer, or a
-    /// server error), or the local engine could not read the file's bytes (no
-    /// answer, a timeout, or an answer that was not the requested range).
+    /// The server could not be asked for the first ticket (no answer), or the
+    /// local engine could not read the file's bytes (no answer, a timeout, or
+    /// an answer that was not the requested range).
     /// Nothing about the file was decided; asking again may succeed.
     case ticketUnavailable
     /// The connection does not even carry the least that the server makes of a
@@ -38,7 +41,13 @@ public enum PlaybackTransportError: Error, Sendable, Equatable {
 /// a route being redialed, or a server error. A scheduled renewal asks again,
 /// backing off, while the current grant's cutoff stays armed; a refusal, an
 /// invalid ticket or a revoked lifetime still ends playback at once.
-struct PlaybackTicketUnavailable: Error, Sendable {}
+struct PlaybackTicketUnavailable: Error, Sendable {
+    /// The server's own error. Nil when nobody answered.
+    var status: Int?
+
+    /// What a start says of it, which has nothing to go on with meanwhile.
+    var atStart: PlaybackTransportError { status.map { .ticketRefused(status: $0) } ?? .ticketUnavailable }
+}
 
 /// A file-relative interval from this episode's authorized ticket.
 public struct EpisodeMarker: Decodable, Equatable, Sendable {

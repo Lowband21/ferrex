@@ -26,6 +26,9 @@ public final class SessionModel {
     public private(set) var state: NativeSessionState
     /// The shared lifecycle's view, as last published.
     public private(set) var view: ConnectionView?
+    /// Rises each time the server is back in this session; a page reads again
+    /// then what an outage left unread (`onServerReturn`).
+    public private(set) var restorations: UInt64
     /// The verified session whose content stays mounted (see
     /// `SessionRouting.carriedContent`); nil when no content may show.
     public private(set) var content: NativeSessionIdentity?
@@ -68,6 +71,9 @@ public final class SessionModel {
         didSet { onStateChange?(state) }
     }
 
+    /// Called each time the server is back in this session, after the state.
+    @ObservationIgnored var onRestored: (@MainActor () -> Void)?
+
     /// Durable mutations must pass through the owner of this session.
     /// An inert or development runtime never gains a live writer.
     var writeOwner: NativeAuthorityOwner? { (runtime as? LiveSessionRuntime)?.owner }
@@ -94,6 +100,7 @@ public final class SessionModel {
         state = runtime.state
         pinProfile = runtime.phone?.pinProfile
         view = runtime.view
+        restorations = runtime.restorations
         content = SessionRouting.carriedContent(nil, into: runtime.state)
         rememberedServer = runtime.state.server
         deviceNameDraft = runtime.deviceSignIn?.proposedDeviceName ?? ""
@@ -616,6 +623,11 @@ public final class SessionModel {
             connectionProblem = .connection(reason)
         }
         if case .idle = next, content != nil { endContentIfIdleLasts() }
+        let back = runtime.restorations
+        if restorations != back {
+            restorations = back
+            onRestored?()
+        }
     }
 
     /// The owner rests in `.idle` when its driver is gone (an authority loss,

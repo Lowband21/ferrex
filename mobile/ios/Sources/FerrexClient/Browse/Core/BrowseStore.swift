@@ -106,6 +106,14 @@ public final class BrowseStore {
         bindingRevision &+= 1
     }
 
+    /// The server is back in the same session. Each destination reads again
+    /// what the outage left unread, also while another page covers it.
+    func restored() {
+        Task { await library.restored() }
+        if let home { Task { await home.restored() } }
+        if let search { Task { await search.retry() } }
+    }
+
     /// The navigation anchor of `destination`'s root as Browse last saw it,
     /// for the shell to pass with `SelectDestination` and `Open`.
     public func anchor(for destination: NavDestination) -> ViewportAnchor? {

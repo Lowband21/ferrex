@@ -38,8 +38,13 @@ class OrdinaryPlaybackOwnerTest {
         val beginBodies = mutableListOf<String>()
         val channelStarts = mutableListOf<WireUuid?>()
         val observations = mutableListOf<OrdinaryViewingObservationRequest>()
+        /** How long the device was asleep. Its clock went on, and no pause in here did. */
+        var slept = 0L
+        /** Nobody answers, as while the server restarts. */
         var loseBegin = false
         var loseObservation = false
+        /** The server answers, and not with a receipt. */
+        var refusal: OrdinaryHttpResult.Failure? = null
         var beforeObservation: ((OrdinaryViewingObservationRequest) -> Unit)? = null
         var gate: CompletableDeferred<Unit>? = null
         val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(revision = 7)
@@ -50,7 +55,7 @@ class OrdinaryPlaybackOwnerTest {
             override suspend fun begin(body: String, channelOccurrence: WireUuid?): OrdinaryHttpResult<OrdinaryViewingBinding> {
                 beginBodies += body
                 channelStarts.add(channelOccurrence)
-                if (loseBegin) { loseBegin = false; return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain) }
+                if (loseBegin) { loseBegin = false; return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, absent = true) }
                 return OrdinaryHttpResult.Success(binding)
             }
             override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> {
@@ -58,7 +63,8 @@ class OrdinaryPlaybackOwnerTest {
                 beforeObservation?.invoke(request)
                 observations += request
                 gate?.await()
-                if (loseObservation) { loseObservation = false; return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain) }
+                refusal?.let { return it }
+                if (loseObservation) { loseObservation = false; return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, absent = true) }
                 return OrdinaryHttpResult.Success(OrdinaryViewingReceipt(request.commandId, viewingId, request.eventSequence,
                     request.expectedViewingRevision + 1, 40, 41, false, request.terminal != OrdinaryTerminal.Heartbeat))
             }
@@ -97,7 +103,7 @@ class OrdinaryPlaybackOwnerTest {
                 override fun listen(value: SessionPlayer.Events) { events = value }
                 override fun release() {}
             }
-        })
+        }, clock = { dispatcher.scheduler.currentTime + slept })
         var id = 20
         val owner = makeOwner(scope)
         fun makeOwner(scope: CoroutineScope) = OrdinaryPlaybackOwner(host, endpoint, transport, store, scope, changes,
@@ -282,6 +288,191 @@ class OrdinaryPlaybackOwnerTest {
             assertEquals(1, f.preparations)
             assertEquals(1, f.beginBodies.size)
             assertNull(f.host.activeRoute)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun whoeverWaitsForTheNextTitleGetsItOnceTheServerAnswersTheEndOfThisOne() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.start(); runCurrent()
+            var advances = 0; var failures = 0
+            f.owner.onQueueEofCommitted = { advances++; true }
+            f.owner.onQueueEofFailed = { failures++ }
+            f.owner.onQueueEofUnanswered = { it == f.route }
+            f.beforeObservation = { f.loseObservation = true }
+            f.position = 100_000; f.events.ended(); runCurrent()
+            assertEquals(f.route, f.host.activeRoute)
+            assertTrue(f.host.awaitsServer.value)
+            // A restart that takes its time.
+            advanceTimeBy(70_000); runCurrent()
+            assertEquals(f.route, f.host.activeRoute)
+            assertEquals(0, advances)
+            f.beforeObservation = null; f.loseObservation = false
+            advanceTimeBy(5_000); runCurrent()
+            assertEquals(1, advances)
+            assertEquals(0, failures)
+            assertFalse(f.host.awaitsServer.value)
+            assertEquals("One end, however often it was sent", 1, f.observations.distinct().size)
+            assertEquals(OrdinaryTerminal.Eof, f.observations.last().terminal)
+            advanceTimeBy(200_000); runCurrent()
+            assertEquals(1, advances); assertEquals(0, failures)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun theEndOfATitleDoesNotWaitOutThePauseAfterALostReport() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.start(); runCurrent()
+            var advances = 0
+            f.owner.onQueueEofCommitted = { advances++; true }
+            f.owner.onQueueEofUnanswered = { true }
+            f.beforeObservation = { f.loseObservation = true }
+            f.events.paused(); runCurrent()
+            for (wait in listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L)) { advanceTimeBy(wait); runCurrent() }
+            val original = f.observations.first()
+            assertTrue(f.observations.all { it == original })
+            // The server is back, and the next attempt half a minute away.
+            f.beforeObservation = null; f.loseObservation = false
+            f.position = 100_000; f.events.ended(); runCurrent()
+            assertEquals(1, advances)
+            assertEquals(original, f.observations[f.observations.size - 2])
+            assertEquals(OrdinaryTerminal.Eof, f.observations.last().terminal)
+            assertFalse(f.host.awaitsServer.value)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun aServerThatStaysAwayIsToldToWhoeverWaitsAfterTwoMinutes() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            var advances = 0; var failures = 0
+            f.owner.onQueueEofCommitted = { advances++; true }
+            f.owner.onQueueEofFailed = { failures++ }
+            f.owner.onQueueEofUnanswered = { true }
+            f.beforeObservation = { f.loseObservation = true }
+            f.position = 100_000; f.events.ended(); runCurrent()
+            advanceTimeBy(119_000); runCurrent()
+            assertEquals(0, failures)
+            advanceTimeBy(1_001); runCurrent()
+            assertEquals(1, failures)
+            assertNull(f.host.activeRoute)
+            assertFalse(f.host.awaitsServer.value)
+            // The end itself is not lost, only nobody waits for it any more.
+            f.beforeObservation = null; f.loseObservation = false
+            f.nativeOwned = false
+            advanceTimeBy(31_000); runCurrent()
+            assertEquals(OrdinaryJournalPhase.Closed, f.owner.recoverFacts(issued.operationId)!!.phase)
+            assertEquals(0, advances)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    /** The server answers hours later, as soon as something wakes the device. By then nobody sits in front of it. */
+    @Test fun anEndThatIsConfirmedAfterTheDeviceSleptIsFollowedByNothing() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            f.owner.onQueueEofCommitted = { error("Nobody waits any more") }
+            f.owner.onQueueEofFailed = { error("It is confirmed") }
+            f.owner.onQueueEofUnanswered = { true }
+            f.loseObservation = true
+            f.position = 100_000; f.events.ended(); runCurrent()
+            assertEquals(f.route, f.host.activeRoute)
+            assertTrue(f.host.awaitsServer.value)
+            f.slept = 3_600_000
+            advanceTimeBy(1_001); runCurrent()
+            assertEquals(OrdinaryJournalPhase.Closed, f.owner.recoverFacts(issued.operationId)!!.phase)
+            assertNull(f.host.activeRoute)
+            assertFalse(f.host.awaitsServer.value)
+            advanceTimeBy(200_000); runCurrent()
+            assertEquals(2, f.observations.size)
+            assertEquals(1, f.preparations)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun anEndThatNobodyWaitsForAnyMoreGoesWithoutAWord() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            var failures = 0; var waits = true
+            f.owner.onQueueEofCommitted = { error("Nobody waits") }
+            f.owner.onQueueEofFailed = { failures++ }
+            f.owner.onQueueEofUnanswered = { waits }
+            f.beforeObservation = { f.loseObservation = true }
+            f.position = 100_000; f.events.ended(); runCurrent()
+            advanceTimeBy(10_000); runCurrent()
+            assertEquals(f.route, f.host.activeRoute)
+            waits = false
+            advanceTimeBy(5_000); runCurrent()
+            assertNull(f.host.activeRoute)
+            assertFalse(f.host.awaitsServer.value)
+            assertEquals(0, failures)
+            f.beforeObservation = null; f.loseObservation = false
+            f.nativeOwned = false
+            advanceTimeBy(31_000); runCurrent()
+            assertEquals(OrdinaryJournalPhase.Closed, f.owner.recoverFacts(issued.operationId)!!.phase)
+            assertEquals(0, failures)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun anErrorOfTheServerItselfIsNoOutage() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.start(); runCurrent()
+            var failures = 0
+            f.owner.onQueueEofCommitted = { error("No receipt") }
+            f.owner.onQueueEofFailed = { failures++ }
+            f.owner.onQueueEofUnanswered = { error("It answered") }
+            f.refusal = OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, status = 500)
+            f.position = 100_000; f.events.ended(); runCurrent()
+            assertEquals(1, failures)
+            assertNull(f.host.activeRoute)
+            assertFalse(f.host.awaitsServer.value)
+            assertNotNull("Its receipt is still owed", f.owner.state.value!!.pending)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun aStartThatIsGivenUpLeavesRoomForAnotherTitle() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.loseBegin = true
+            assertTrue((f.owner.begin(f.route) as OrdinaryStartResult.Refused).failure.absent)
+            val first = requireNotNull(f.owner.undecided).first
+            assertTrue("Nobody gave it up", f.owner.begin(f.route.copy(startOver = true)) is OrdinaryStartResult.Refused)
+            assertEquals(1, f.beginBodies.size)
+            f.owner.abandonBegin(first)
+            val issued = (f.owner.begin(f.route.copy(startOver = true)) as OrdinaryStartResult.Issued).playback
+            assertNotEquals(first, issued.operationId)
+            assertTrue(f.owner.retryBegin(first) is OrdinaryStartResult.Refused)
+            assertEquals(2, f.beginBodies.size)
+            assertEquals("Its record stays", first, f.owner.recoverFacts(first)!!.operationId)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun aServerThatSaysNoEndsTheWaitAtOnce() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.start(); runCurrent()
+            var failures = 0
+            f.owner.onQueueEofCommitted = { error("Refused") }
+            f.owner.onQueueEofFailed = { failures++ }
+            f.owner.onQueueEofUnanswered = { true }
+            f.loseObservation = true
+            f.position = 100_000; f.events.ended(); runCurrent()
+            assertTrue(f.host.awaitsServer.value)
+            f.refusal = OrdinaryHttpResult.Failure(CompanionDelivery.Rejected, status = 409, code = "fixture_refused")
+            advanceTimeBy(1_000); runCurrent()
+            assertEquals(1, failures)
+            assertNull(f.host.activeRoute)
+            assertFalse(f.host.awaitsServer.value)
+            assertEquals(2, f.observations.size)
         } finally { f.host.close(); process.cancel() }
     }
 

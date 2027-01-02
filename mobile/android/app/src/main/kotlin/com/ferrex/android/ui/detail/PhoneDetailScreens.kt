@@ -166,7 +166,7 @@ internal fun PhoneDetailScreen(
     val checkingWatch = watchLoading || connectionStatus.visible
     val watchReadIssue = manualWatch?.error?.takeIf {
         !checkingWatch && !manualWatch.loading && manualRecovery == null && it.isNotBlank()
-    }?.let { PhoneDetailRecovery(it, "Retry watch state", connectionStatus.networkActionsEnabled, onRetryWatch) }
+    }?.let { PhoneDetailRecovery(it, "Retry watch state", connectionStatus.networkActionsEnabled, onAction = onRetryWatch) }
     val followActions = remember(seriesFollow) { seriesFollow?.let {
         listOf(PhoneDetailSecondaryAction(com.ferrex.presentation.core.BarControl.Follow, it.label, it.enabled, it.onClick, "phone-detail-follow"))
     }.orEmpty() }
@@ -255,7 +255,8 @@ internal fun PhoneDetailScreen(
                 }
                 episodeUnavailable?.let { unavailable ->
                     FerrexFeedback("Episodes unavailable", unavailable.message, FeedbackKind.WarningToast,
-                        action = FerrexStatusAction(unavailable.retryLabel, enabled = connectionStatus.networkActionsEnabled, onClick = onRetryEpisodes),
+                        action = FerrexStatusAction(unavailable.retryLabel, enabled = connectionStatus.networkActionsEnabled,
+                            rereads = true, onClick = onRetryEpisodes),
                         testTag = FerrexQaTags.namespaced("phone", "detail", "notice", "episodes-unavailable"))
                 }
                 if (!compactPhone) {

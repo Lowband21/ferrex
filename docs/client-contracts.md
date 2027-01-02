@@ -740,12 +740,26 @@ play a film again after a lost answer opens another stream. The question names
 the one it `replaces`, and the server ends what nobody fetches from.
 
 A server that restarts is away for about a minute, and an episode can end just
-then. So playback asks again by itself wherever a decision is missing: after no
-answer or half of one, and after 401, 408, 425, 429 and 5xx other than 501.
+then. So playback asks again by itself after no answer or half of one. The
+desktop also does so after 401, 408, 425, 429 and 5xx other than 501. The other
+apps tell the viewer of such an answer instead.
 Send the same prepared request after pauses of a few seconds, and at once when
 the connection is back. The next title begins after the last report of the
 previous one is decided, so both outlast the outage. Offer the viewer a retry
 only after two minutes. A refusal counts at once and is not repeated.
+
+A proxy in front of the server answers 502, 503 or 504 while the server is
+away, and so does the local end of a direct connection. The server itself puts
+`X-Ferrex-Boot` in every API answer. Such a status without the header therefore
+means that nobody answered: report it to the connection lifecycle like a lost
+connection, and still give the answer to the caller. Once the lifecycle says
+`AuthorityRestored`, a page reads again what it could not read. It repeats
+neither a refusal nor a write on its own.
+
+A channel keeps playing while a checkpoint has no answer. The command that
+nobody answered goes out again as it was, before any other, and the next title
+waits for it. A receipt for it can say `directive_current: false` with no
+directive after a pause, an exit or the last title. That confirms the command.
 
 Remote intents keep the original `IntentKey` (authenticated controller plus
 UUID), independently of socket/hub restarts. Play session identity is derived

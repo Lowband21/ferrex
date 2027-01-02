@@ -36,6 +36,8 @@ internal interface PlaybackQueuePort {
     suspend fun lookUp(route: PlaybackRouteContract, order: EpisodeSequence?): EndedTitle? = null
     /** Whether an episode follows [route] by itself, as far as the queue has been read. */
     fun runsOn(route: PlaybackRouteContract): Boolean = false
+    /** The title that was asked for here, until it plays or does not come. */
+    val asked: PlaybackRouteContract? get() = null
     fun opened() {}
 }
 
@@ -115,7 +117,9 @@ internal data class QueueSeriesReturn(val seriesId: String, val seasonId: String
 internal data class QueueReturnRequest(val route: PlaybackRouteContract, val launchId: Long, val target: QueueSeriesReturn)
 internal data class QueueInputCapture(val route: PlaybackRouteContract, val launchId: Long, val current: () -> Boolean)
 
-internal data class PlaybackQueueEofCapture(val advance: suspend () -> Boolean, val failed: () -> Unit)
+internal data class PlaybackQueueEofCapture(val advance: suspend () -> Boolean, val failed: () -> Unit,
+    /** The server does not answer. Whether somebody waits here until it does. */
+    val waits: () -> Boolean = { false })
 
 /** Capture the actual installed binding/route and reuse its input, segment and role identities. */
 internal fun queueEofCapture(host: PlaybackSessionHost, queue: PlaybackQueueBinding, follower: () -> Boolean):
@@ -123,11 +127,15 @@ internal fun queueEofCapture(host: PlaybackSessionHost, queue: PlaybackQueueBind
     val installed = host.captureQueueInput(binding)
     if (installed == null || host.context is ChannelExecutionContext || follower()) null else {
         val current = { installed.current() && segmentCurrent() && !follower() }
-        PlaybackQueueEofCapture(advance = { queue.ended(installed.route, installed.launchId, current) }, failed = {
+        PlaybackQueueEofCapture(advance = {
+            host.awaitServer(false)
+            queue.ended(installed.route, installed.launchId, current)
+        }, failed = {
             // The original progress receipt stays with its writer. An uncertain
-            // write forbids replay, not retiring this ended native surface.
+            // write forbids another one, not retiring this ended native surface.
+            host.awaitServer(false)
             if (current()) host.finish(installed.launchId, priorityStop = true, rest = true)
-        })
+        }, waits = { (current() && queue.awaitsNext(installed.route)).also { if (it) host.awaitServer(true) } })
     }
 }
 
@@ -146,7 +154,10 @@ internal class PlaybackQueueBinding(
     private val mutable = MutableStateFlow<Queue?>(null)
     override val state = mutable.asStateFlow()
     private var snapshot: PlaybackQueueSnapshot? = null
-    private var pending = false
+    private class Start(val route: PlaybackRouteContract) { val result = CompletableDeferred<PlaybackControlResult>() }
+    private var starting: Start? = null
+    private val pending get() = starting != null
+    override val asked get() = starting?.route
     private var offset = 0
     // Each Rust call marshals its records through JNA by reflection. Every Media3 event and the
     // 1 Hz tick refresh the queue, and Media3 asks for commands several times per event. These
@@ -265,15 +276,34 @@ internal class PlaybackQueueBinding(
     }
 
     private fun begin(route: PlaybackRouteContract, current: () -> Boolean, complete: (PlaybackControlResult) -> Unit): Boolean {
-        pending = true
+        val own = Start(route)
+        starting = own
+        fun settle(result: PlaybackControlResult) {
+            if (starting === own) starting = null
+            own.result.complete(result)
+            complete(result)
+        }
         val accepted = start(route, current) { failure ->
-            pending = false
             if (failure != null && current()) host.queueProblem(failure)
-            complete(if (failure == null) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
+            settle(if (failure == null) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
             refresh()
         }
-        if (!accepted) { pending = false; complete(PlaybackControlResult.Rejected) }
+        if (!accepted) settle(PlaybackControlResult.Rejected)
         return accepted
+    }
+
+    /**
+     * The server does not answer, so the end of [route] stays without a receipt for now. Whether somebody waits here for what
+     * comes after it. Nobody else has to look at an ended picture: they are back where they would be after any other end.
+     */
+    fun awaitsNext(route: PlaybackRouteContract): Boolean {
+        // A party, or the screen that this one follows, goes on by itself.
+        if (host.activeRoute != route || host.partyEndedLaunch == host.launchId) return false
+        if (follower()) return true
+        refresh()
+        if ((pending || runsOn(route)) && host.cut.mayFollow(host.launchId)) return true
+        snapshot?.returnTarget?.takeIf { !host.cut.outlives(host.launchId) }?.let { host.requestQueueReturn(route, it) }
+        return false
     }
 
     /** Called by the ordinary owner after its terminal receipt, or native EOF with no duration. */
@@ -294,6 +324,8 @@ internal class PlaybackQueueBinding(
                 host.finish(expectedLaunch, priorityStop = true, rest = true)
             }
         }
+        // Its viewer pressed Next before it was over, and that is still on its way. If it does not come, this ends like any other.
+        starting?.let { return it.result.await() == PlaybackControlResult.Applied || ended(route, expectedLaunch, stillCurrent) }
         val next = snapshot?.routeAfter(route, queue?.canNext == true)
         if (host.partyEndedLaunch == expectedLaunch || queue?.facts?.source != QueueSource.SERIES ||
             next == null || !(host.cut.goesOn(expectedLaunch, next) ?: !waitsAfter(route))) {
@@ -307,8 +339,9 @@ internal class PlaybackQueueBinding(
         val input = host.localMutationSequence
         fun mayStart() = host.activeRoute == route && host.launchId == launch && host.nativeGeneration == generation &&
             host.localMutationSequence == input && stillCurrent() && host.cut.mayFollow(launch)
-        val accepted = !pending && !follower() && mayStart() && begin(next, ::mayStart) { result.complete(it) }
+        val accepted = !follower() && mayStart() && begin(next, ::mayStart) { result.complete(it) }
         if (!accepted) { exitEnded(); return true }
+        val own = starting
         return coroutineScope {
             val cancelled = launch {
                 host.state.first { host.activeRoute != route || it is PlaybackPlayerState.Idle }
@@ -317,7 +350,7 @@ internal class PlaybackQueueBinding(
             try {
                 if (result.await() != PlaybackControlResult.Applied) exitEnded()
                 true
-            } finally { cancelled.cancel(); pending = false }
+            } finally { cancelled.cancel(); if (starting === own) starting = null }
         }
     }
 }

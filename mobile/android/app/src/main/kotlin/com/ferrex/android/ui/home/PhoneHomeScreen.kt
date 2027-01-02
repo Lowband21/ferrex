@@ -1053,7 +1053,7 @@ internal fun PhoneHomeScreen(
                             }, frame = routes.selectedDetailRoute?.toRouteString().orEmpty(),
                             callerLibraryId = if (routes.selectedDestination == PhoneShellDestination.Libraries) {
                                 if (routes.selectedTab == HomeLibraryTab.Movies) routes.selectedMovieLibraryId else routes.selectedSeriesLibraryId
-                            } else null, callerCurrent = current) { result ->
+                            } else null, callerCurrent = current, onPage = true) { result ->
                             // PlayStarted at admission (D15); Rust opens no layer for a stale caller (I2).
                             when (result) {
                                 com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> if (authorized()) routes.startPlayback(route, pressedCaller)

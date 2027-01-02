@@ -16,6 +16,8 @@ public final class HomeFeedModel {
     @ObservationIgnored private var status = HomeStatus.unbound
     @ObservationIgnored private var error: String?
     @ObservationIgnored private var stale = true
+    /// The last read got no usable answer. A refusal is one.
+    @ObservationIgnored private var unread = false
     @ObservationIgnored private var authority: Authority?
     @ObservationIgnored private var owner: BrowseOwner?
     @ObservationIgnored private var generation: UInt64 = 0
@@ -95,6 +97,7 @@ public final class HomeFeedModel {
         generation &+= 1
         let token = generation
         stale = false
+        unread = false
         status = .loading
         publish()
         let outcome = await feed.home()
@@ -116,11 +119,18 @@ public final class HomeFeedModel {
         case .refused(let message):
             refuse(message)
         case .failure(let message):
+            unread = true
             status = .error
             error = message
         }
         publish(reconciling: status == .ready ? latest : nil)
         scheduleTargets()
+    }
+
+    /// The server is back in the same session: Home is read again when its
+    /// last read got no answer.
+    func restored() async {
+        if unread { await refresh() }
     }
 
     /// Watch changes and acknowledgements make Home stale (HOME-11); the next

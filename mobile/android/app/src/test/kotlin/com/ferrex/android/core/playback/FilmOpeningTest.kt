@@ -103,10 +103,10 @@ class FilmOpeningTest {
             return if (online) ApiResult.Success(PlaybackTicket("ticket-${++tickets}", 60, episodeSequence = series)) else ApiResult.NetworkError("offline")
         }
     }
-    private fun TestScope.controller(film: FilmOpening, halt: () -> Unit = { error("What plays is all right") }) = PlaybackController(
+    private fun TestScope.controller(film: FilmOpening, patient: Boolean = false, halt: () -> Unit = { error("What plays is all right") }) = PlaybackController(
         route = route, ticketTransport = transport, streamUrlFactory = addresses, progressReporter = null, scope = this,
         retryPolicy = PlaybackRetryPolicy(maxAutoRetries = 0), onSessionInvalidated = { error("No sign-in was refused") }, film = film,
-        position = { place }, halt = halt, clock = { testScheduler.currentTime })
+        position = { place }, halt = halt, clock = { testScheduler.currentTime }, patient = patient)
 
     private val PlaybackController.prepared get() = (state.value as PlaybackPlayerState.Ready).prepared
     private val PlaybackController.failure get() = (state.value as PlaybackPlayerState.Error).failure
@@ -216,7 +216,7 @@ class FilmOpeningTest {
         online = false
         val gone = PlaybackFailure(PlaybackFailureKind.Network, "Network connection failed while streaming.")
         controller.onPlayerError(gone, 41_000)
-        advanceTimeBy(45_000)
+        advanceTimeBy(110_000)
         assertTrue(controller.state.value is PlaybackPlayerState.Loading)
         advanceTimeBy(15_000)
         assertEquals(gone.message, controller.failure.message)
@@ -225,6 +225,48 @@ class FilmOpeningTest {
         controller.retry()
         advanceUntilIdle()
         assertEquals(41_000L, controller.prepared.startPositionMs)
+    }
+
+    @Test fun aFilmThatHasNotBegunWaitsForTheServerToo() = runTest {
+        answer(200, fixture("converted"))
+        val controller = controller(film(), patient = true)
+        online = false
+        controller.prepare()
+        advanceTimeBy(70_000)
+        assertTrue((controller.state.value as PlaybackPlayerState.Loading).reconnecting)
+        online = true
+        advanceTimeBy(6_000)
+        assertEquals(0L, controller.prepared.startPositionMs)
+        assertTrue(controller.prepared.film!!.stream != null)
+        assertNull("Nothing is wrong with how it plays", body(requests.size - 1)["failed"])
+    }
+
+    @Test fun aFilmThatDoesNotBeginAsksTheViewerAfterThreeMinutes() = runTest {
+        answer(200, fixture("converted"))
+        val controller = controller(film(), patient = true)
+        online = false
+        controller.prepare()
+        advanceTimeBy(175_000)
+        assertTrue(controller.state.value is PlaybackPlayerState.Loading)
+        advanceTimeBy(10_000)
+        assertEquals(PlaybackFailureKind.Network, controller.failure.kind)
+        assertTrue(controller.failure.userRetryable)
+        // They try again, and have as long as before.
+        controller.retry()
+        advanceTimeBy(100_000)
+        assertTrue(controller.state.value is PlaybackPlayerState.Loading)
+        online = true
+        advanceUntilIdle()
+        assertTrue(controller.state.value is PlaybackPlayerState.Ready)
+    }
+
+    @Test fun aServerThatRefusesAFilmIsNotAskedAgain() = runTest {
+        answer(422, """{"status":"error","error":"This device cannot play AC-4 sound"}""")
+        val controller = controller(film(), patient = true)
+        controller.prepare()
+        advanceUntilIdle()
+        assertEquals("This device cannot play AC-4 sound", controller.failure.message)
+        assertEquals(1, requests.size)
     }
 
     @Test fun aServerThatNeverSaysAnythingIsGivenUpAfterThreeMinutes() = runTest {

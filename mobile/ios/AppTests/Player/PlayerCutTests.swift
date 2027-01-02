@@ -671,6 +671,30 @@ final class PlayerCutTests: XCTestCase {
         try await playerEventually { end.controller.cut.stage == .rest }
     }
 
+    func testAnOrderThatCannotBeReadIsReadAgainOnceTheServerIsBack() async throws {
+        let records = FakeDetailRecords([.failed(message: "offline")])
+        let harness = try await PlayerHarness.playing(records: records)
+        let player = harness.controller, cut = player.cut
+        defer { player.close() }
+        try await harness.watch(0...28)
+        try await harness.end()
+        try await playerEventually { cut.stage == .unknown(checking: false) }
+        records.loads = [CutShow.load([CutShow.third, CutShow.fourth])]
+
+        // Nobody expects that hours later any more.
+        player.patience = .init(pauses: [.milliseconds(20)], limit: .zero)
+        cut.restored()
+        XCTAssertEqual(cut.stage, .unknown(checking: false))
+
+        player.patience = .init(pauses: [.milliseconds(20)], limit: .seconds(30))
+        cut.restored()
+        try await playerEventually("it goes on by itself, as at the end") { harness.owner.plays.count == 2 }
+        XCTAssertEqual(harness.owner.plays.last?.logical.uuidString.lowercased(), CutShow.fourth.id)
+        cut.restored()
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(harness.owner.plays.count, 2)
+    }
+
     func testAnOrderThatIsStillReadAtTheEndCanStillAutoplay() async throws {
         let records = SlowRecords()
         let harness = try await PlayerHarness.playing(records: records)
@@ -796,6 +820,123 @@ final class PlayerCutTests: XCTestCase {
         try await playerEventually { player.canRetry }
         XCTAssertNil(cut.stage)
         XCTAssertNil(cut.ending)
+    }
+
+    // MARK: A server that restarts
+
+    func testTheNextEpisodeWaitsForAServerThatIsAway() async throws {
+        let harness = try await PlayerHarness.playing()
+        let player = harness.controller, cut = player.cut
+        defer { player.close() }
+        player.patience = .init(pauses: [.milliseconds(20)], limit: .seconds(30))
+        harness.owner.playError = PlaybackTransportError.ticketUnavailable
+        try await harness.watch(0...28)
+        try await harness.end()
+        try await playerEventually("it asks again by itself") { harness.owner.plays.count >= 4 }
+        XCTAssertTrue(player.awaitsServer)
+        XCTAssertGreaterThanOrEqual(harness.owner.looks, 2)
+        XCTAssertNil(cut.trouble)
+        try await playerEventually("whoever looks at it sees that it loads") { cut.stage == .waiting }
+
+        // The app has noticed it by now, so Rust lets nothing start.
+        harness.readiness.readiness = FakePlayerReadiness.offline
+        try await Task.sleep(for: .milliseconds(60))
+        // No attempt is on its way any more, which could still succeed.
+        harness.owner.playError = nil
+        let asked = harness.owner.plays.count, looks = harness.owner.looks
+        try await playerEventually("it goes on looking for the server") { harness.owner.looks >= looks + 2 }
+        XCTAssertEqual(harness.owner.plays.count, asked)
+        XCTAssertTrue(player.awaitsServer)
+        XCTAssertNil(cut.trouble)
+
+        harness.readiness.readiness = FakePlayerReadiness.online
+        try await playerEventually("it starts once the server is back") {
+            harness.owner.plays.count == asked + 1 && !player.awaitsServer
+        }
+        let next = try XCTUnwrap(harness.owner.plays.last)
+        XCTAssertEqual(next.logical.uuidString.lowercased(), CutShow.fourth.id)
+        XCTAssertEqual(next.startMS, 0)
+        XCTAssertEqual(harness.layers.started, [PlayerHarness.caller], "the page never closed")
+        harness.begin()
+        try await playerEventually { cut.stage == nil }
+        XCTAssertTrue(cut.canGoBack, "the ending is still there")
+        XCTAssertEqual(player.episodes?.index, 1)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(harness.owner.plays.count, asked + 1)
+    }
+
+    func testAnEpisodeDoesNotWaitForEverNorForAViewerWhoStays() async throws {
+        let late = try await PlayerHarness.playing()
+        defer { late.controller.close() }
+        late.controller.patience = .init(pauses: [.milliseconds(20)], limit: .milliseconds(150))
+        late.owner.playError = PlaybackTransportError.ticketUnavailable
+        try await late.end()
+        try await playerEventually { late.controller.cut.trouble != nil }
+        XCTAssertEqual(late.controller.cut.stage, .between)
+        XCTAssertFalse(late.controller.awaitsServer)
+        XCTAssertGreaterThan(late.owner.plays.count, 2)
+        late.owner.playError = nil
+        let count = late.owner.plays.count
+        late.controller.cut.goOn()
+        try await playerEventually { late.owner.plays.count == count + 1 }
+
+        let stays = try await PlayerHarness.playing()
+        defer { stays.controller.close() }
+        stays.controller.patience = .init(pauses: [.milliseconds(20)], limit: .seconds(30))
+        stays.owner.playError = PlaybackTransportError.ticketUnavailable
+        try await stays.end()
+        try await playerEventually { stays.controller.awaitsServer }
+        stays.controller.cut.stay()
+        XCTAssertFalse(stays.controller.awaitsServer)
+        XCTAssertEqual(stays.controller.cut.stage, .between)
+        let tries = stays.owner.plays.count
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(stays.owner.plays.count, tries)
+        XCTAssertNil(stays.controller.cut.trouble)
+    }
+
+    func testWhatTheServerItselfDeclinesIsToldAtOnce() async throws {
+        let harness = try await PlayerHarness.playing()
+        let player = harness.controller, cut = player.cut
+        defer { player.close() }
+        player.patience = .init(pauses: [.milliseconds(20)], limit: .seconds(30))
+        harness.owner.playError = PlaybackTransportError.ticketRefused(status: 503)
+        try await harness.end()
+        try await playerEventually { cut.trouble != nil }
+        XCTAssertFalse(player.awaitsServer)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(harness.owner.plays.count, 2)
+        XCTAssertEqual(harness.owner.looks, 0)
+    }
+
+    func testAnEpisodeChosenInTheControlsWaitsAsWell() async throws {
+        let harness = try await PlayerHarness.playing()
+        let player = harness.controller
+        defer { player.close() }
+        player.patience = .init(pauses: [.milliseconds(20)], limit: .seconds(30))
+        try await harness.watch(0...3)
+        harness.readiness.readiness = FakePlayerReadiness.offline
+        player.jump(to: 1, generation: player.playbackGeneration)
+        XCTAssertTrue(player.awaitsServer)
+        XCTAssertEqual(player.status, .loading)
+        XCTAssertTrue(player.presented)
+        try await playerEventually { harness.owner.looks >= 2 }
+        XCTAssertEqual(harness.owner.plays.count, 1)
+        harness.readiness.readiness = FakePlayerReadiness.online
+        try await playerEventually { harness.owner.plays.count == 2 && !player.awaitsServer }
+        XCTAssertEqual(harness.owner.plays.last?.logical.uuidString.lowercased(), CutShow.fourth.id)
+
+        // Closing the player ends it too.
+        harness.begin()
+        try await playerEventually { player.status == .playing }
+        harness.readiness.readiness = FakePlayerReadiness.offline
+        player.jump(to: 0, generation: player.playbackGeneration)
+        XCTAssertTrue(player.awaitsServer)
+        player.close()
+        XCTAssertFalse(player.awaitsServer)
+        harness.readiness.readiness = FakePlayerReadiness.online
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(harness.owner.plays.count, 2)
     }
 
     func testTheNextEpisodeCanComeFromTheSourceThatTheServerOffers() async throws {

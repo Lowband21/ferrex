@@ -125,6 +125,34 @@ final class HomeFeedModelTests: XCTestCase {
         XCTAssertEqual(home.presentation.message, "A previous Home change needs explicit recovery.")
     }
 
+    /// Home is read again once the server is back, but only if its last read
+    /// got no answer. A refusal was one.
+    @MainActor
+    func testTheServersReturnReadsHomeAgainOnlyAfterAReadWithoutAnAnswer() async throws {
+        let feed = BrowseFixtureHome()
+        let store = await loadedStore(feed)
+        let home = try XCTUnwrap(store.home)
+        await home.restored()
+        XCTAssertEqual(feed.reads, 1, "Nothing was left unread")
+
+        feed.outcome = .failure("The server did not answer")
+        await home.refresh()
+        XCTAssertEqual(home.presentation.status, .error)
+        await home.restored()
+        XCTAssertEqual(feed.reads, 3)
+        XCTAssertEqual(home.presentation.status, .error, "Still no answer")
+        feed.outcome = .ready(BrowseFixture.homeSnapshot)
+        await home.restored()
+        XCTAssertEqual(feed.reads, 4)
+        XCTAssertEqual(home.presentation.status, .ready)
+        XCTAssertEqual(home.presentation.rows.count, 4)
+
+        feed.outcome = .refused("Not for this account")
+        await home.refresh()
+        await home.restored()
+        XCTAssertEqual(feed.reads, 5)
+    }
+
     @MainActor
     func testARefreshKeepsRowsAndDropsAnAnswerFromAnotherBinding() async throws {
         let feed = BrowseFixtureHome()

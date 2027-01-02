@@ -74,18 +74,14 @@ class RemoteRuntimeProjectionTest {
     private fun RemoteRuntime.welcome(you: DeviceKey,boot: Uuid)=onUpdate(RemoteUpdate.Welcome(you,boot,0u,null),null,0)
     private fun RemoteRuntime.roster(value: RosterSnapshot)=onUpdate(RemoteUpdate.RosterChanged(value.bootId,value.revision,value.devices.size.toULong()),value,0)
     private fun RemoteRuntime.status(id: Uuid,status: Status)=onUpdate(RemoteUpdate.IntentStatus(id,status),null,0)
-    @Test fun aRestartOfTheServerIsNewsToWhoeverWasConnected()=runTest(dispatcher) {
+    @Test fun aRestartOfTheServerIsNoNewsWhereNothingWaitsForIt()=runTest(dispatcher) {
         fixture().use { f ->
-            val r=f.runtime;val you=DeviceKey(id(),id());val boot=id()
-            fun words()=r.party.restart.words.value
-            r.welcome(you,boot);assertNull(words())
-            // An interrupted connection to the same server is no restart.
-            r.welcome(you,boot);assertNull(words())
+            val r=f.runtime;val you=DeviceKey(id(),id());val notice=r.party.restart
+            fun quiet() { advanceTimeBy(5_000);runCurrent();assertNull(notice.words.value) }
+            r.welcome(you,id());quiet();assertFalse(notice.ongoing.value)
             r.onUpdate(RemoteUpdate.Error(ErrorCode.SERVER_RESTARTING),null,0)
-            assertEquals("The server is restarting…",words())
-            r.welcome(you,id());assertEquals("The server restarted.",words())
-            // Neither is another server, or another account.
-            r.welcome(DeviceKey(id(),id()),id());assertNull(words())
+            assertTrue(notice.ongoing.value);quiet()
+            r.welcome(you,id());assertFalse(notice.ongoing.value);quiet()
         }
     }
     @Test fun currentPlayFollowUsesAssignedSessionAcrossRosterStatusOrders()=runTest(dispatcher) {

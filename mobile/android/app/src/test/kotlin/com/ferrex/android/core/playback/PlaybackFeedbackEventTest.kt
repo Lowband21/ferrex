@@ -68,11 +68,14 @@ class PlaybackFeedbackEventTest {
                 advanceTimeBy(3_500); runCurrent()
                 assertTrue(host.feedback.value.kind in setOf(PlaybackFeedbackKind.Buffering, PlaybackFeedbackKind.ConnectionProblem))
                 assertTrue(host.feedback.value.text.contains("42%"))
+                assertFalse(host.runs.value)
                 val time = testScheduler.currentTime
                 when (recovery) { "playing" -> { nativePlaying = true; state = Player.STATE_READY }; "paused" -> wanted = false; "ended" -> state = Player.STATE_ENDED; "other-ready-stage" -> state = Player.STATE_READY }
                 events.changed()
                 assertEquals(time, testScheduler.currentTime)
                 assertEquals(PlaybackFeedbackKind.None, host.feedback.value.kind)
+                advanceTimeBy(250); runCurrent()
+                assertEquals(recovery == "playing", host.runs.value)
             }
             wanted = true; nativePlaying = false; state = Player.STATE_READY
             events.error(PlaybackFailureMapper.network("Fatal failure").copy(autoRetryable = false)); runCurrent()

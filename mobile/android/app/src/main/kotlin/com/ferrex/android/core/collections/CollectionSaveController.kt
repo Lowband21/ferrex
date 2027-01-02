@@ -182,6 +182,14 @@ class CollectionSaveController(
     fun reopen(op: ULong) = synchronized(lock) { step(CollectionSaveEvent.Reopen(op)); Unit }
     /** The connection lifecycle's `AuthorityRestored` or `Foregrounded` (D24). Sent blindly: Rust checks what is unresolved. */
     fun resumed() = synchronized(lock) { step(CollectionSaveEvent.Resumed); Unit }
+    /** `AuthorityRestored` after an outage. What could not be read then is read again as well. */
+    fun restored() = synchronized(lock) {
+        step(CollectionSaveEvent.Resumed)
+        val failed = mutable.value
+        if (failed.directoryError != null) loadDirectory()
+        failed.preview?.takeIf { it.error != null }?.let { preview(it.collectionId) }
+        if (failed.inspection?.error != null) refreshInspection()
+    }
     /** The host showed the notice for [op]: it clears and counts as seen. */
     fun noticeShown(op: ULong) = synchronized(lock) { step(CollectionSaveEvent.NoticeShown(op)); Unit }
     /**

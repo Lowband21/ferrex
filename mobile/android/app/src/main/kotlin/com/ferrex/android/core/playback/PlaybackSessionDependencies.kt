@@ -21,7 +21,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -41,12 +43,14 @@ internal class PlaybackSessionDependencies(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val now: () -> Long = System::currentTimeMillis,
     private val targets: PlaybackTargetAdmission,
+    /** Between attempts at a write that the server does not answer. A restart takes about a minute, rarely two. */
+    writePauses: List<Long> = listOf(1_000L, 2_000L, 4_000L) + List(23) { 5_000L },
 ) {
     @Volatile private var closed = false
     /** Capture the existing launch at EOF; its sole progress writer awaits the same terminal write. */
     internal var captureQueueEof: ((BoundPlaybackSession, () -> Boolean) -> PlaybackQueueEofCapture?)? = null
     fun close() { closed = true }
-    private val progressQueue = OrderedPlaybackProgress(processScope)
+    private val progressQueue = OrderedPlaybackProgress(processScope, writePauses)
 
     private val client = OkHttpClient.Builder().ferrexTransport()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -215,7 +219,7 @@ internal class PlaybackSessionDependencies(
                 if (terminal) terminalQueued = true
                 val dispatched = AtomicBoolean(false)
                 // Capture before queuing as well as before the adapter's IO dispatcher hop.
-                val capturedClient = dispatchClient(dispatched)
+                var capturedClient: OkHttpClient? = dispatchClient(dispatched)
                     ?: return@synchronized CompletableDeferred(rejected)
                 progressQueue.submit(
                     key = progressKey,
@@ -224,8 +228,11 @@ internal class PlaybackSessionDependencies(
                     segment = segment,
                     terminal = terminal,
                     execute = {
-                        val result = OkHttpPlaybackProgressReporter(
-                            capturedClient,
+                        // The login may have been renewed before another attempt. It is still the same one.
+                        val client = capturedClient ?: dispatchClient(dispatched)
+                        capturedClient = null
+                        val result = if (client == null) rejected else OkHttpPlaybackProgressReporter(
+                            client,
                             config,
                             ioDispatcher = ioDispatcher,
                         ).reportProgress(route, position, duration)
@@ -289,7 +296,10 @@ internal class PlaybackSessionDependencies(
                     val continuation = captureEof?.invoke(session, segmentCurrent) ?: return@resume false
                     consumed = true
                     processScope.launch {
-                        val result = written?.await()
+                        val result = written?.let { receipt ->
+                            withTimeoutOrNull(EOF_ANSWER_MS) { receipt.await() }
+                                ?: if (segmentCurrent() && continuation.waits()) receipt.await() else null
+                        }
                         if (segmentCurrent()) {
                             if (written == null || result is ApiResult.Success) continuation.advance() else continuation.failed()
                         }
@@ -337,14 +347,21 @@ private data class PlaybackProgressKey(
     val mediaId: String,
 )
 
-private data class ProgressAttempt(val result: ApiResult<Unit>, val mayHaveReachedServer: Boolean)
+/** An answer that takes longer than this does not come from a server that is there. */
+private const val EOF_ANSWER_MS = 3_000L
+
+private data class ProgressAttempt(val result: ApiResult<Unit>, val mayHaveReachedServer: Boolean) {
+    /** Nobody answered: the server is away, and nothing says what became of the write. */
+    val absent get() = result is ApiResult.NetworkError
+}
 
 /**
  * One process-owned writer per account/media. Cancelling a view's await never cancels a dispatched POST.
- * An unacknowledged write fences this key for the process lifetime: without a server sequence, sending
- * another position cannot be proven safe. No timeout or new login is treated as a rollback.
+ * A write without an answer is sent again as it was, and everything after it waits: a place written twice is
+ * still that place. One that stays without an answer fences this key for the process lifetime: without a server
+ * sequence, sending another position cannot be proven safe. No timeout or new login is treated as a rollback.
  */
-private class OrderedPlaybackProgress(private val scope: CoroutineScope) {
+private class OrderedPlaybackProgress(private val scope: CoroutineScope, private val pauses: List<Long>) {
     private class Work(
         val binding: RouteRestoreBinding,
         val writer: Any,
@@ -424,7 +441,7 @@ private class OrderedPlaybackProgress(private val scope: CoroutineScope) {
             } ?: return
 
             val attempt = try {
-                work.execute()
+                settled(work)
             } catch (cancelled: CancellationException) {
                 // Process shutdown is not evidence that a dispatched server write was rolled back.
                 fence(lane, work)
@@ -460,6 +477,18 @@ private class OrderedPlaybackProgress(private val scope: CoroutineScope) {
             if (attempt.result is ApiResult.Success) work.acknowledged()
             work.result.complete(attempt.result)
         }
+    }
+
+    private suspend fun settled(work: Work): ProgressAttempt {
+        var attempt = work.execute()
+        var reached = attempt.mayHaveReachedServer
+        for (pause in pauses) {
+            if (!attempt.absent) break
+            delay(pause)
+            attempt = work.execute()
+            reached = reached || attempt.mayHaveReachedServer
+        }
+        return attempt.copy(mayHaveReachedServer = reached)
     }
 
     private fun fence(lane: Lane, work: Work) {

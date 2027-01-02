@@ -16,6 +16,7 @@ final class FakeSessionRuntime: SessionRuntime {
 
     private(set) var state: NativeSessionState
     private(set) var view: ConnectionView?
+    private(set) var restorations: UInt64 = 0
     var onChange: (@MainActor () -> Void)?
     var onHostRequest: (@MainActor (NativeHostRequest) -> Void)?
     var deviceSignIn: (any SessionDeviceSignIn)?
@@ -48,6 +49,12 @@ final class FakeSessionRuntime: SessionRuntime {
     func publish(_ state: NativeSessionState, view: ConnectionView? = nil) {
         self.state = state
         self.view = view
+        onChange?()
+    }
+
+    /// The server is back in the session that is published already.
+    func restore() {
+        restorations &+= 1
         onChange?()
     }
 

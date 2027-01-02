@@ -218,6 +218,40 @@ final class AccountSettingsModelTests: XCTestCase {
         XCTAssertNil(model.subtitles.mode)
     }
 
+    /// The server is back: a preference that could not be read is read again.
+    /// A refusal is an answer, and a save that failed is only checked.
+    @MainActor
+    func testAnUnreadSubtitlePreferenceIsReadAgainOnceTheServerIsBack() async throws {
+        let (store, suite) = makeSettingsStore()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let view = try settingsReadyConnectionView()
+        let session = SettingsFakeSession(state: try settingsReadyState(view), connection: view)
+        let account = SettingsFakeAccountService()
+        account.overviewAnswer = .success(AccountOverview(username: "alice"))
+        let model = makeModel(session: session, account: account, store: store)
+
+        account.subtitleAnswer = .failure(.failed)
+        await model.loadSubtitleMode()
+        XCTAssertEqual(model.subtitles.message, "Could not load subtitle preferences.")
+        account.subtitleAnswer = .success(.on)
+        await model.restored()
+        XCTAssertEqual(model.subtitles.mode, .on)
+        XCTAssertNil(model.subtitles.message)
+
+        account.saveAnswer = { _ in .failure(.failed) }
+        await model.selectSubtitleMode(.off)
+        XCTAssertNil(model.subtitles.mode)
+        await model.restored()
+        XCTAssertEqual(model.subtitles.mode, .on)
+        XCTAssertEqual(account.saved, [.off])
+
+        account.subtitleAnswer = .failure(.denied)
+        await model.loadSubtitleMode()
+        account.subtitleAnswer = .success(.on)
+        await model.restored()
+        XCTAssertEqual(model.subtitles.message, "Could not load subtitle preferences.")
+    }
+
     /// An answer that arrives after the account changed is dropped.
     @MainActor
     func testAnswersForAPreviousAccountAreDropped() async throws {

@@ -48,7 +48,7 @@ internal class PlaybackSessionHost(
     private val ownerScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val requestService: () -> Boolean = { true },
     serviceReady: Boolean = true,
-    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    internal val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     /** Asks the server how to play a launch's film, the second one here if any. Without it every launch plays the original file. */
     private val openFilm: (PlaybackRouteContract, FilmOpening?) -> FilmOpening? = { _, _ -> null },
     /** The most bits a second the viewer allows on the connection in use. */
@@ -238,6 +238,22 @@ internal class PlaybackSessionHost(
         _controlProblem.value = message
         cut.failed(message)
     }
+    private val _awaitsServer = MutableStateFlow(false)
+    /** What should play here waits for the server to answer: the next title, or the end of the one before it. */
+    internal val awaitsServer = _awaitsServer.asStateFlow()
+    internal fun awaitServer(waits: Boolean) { _awaitsServer.value = waits; keepAwake(waits) }
+    /** A device that falls asleep would go on waiting whenever something else wakes it. */
+    internal var keepAwake: (Boolean) -> Unit = {}
+    /**
+     * Counts what asked for silence: headphones that are gone, another app that took the sound, a pause in a channel. What
+     * waits for the server begins paused if that happened meanwhile.
+     */
+    internal var hushes = 0L
+        private set
+    internal fun hush() { hushes++ }
+    private val _runs = MutableStateFlow(false)
+    /** What plays here goes on right now. Nobody pauses it, and it waits for nothing. */
+    internal val runs = _runs.asStateFlow()
     internal fun requestQueueReturn(route: PlaybackRouteContract, target: QueueSeriesReturn) {
         _queueReturnRequest.value = QueueReturnRequest(route, launchId, target)
     }
@@ -339,8 +355,8 @@ internal class PlaybackSessionHost(
         else live?.let { !nativeObservationPending && !audioDecoderRecoveryPending && accepts(it.id) &&
             !transferSuspended &&
             (!it.terminalReported || it.context is ChannelExecutionContext || it.dependencies.preparationSource == null) && state.value is PlaybackPlayerState.Ready } == true
-    /** Also while the film reconnects: whether it plays once it is back is still up to the viewer. */
-    val notificationPauseCurrent get() = notificationControlsCurrent || !remoteSelected && live?.let(::reconnects) == true
+    /** Also while the film reconnects, or the next episode is on its way: whether that plays is still up to the viewer. */
+    val notificationPauseCurrent get() = notificationControlsCurrent || !remoteSelected && live?.let { reconnects(it) || followed(it) } == true
     val remoteControlSelected get() = remoteSelected
 
 
@@ -452,19 +468,21 @@ internal class PlaybackSessionHost(
         if (expectedSessionKey != null && dependencies.sessionKey != expectedSessionKey) {
             playbackAdmissionRefused("legacy_launch", "session_changed"); return false
         }
-        return launchBound(route, caller, dependencies, null, changes, startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences())) is PlaybackAdmission.Ready
+        return launchBound(route, caller, dependencies, null, changes, startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()),
+            origin = origin) is PlaybackAdmission.Ready
     }
 
     /** A received load consumes one bound target, preserving the remote protocol's ownership/role. */
     fun launchReceived(target: BoundPlaybackTarget, positionSeconds: Double, startPaused: Boolean, tracks: PlaybackTrackPreferences = PlaybackTrackPreferences()): PlaybackAdmission<Unit> =
         launchBound(target.route.copy(startPositionSeconds = positionSeconds, startOver = false), null,
-            target.session, null, changes, startState = PlaybackStartState(!startPaused, tracks))
+            target.session, null, changes, startState = PlaybackStartState(!startPaused, tracks), origin = PlaybackInputOrigin.Receiver)
 
     fun launchExecution(execution: PlaybackExecution, caller: PlaybackReturnSurface? = null, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local): Boolean {
         if (origin == PlaybackInputOrigin.Local) onOrdinarySourceSelection()
         // Even ordinary connected contexts require an issued preparation/identified progress owner.
         if (execution.binding.preparationSource == null) return false
-        return launchBound(execution.route, caller, execution.binding, execution.context, execution.changes, startState = execution.startState) is PlaybackAdmission.Ready
+        return launchBound(execution.route, caller, execution.binding, execution.context, execution.changes, startState = execution.startState,
+            origin = origin) is PlaybackAdmission.Ready
     }
 
     /** Real empty player allocation before idle authorization. No media item/prepare or counter prediction. */
@@ -487,7 +505,8 @@ internal class PlaybackSessionHost(
     fun launchAllocatedExecution(execution: PlaybackExecution, generation: Long, isAuthorized: () -> Boolean): Boolean {
         if (allocated == null || live != null || nativeGeneration != generation || !readiness.isCompleted ||
             !isAuthorized() || execution.binding.preparationSource == null) return false
-        return launchBound(execution.route, null, execution.binding, execution.context, execution.changes, generation, isAuthorized, execution.startState) is PlaybackAdmission.Ready
+        return launchBound(execution.route, null, execution.binding, execution.context, execution.changes, generation, isAuthorized, execution.startState,
+            PlaybackInputOrigin.Receiver) is PlaybackAdmission.Ready
     }
 
     private fun launchBound(
@@ -495,6 +514,7 @@ internal class PlaybackSessionHost(
         context: PlaybackContext?, changes: Flow<*>, allocatedGeneration: Long? = null,
         initialPreparationAuthorized: () -> Boolean = { true },
         startState: PlaybackStartState? = null,
+        origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
     ): PlaybackAdmission<Unit> {
         // Source owners resolve an active transfer before issuing a new load.
         // A late callback cannot bypass that gate by queuing finish() and then
@@ -554,8 +574,11 @@ internal class PlaybackSessionHost(
             position = { live?.takeIf { it.id == id }?.positionMs },
             halt = { live?.takeIf { it.id == id }?.player?.media3?.stop() },
             clock = clock,
+            patient = true,
         )
         val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized, startState, film, together)
+        // Another device counts on it that what it sends here plays.
+        val hushesBefore = hushes.takeIf { origin == PlaybackInputOrigin.Local }
         live = session
         presentationVisit = visit
         transition?.let { it.installed = context; it.installedLaunch = id }
@@ -641,6 +664,8 @@ internal class PlaybackSessionHost(
                 }
                 override fun activity() {
                     if (accepts(id)) {
+                        // What had ended plays again, and waits for nothing.
+                        if (session.nativeEnd != null) awaitServer(false)
                         session.nativeEnd = null
                         partyEndedLaunch = null
                         cut.resumed(id)
@@ -690,8 +715,14 @@ internal class PlaybackSessionHost(
                 }
                 override fun systemPaused() {
                     // The player already stopped for output loss. Never let a later
-                    // synchronization tick start it again over the speaker.
-                    if (accepts(id) && live === session && session.player === player) onPartyExit()
+                    // synchronization tick start it again over the speaker, nor the next episode.
+                    if (accepts(id) && live === session && session.player === player) {
+                        hush()
+                        onPartyExit()
+                        if (followed(session)) holdNext(session)
+                        // What nobody reports to the server as a viewing of its own still waits for its next episode.
+                        else if (session.context == null && session.nativeEnd != null) { beforeLocalMutation(); awaitServer(false) }
+                    }
                 }
                 override fun paused() {
                     report(session)
@@ -750,7 +781,8 @@ internal class PlaybackSessionHost(
                             trackPreferences = if (desired == null) state.prepared.trackPreferences else desired.tracks.takeIf { first })
                         val dismissed = pauseOnPrepare === visit
                         if (dismissed) pauseOnPrepare = null
-                        player.prepare(if (dismissed) prepared.copy(playWhenReady = false) else prepared)
+                        val hushed = first && hushesBefore != null && hushes != hushesBefore
+                        player.prepare(if (dismissed || hushed) prepared.copy(playWhenReady = false) else prepared)
                         // Native prepare may synchronously deliver EOF and retire or
                         // replace this session. Its Ready state cannot revive that UI.
                         if (!accepts(id) || live !== session) return@collect
@@ -780,6 +812,7 @@ internal class PlaybackSessionHost(
                     val step = PlaybackFeedbackReducer.reduce(feedbackMemory, signals)
                     feedbackMemory = step.memory
                     _feedback.value = step.feedback
+                    _runs.value = signals.playing
                     if (state is PlaybackPlayerState.Ready) _note.value = session.film?.note()
                     watchTogether(session, session.context is ChannelExecutionContext || inParty() ||
                         session.foundPlace && session.preparation < 0)
@@ -923,7 +956,7 @@ internal class PlaybackSessionHost(
         PlaybackDiagnosticLog.info("PlaybackSession", "session_end reason=${reason.code} launch=${session.id} positionMs=${session.player?.positionMs ?: 0}")
         if (keepPlace) savePlace(session) else { retainedPausedRoute = null; onPlaceChanged(null, 0, true, reason) }
         if (authorized && !cleared) beforeLocalMutation()
-        replayPending = null; _controlProblem.value = null
+        replayPending = null; _controlProblem.value = null; awaitServer(false); _runs.value = false
         transferSuspended = false // A positively released source no longer reserves the following idle output.
         live = null // Revoke every callback before cancelling or releasing.
         audioRecoveryOwner = null
@@ -976,12 +1009,26 @@ internal class PlaybackSessionHost(
     private fun reconnects(session: Live) = state.value is PlaybackPlayerState.Loading && session.preparation >= 0 && accepts(session.id) &&
         session.context !is ChannelExecutionContext && !nativeObservationPending && !audioDecoderRecoveryPending && !transferSuspended
 
+    /** This has ended, and the next episode follows by itself as soon as the server answers. */
+    private fun followed(session: Live) = session.nativeEnd != null && session.terminalReported && accepts(session.id) &&
+        session.context != null && session.context !is ChannelExecutionContext && !remoteSelected && !sharedPlayback() &&
+        partyEndedLaunch != session.id && activeRoute?.let { queueBinding?.run { asked != null || runsOn(it) } } == true &&
+        cut.mayFollow(session.id)
+
+    /** A pause between two episodes. What has ended goes, as after any other end, and the next one waits until somebody asks for it. */
+    private fun holdNext(session: Live) {
+        val route = activeRoute ?: return
+        cut.stay()
+        queueBinding?.returnTarget()?.takeIf { !cut.outlives(session.id) }?.let { requestQueueReturn(route, it) }
+        finish(session.id, priorityStop = true, rest = true)
+    }
+
     private fun screenControls(session: Live, actual: Player): Player {
         val epoch = session.sourceEpoch
         fun currentSource() = live === session && session.sourceEpoch == epoch && session.player?.media3 === actual
         fun ready() = currentSource() && accepts(session.id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
             (!session.terminalReported || session.context is ChannelExecutionContext || session.dependencies.preparationSource == null)
-        return FencedPlaybackPlayer(actual, ::ready, canPause = { ready() || currentSource() && reconnects(session) },
+        return FencedPlaybackPlayer(actual, ::ready, canPause = { ready() || currentSource() && (reconnects(session) || followed(session)) },
             dispatch = { control ->
                 val screen = storyScreen
                 var onApplied: (() -> Unit)? = null
@@ -1053,6 +1100,8 @@ internal class PlaybackSessionHost(
             generation == nativeGeneration && intent == localMutationSequence && controls == controlGeneration &&
             !nativeObservationPending && !audioDecoderRecoveryPending && !transferSuspended
         if (!current()) return false
+        // One button for both means this as well. The next episode plays as soon as it can.
+        if (followed(session)) return true
         if (replayPending != null) return true // Media3 Play first requests default seek, then Play.
         val token = Any(); replayPending = token; _controlProblem.value = null
         val admitted = request(::current) { problem ->
@@ -1079,8 +1128,13 @@ internal class PlaybackSessionHost(
         if (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump) {
             val original = live ?: run { completed(PlaybackControlResult.Rejected); return false }
             val mutation = localMutationSequence
-            val current = { nativeGeneration == expectedGeneration && localMutationSequence == mutation && live === original && queueStartCurrent(original) && stillCurrent() }
-            if (!current()) { completed(PlaybackControlResult.Rejected); return false }
+            // While this waits for a server that is away, what plays may stop for it as well and load again, or end.
+            val current = { localMutationSequence == mutation && live === original && original.dependencies.queueStartCurrent() &&
+                cut.mayFollow(original.id) && stillCurrent() }
+            if (nativeGeneration != expectedGeneration || !queueStartCurrent(original) || !current()) {
+                completed(PlaybackControlResult.Rejected)
+                return false
+            }
             if (origin == PlaybackInputOrigin.Local) {
                 partyControl?.invoke(control)?.let { accepted ->
                     completed(if (accepted) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
@@ -1096,8 +1150,11 @@ internal class PlaybackSessionHost(
         // Replay must enter its fresh Begin; volume remains independent.
         if (capturedSession?.terminalReported == true && capturedSession.context != null &&
             capturedSession.context !is ChannelExecutionContext && control !is PlaybackControl.Volume && control !is PlaybackControl.Muted) {
-            completed(PlaybackControlResult.Rejected)
-            return false
+            val next = origin == PlaybackInputOrigin.Local && control is PlaybackControl.SetPlaying &&
+                nativeGeneration == expectedGeneration && stillCurrent() && followed(capturedSession)
+            if (next && control == PlaybackControl.SetPlaying(false)) holdNext(capturedSession)
+            completed(if (next) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
+            return next
         }
         val channel = context as? ChannelExecutionContext
         if (channel != null && control is PlaybackControl.SetPlaying) {

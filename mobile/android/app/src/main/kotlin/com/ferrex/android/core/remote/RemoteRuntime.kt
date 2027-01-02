@@ -50,8 +50,6 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private val reconnect = RemoteReconnect()
     private var connecting=false
     private var welcomed=false
-    /** The server that answered last. Another one for the same login is a restart. */
-    private var answered: Pair<DeviceKey,Uuid>?=null
     private var helloState: DeviceState? = null
     private var identity: Triple<String,String,String>?=null
     private var lastPing=0L
@@ -126,7 +124,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 val next=device?.let { Triple(it.serverUrl,it.accountId,it.loginGeneration) }
                 val definite=definiteIdentityLoss()
                 if(identity!=next && (next!=null || definite)) {
-                    party.reset(); party.restart.clear(); answered=null
+                    party.reset(); party.restart.clear()
                     link.close(); welcomed=false; connecting=false; if(identity!=null || definite) adapter.identityChanged() else adapter.reset(); roster.replace(null); _you.value=null; controller=null; intents.clear(); identity=next; reconnect.reset()
                     epoch++; linkContext=null; linkDevice=null; clock?.close(); clock=null
                 }
@@ -149,8 +147,6 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                     }
                 } else if(!retained) {
                     if(link.connected || connecting) { if(welcomed) link.send(ClientFrame.Bye); lost() }
-                    // Nobody waits for the server now, so its next restart is no news.
-                    answered=null
                     reconnect.reset()
                 }
                 // The server checks expiry before processing each frame. On
@@ -176,8 +172,6 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     internal fun onUpdate(update: RemoteUpdate,snapshot: RosterSnapshot?,receivedUs: Long) {
         when(update) {
             is RemoteUpdate.Welcome -> {
-                val restarted=answered?.let { (you,old) -> you==update.you && old!=update.bootId } ?: false
-                answered=update.you to update.bootId
                 adapter.reset(); welcomed=true; controller=update.you; _you.value=update.you; boot=update.bootId
                 // Every Welcome is fenced by the socket that carried it (connect records it first).
                 // Only an update injected without a socket, as the runtime tests do, lacks one;
@@ -192,7 +186,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 if(helloState != null && helloState != adapter.state) link.send(ClientFrame.State(adapter.state))
                 helloState=null
                 // A party that ends with the restart says so itself, right after this.
-                party.restart.welcomed(restarted,party.active)
+                party.restart.welcomed()
                 party.welcome(boot,update.partyVersion)
             }
             is RemoteUpdate.RosterChanged -> {

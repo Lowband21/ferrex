@@ -124,7 +124,7 @@ public final class LocalPlaybackTransport {
     private static func typed(_ error: any Error) -> PlaybackTransportError {
         switch error {
         case let typed as PlaybackTransportError: return typed
-        case is PlaybackTicketUnavailable: return .ticketUnavailable
+        case let missing as PlaybackTicketUnavailable: return missing.atStart
         // Bytes that could not be read, or no decoder ready in time: asking
         // again may succeed, and nothing about the file was decided.
         case LocalMediaError.unreachable, LocalMediaError.timedOut: return .ticketUnavailable

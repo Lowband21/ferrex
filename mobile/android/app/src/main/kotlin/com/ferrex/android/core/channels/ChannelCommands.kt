@@ -167,6 +167,12 @@ internal val ChannelMutation.commandKind: String? get() = runCatching {
 }.getOrNull()
 internal val ChannelMutation.checkpoint get() = commandKind == "checkpoint"
 internal val ChannelMutation.critical get() = commandKind in setOf("complete_item", "skip_turn", "advance", "next_item", "previous_item", "exit")
+/** It can begin something here, unlike a saved definition, a place or an end. */
+internal val ChannelMutation.starts get() = commandKind.let { it != null && it !in setOf("checkpoint", "pause", "exit", "load_failed", "apply_upcoming") }
+/** An item was over. Only whoever still sees its last picture gets to see the next one. */
+internal val ChannelMutation.ends get() = commandKind == "complete_item" || commandKind == "advance" && runCatching {
+    channelRequestJson.parseToJsonElement(body).jsonObject["command"]?.jsonObject?.get("reason")?.jsonPrimitive?.content
+}.getOrNull() == "eof"
 internal val ChannelMutation.expectedModeRevision: Long? get() = runCatching {
     channelRequestJson.parseToJsonElement(body).jsonObject["expected_mode_revision"]?.jsonPrimitive?.long
 }.getOrNull()

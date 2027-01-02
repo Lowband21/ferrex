@@ -30,7 +30,7 @@ internal fun PhoneDiscoveryConsideredPanel(presentation: PhoneSearchPresentation
     val actions = presentation.actions
     if (page.loading) FerrexFeedback("Loading stored titles…", kind = FeedbackKind.Progress)
     else page.error?.let {
-        FerrexFeedback(it, action = FerrexStatusAction("Retry this page", enabled = review.editable, onClick = actions.onRetryConsidered),
+        FerrexFeedback(it, action = FerrexStatusAction("Retry this page", enabled = review.editable, rereads = true, onClick = actions.onRetryConsidered),
             testTag = "phone-considered-retry")
     }
     BackHandler(enabled = !presentation.proposalSave.busy) { actions.onCloseConsidered() }

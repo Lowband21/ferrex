@@ -52,6 +52,7 @@ internal fun TvSearchPanel(
     suggestions: com.ferrex.android.ui.home.CatalogSuggestions? = null,
 ) {
     val p = presentation
+    RereadAfterOutage { if (p.canSubmit) p.actions.submit() }
     val input = remember { FocusRequester() }
     var queryFocused by remember(p.scope.directoryName) { mutableStateOf(false) }
     // Preserve the IME's text, selection and composition before asynchronous

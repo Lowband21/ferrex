@@ -174,6 +174,8 @@ internal class CutEvening(
     val progress = mutableListOf<Pair<String, Double>>()
     val stops = mutableListOf<String>()
     val ends = mutableListOf<String>()
+    /** How often what is over was asked to begin once more. */
+    var replays = 0
     /** The server's receipt for the end of what plays. */
     var receipt = CompletableDeferred<Boolean>()
     var login = true
@@ -257,7 +259,7 @@ internal class CutEvening(
                         host.finish(launch, authorized = false, priorityStop = true, rest = true)
                     }
                 }
-            })
+            }, replay = { _, _ -> replays++; true })
         val viewing = object : PlaybackContext { override val kind = PlaybackContextKind.Ordinary }
         if (received) check(host.launchReceived(BoundPlaybackTarget(route, binding), 0.0, startPaused = false) is PlaybackAdmission.Ready)
         else check(host.launchExecution(PlaybackExecution(viewing, route, binding, changes, PlaybackStartState(true, PlaybackTrackPreferences()))))

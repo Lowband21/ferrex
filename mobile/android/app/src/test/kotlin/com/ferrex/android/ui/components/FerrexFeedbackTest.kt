@@ -16,8 +16,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.companion.wire.MediaId
+import com.ferrex.android.core.companion.wire.WireUuid
+import com.ferrex.android.core.watch.*
 import com.ferrex.android.ui.RenderedScreen
+import com.ferrex.android.ui.detail.rememberPhoneDetailGlobalWatch
 import com.ferrex.android.ui.theme.FerrexTheme
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -137,6 +144,74 @@ class FerrexFeedbackTest {
             screen.tap("feedback.action.0")
             assertEquals(1, requests)
             assertNull(screen.says("feedback.review"))
+        }
+    }
+
+    @Test fun whatAnOutageLeftUnreadIsReadAgainOnceAndAWriteIsNot() {
+        var returns by mutableLongStateOf(0)
+        var unread by mutableStateOf(true)
+        var online by mutableStateOf(true)
+        var reads = 0
+        var writes = 0
+        RenderedScreen(720, 1280, television = false) {
+            FerrexTheme {
+                CompositionLocalProvider(LocalRestorations provides returns) {
+                    if (unread) FerrexFeedback("Episodes unavailable", kind = FeedbackKind.WarningToast,
+                        action = FerrexStatusAction("Retry", enabled = online, rereads = true) { reads++ })
+                    FerrexFeedback("Save unknown", kind = FeedbackKind.Issue, action = FerrexStatusAction("Retry save") { writes++ })
+                }
+            }
+        }.use { screen ->
+            screen.tap("feedback.dismiss")
+            assertNotNull(screen.says("feedback.review"))
+            assertEquals("showing it reads nothing", 0, reads)
+            online = false; returns++
+            screen.settle()
+            assertEquals("nothing can be read yet", 0, reads)
+            online = true
+            screen.settle()
+            assertEquals(0, reads)
+            returns++
+            screen.settle()
+            assertEquals(1, reads)
+            screen.settle()
+            assertEquals("once for each return", 1, reads)
+            unread = false
+            screen.settle()
+            returns++
+            screen.settle()
+            assertEquals(1, reads)
+            assertEquals(0, writes)
+        }
+    }
+
+    /** The title page puts the record's warning away while the connection is down. */
+    @Test fun aWatchRecordIsReadAgainAfterAnOutageThatHidItsWarning() {
+        val title = MediaId(MediaId.Kind.Movie, WireUuid("00000000-0000-0000-0000-000000000010"))
+        val reads = mutableListOf<List<MediaId>>()
+        val port = object : GlobalWatchPresentationPort {
+            override val state = MutableStateFlow(GlobalWatchState(error = "watch_unavailable"))
+            override fun refresh(targets: List<MediaId>): Deferred<Boolean> = CompletableDeferred(false).also { reads += targets }
+            override fun presentation(target: MediaId, visitCurrent: () -> Boolean) =
+                GlobalWatchPresentation(target, null, false, state.value.error, null, null, null, null, null)
+            override fun recover(originalCommandId: WireUuid): Deferred<ManualWatchOutcome> = error("Nothing was changed")
+        }
+        var returns by mutableLongStateOf(0)
+        var visible by mutableStateOf(true)
+        RenderedScreen(720, 1280, television = false) {
+            CompositionLocalProvider(LocalRestorations provides returns) {
+                rememberPhoneDetailGlobalWatch(port, title, visit = 1, visible) { true }
+            }
+        }.use { screen ->
+            assertEquals(listOf(listOf(title)), reads)
+            returns++
+            screen.settle()
+            assertEquals(listOf(listOf(title), listOf(title)), reads)
+            visible = false
+            screen.settle()
+            returns++
+            screen.settle()
+            assertEquals("another page is in front", 2, reads.size)
         }
     }
 

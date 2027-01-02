@@ -42,6 +42,10 @@ internal class ChannelRuntimeControllerBinding(
 ) : ChannelRuntimeFeaturePort, ChannelRemotePlaybackPort {
     private val admissions = Mutex()
     private var waiting = 0
+    /** An item is over, and the server cannot hear of it before it has answered something else. */
+    private val endWaits = MutableStateFlow(false)
+    /** What had asked for silence when somebody last wanted another item to play. */
+    private var hushesBefore = 0L
     private var admitting: ChannelPlaybackContext? = null
     private lateinit var adapter: ChannelPlaybackExecutionAdapter
     private data class RefusedLaunch(val context: ChannelPlaybackContext, val launchId: Long,
@@ -186,17 +190,35 @@ internal class ChannelRuntimeControllerBinding(
                 val result = enqueue(context, command)
                 if (result !is ApiResult.Success) {
                     val checkpoint = (command as? ChannelRuntimeCommand.Finite)?.command is FiniteCommand.Checkpoint || (command as? ChannelRuntimeCommand.Personal)?.command is PersonalCommand.Checkpoint
-                    if (!checkpoint) host.channelStatus.value = host.channelStatus.value?.copy(problem = when (result) {
+                    // A pause that came too late for its item is no problem of the one that plays by then.
+                    if (!checkpoint && adapter.ownsPlayback(context)) host.channelStatus.value = host.channelStatus.value?.copy(problem = when (result) {
                         is ApiResult.HttpError -> result.message; is ApiResult.NetworkError -> result.message; else -> "The channel action couldn’t be sent."
                     }, sending = false)
                 }
                 return result
             }
+            override suspend fun outwaited(): Boolean {
+                // What was sent before an end comes first, and can take long to find out that nobody is there.
+                if (!controller.awaitsServer.value && !endWaits.value) return false
+                combine(controller.awaitsServer, endWaits) { away, behind -> away || behind }.first { !it }
+                return true
+            }
         }, scope)
+        scope.launch {
+            controller.awaitsServer.collect { waits -> if (!waits || host.context is ChannelExecutionContext) host.awaitServer(waits) }
+        }
         host.channelRecoveryCurrent = { context -> recoverySession(context.channel) != null || displaced(context.channel) }
         host.channelControl = { control, captured, origin, stillCurrent, completed ->
+            // Another item may be on its way already, and that begins the way it was last asked for.
+            if (control == PlaybackControl.SetPlaying(true)) hushesBefore = host.hushes
+            else if (control == PlaybackControl.SetPlaying(false)) host.hush()
             if (control !is PlaybackControl.SetPlaying || !stillCurrent()) {
                 completed(PlaybackControlResult.Rejected); false
+            } else if (host.channelNativeEnd(captured) != null) {
+                // This item is over, and the server hears of it already. The next one begins as the viewer wants this one to be.
+                val applied = host.applyAuthorizedControl(control, host.nativeGeneration, stillCurrent)
+                completed(if (applied) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
+                applied
             } else {
                 val launch = host.launchId; val generation = host.nativeGeneration; val mutation = host.localMutationSequence
                 var superseded = false
@@ -214,7 +236,7 @@ internal class ChannelRuntimeControllerBinding(
         }
         host.retryChannel = retry@{ shown ->
             val context = currentRecovery(shown) ?: return@retry
-            if (shown.pending) controller.retryPending()
+            if (shown.pending) { hushesBefore = host.hushes; controller.retryPending() }
             else scope.launch(start = CoroutineStart.UNDISPATCHED) { resumeChannelLocal(context) }
         }
         host.skipChannel = skip@{ shown ->
@@ -238,7 +260,7 @@ internal class ChannelRuntimeControllerBinding(
         host.lineupControl = advance@{ action ->
             val expected = (host.context as? ChannelExecutionContext)?.channel ?: return@advance false
             val state = controller.admittedState()
-            if (state.sending || state.pending != null || state.failure != null || host.remoteControlSelected ||
+            if (state.sending || state.pending != null || trouble(state) != null || host.remoteControlSelected ||
                 !adapter.canSteer(expected) || channelLineupAction(expected, channelQueueState()?.second,
                     host.nativeGeneration, state.capabilities?.item_navigation_version == 1) != action) return@advance false
             host.beforeLocalMutation()
@@ -273,7 +295,7 @@ internal class ChannelRuntimeControllerBinding(
                 }
                 val preview = rotation?.future?.takeUnless { it.stale }?.turns?.firstOrNull()?.items?.firstOrNull()
                 host.channelStatus.value = if (context == null) null else ChannelPlayerStatus(title,
-                    state.failure?.displayMessage ?: when (session) {
+                    trouble(state)?.displayMessage ?: when (session) {
                         is ChannelSessionDocument.Finite -> "This programme couldn’t start.".takeIf { session.session.status == FiniteSessionStatus.NeedsAttention }
                         is ChannelSessionDocument.Personal -> (session.session.future.notices.firstOrNull()?.message
                             ?: "This programme couldn’t start.").takeIf { session.session.status == PersonalSessionStatus.NeedsAttention }
@@ -331,12 +353,14 @@ internal class ChannelRuntimeControllerBinding(
             controller.isIssuedPlaybackCurrent(context) && current(context) && nativeContinuationCurrent()
         refusedLaunch = null
         var immediateResult: Boolean? = null
+        val hushes = host.hushes
         launchPreparation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val ready = try { withTimeoutOrNull(5_000) { prepareRoute(context) } == true }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { false }
             if (!stillCurrent()) { immediateResult = false; return@launch }
-            immediateResult = if (ready) deliverPlayback(context, startPaused, origin, allowed, onNativeAttempt, trackPreferences)
+            val quiet = startPaused || origin == PlaybackInputOrigin.Local && host.hushes != hushes
+            immediateResult = if (ready) deliverPlayback(context, quiet, origin, allowed, onNativeAttempt, trackPreferences)
                 else { refusedLaunch = captured; launchRejected(context); reportLoadFailed(context); false }
         }
         launchPreparation?.invokeOnCompletion { finished() }
@@ -352,6 +376,10 @@ internal class ChannelRuntimeControllerBinding(
         refusedLaunch = refusal; launchRejected(context); reportLoadFailed(context)
         return false
     }
+
+    /** What plays goes on without a read that the server did not answer, and nobody has to hear of it. */
+    private fun trouble(state: ChannelFeatureState) =
+        state.failure?.takeUnless { it.delivery == ChannelDelivery.ReadOnly && it.isAbsence }
 
     private fun recovery(state: ChannelFeatureState, session: ChannelSessionDocument?): ChannelRecovery {
         val ticket = when (session) {
@@ -548,10 +576,17 @@ internal class ChannelRuntimeControllerBinding(
         // but never autoplay after replacement, exit, or native activity on this same player.
         // Volume and mute do not consume the retained terminal segment.
         val continuationCurrent = { !eof || (execution != null && end != null && host.retainsChannelEnd(execution, end)) }
+        val pausing = (command as? ChannelRuntimeCommand.Finite)?.command is FiniteCommand.Pause || (command as? ChannelRuntimeCommand.Personal)?.command is PersonalCommand.Pause
+        if (!checkpoint && !pausing) hushesBefore = host.hushes
+        // The ended player knows of a pause. One that stands still for what comes next does not hear of it any more.
+        // After a device slept nobody waits at it any more, and what comes next makes no sound by itself.
+        val asked = host.clock()
+        val startPaused = { eof && host.player?.playWhenReady == false || host.hushes != hushesBefore || host.clock() - asked > LATE_MS }
         // Bound unsent samples; reserve a slot for the one terminal/steering event. No new journal.
         if (checkpoint && (waiting > 0 || controller.admittedState().let { it.pending != null || it.sending })) return ApiResult.Success(Unit)
         if (waiting >= if (checkpoint) 1 else 9) return ApiResult.NetworkError("Channel observation admission capacity reached")
         waiting++
+        if (eof) endWaits.value = true
         try {
             return admissions.withLock {
                 if (controller.admittedState().pending != null && !controller.admittedState().sending) controller.retryPending()
@@ -573,7 +608,7 @@ internal class ChannelRuntimeControllerBinding(
                                 is FiniteCommand.PreviousItem -> action.copy(observation = null)
                                 else -> action
                             } else finite.command
-                            controller.finite(currentBinding, (action as? FiniteCommand.Switch)?.channel_id ?: context.ticket.channel_id, action, if (action is FiniteCommand.Exit || action is FiniteCommand.LoadFailed) null else context, nativeContinuationCurrent = continuationCurrent)
+                            controller.finite(currentBinding, (action as? FiniteCommand.Switch)?.channel_id ?: context.ticket.channel_id, action, if (action is FiniteCommand.Exit || action is FiniteCommand.LoadFailed) null else context, startPaused = startPaused, nativeContinuationCurrent = continuationCurrent)
                         }
                         is ChannelPlaybackContext.Personal -> {
                             val personal = command as? ChannelRuntimeCommand.Personal ?: return@withLock stale()
@@ -583,11 +618,12 @@ internal class ChannelRuntimeControllerBinding(
                                 is PersonalCommand.PreviousItem -> action.copy(observation = null)
                                 else -> action
                             } else personal.command
-                            controller.personal(currentBinding, (action as? PersonalCommand.Switch)?.channel_id ?: context.ticket.ticket.channel_id, action, if (action is PersonalCommand.Exit || action is PersonalCommand.LoadFailed) null else context, nativeContinuationCurrent = continuationCurrent)
+                            controller.personal(currentBinding, (action as? PersonalCommand.Switch)?.channel_id ?: context.ticket.ticket.channel_id, action, if (action is PersonalCommand.Exit || action is PersonalCommand.LoadFailed) null else context, startPaused = startPaused, nativeContinuationCurrent = continuationCurrent)
                         }
                     }
                 } finally { admitting = null }
                 if (!accepted) return@withLock stale()
+                if (eof) endWaits.value = false
                 val operation = controller.admittedState().pending?.mutation?.operationId ?: return@withLock stale()
                 val settled = controller.settlement.first { it?.operationId == operation }!!
                 when (val result = settled.result) {
@@ -595,7 +631,7 @@ internal class ChannelRuntimeControllerBinding(
                     is ChannelResult.Failure -> ApiResult.HttpError(result.error.httpStatus ?: 503, result.error.displayMessage)
                 }
             }
-        } finally { waiting--; if (waiting == 0) adapter.refreshSource() }
+        } finally { if (eof) endWaits.value = false; waiting--; if (waiting == 0) adapter.refreshSource() }
     }
 
     private class RemoteOperation(val outcome: kotlinx.coroutines.Deferred<ApiResult<Unit>>) {
@@ -777,8 +813,8 @@ internal class ChannelRuntimeControllerBinding(
         val binding = controller.admittedState().binding ?: return@remoteOperation stale()
         if (!controller.remotePlaybackAllowed(commandId)) return@remoteOperation ApiResult.HttpError(409, "Playback was closed on this device.")
         val expectedMode = controller.admittedState().mode?.revision ?: return@remoteOperation stale()
-        val accepted = if (personal) controller.personal(binding, channelId, PersonalCommand.Resume(channelId), commandId = commandId, startPaused = startPaused, remoteOrigin = true)
-            else controller.finite(binding, channelId, FiniteCommand.Resume(channelId), commandId = commandId, startPaused = startPaused, remoteOrigin = true)
+        val accepted = if (personal) controller.personal(binding, channelId, PersonalCommand.Resume(channelId), commandId = commandId, startPaused = { startPaused }, remoteOrigin = true)
+            else controller.finite(binding, channelId, FiniteCommand.Resume(channelId), commandId = commandId, startPaused = { startPaused }, remoteOrigin = true)
         if (accepted) remoteSubmissions[commandId] = RemoteSubmission(channelId, ChannelJournalScope.from(binding), expectedMode)
         awaitCommand(accepted, commandId).also {
             val pending = controller.admittedState().pending?.takeIf { it.mutation.operationId == commandId }
@@ -866,7 +902,8 @@ internal class ChannelRuntimeControllerBinding(
             }
         }
         if (!sameLaunch()) return ApiResult.Success(Unit)
-        when (val ready = controller.prepareExit(channel, ::sameLaunch)) {
+        // The server has to hear that this screen is done, also if it restarts just now.
+        when (val ready = controller.prepareExit(channel, patient = true, stillCurrent = ::sameLaunch)) {
             is ChannelResult.Failure -> return if (!sameLaunch()) ApiResult.Success(Unit) else ApiResult.HttpError(ready.error.httpStatus ?: 503, ready.error.displayMessage)
             else -> Unit
         }
@@ -898,4 +935,9 @@ internal class ChannelRuntimeControllerBinding(
     }
 
     private fun stale() = ApiResult.HttpError(409, "Channel observation was not admitted; use the original controller recovery state")
+
+    private companion object {
+        /** Longer than a command waits for a server that is away, also behind another one that waits. */
+        const val LATE_MS = 300_000L
+    }
 }

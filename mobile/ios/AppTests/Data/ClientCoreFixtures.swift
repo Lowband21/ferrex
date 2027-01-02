@@ -35,6 +35,8 @@ final class FakeJSONServer {
     private var answers: [String: [NativeResponse]] = [:]
     /// Per path: an error the seam throws instead of answering.
     var errors: [String: NativeRequestError] = [:]
+    /// In the place of an answer: nobody gives one.
+    static let silence = NativeResponse(status: 0)
     /// Paths whose answers wait for `release()`, as a slow server's do.
     var held: Set<String> = []
     private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -84,6 +86,7 @@ final class FakeJSONServer {
             queue.removeFirst()
             answers[request.path] = queue
         }
+        if first == Self.silence { throw NativeRequestError.unreachable }
         return first
     }
 

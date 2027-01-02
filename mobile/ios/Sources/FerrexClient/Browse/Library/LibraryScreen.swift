@@ -206,7 +206,7 @@ struct LibraryContent: View {
         case .failed(let message):
             empty(BrowseEmptyState(title: "Libraries could not be loaded", message: message, tone: .error,
                                   action: BrowseRecoveryAction(label: "Retry", symbol: "arrow.clockwise") {
-                                      Task { await model.load() }
+                                      Task { await model.retrySync() }
                                   }))
         case .ready:
             if model.libraries.isEmpty {

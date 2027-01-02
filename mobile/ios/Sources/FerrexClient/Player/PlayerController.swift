@@ -42,7 +42,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     @ObservationIgnored var diagnostics: NativeDiagnostics?
     private(set) var status: Status = .idle {
         didSet {
-            guard oldValue != status, let diagnostics else { return }
+            guard oldValue != status else { return }
+            tellWaiting()
+            guard let diagnostics else { return }
             // Do not forward the title, position, resolution copy or error.
             let event: NativeDiagnosticEvent = switch status {
             case .resolving: .playbackResolving
@@ -117,6 +119,13 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     @ObservationIgnored var progressWait: Duration = .seconds(2)
     /// The playback close `changes` announces once its last write is answered.
     @ObservationIgnored private var pendingChange: UUID?
+    /// What comes next waits for the server, and is asked for again until it answers.
+    private var absence: Absence? {
+        didSet { tellWaiting() }
+    }
+    var awaitsServer: Bool { absence != nil || channel?.awaitsServer == true }
+    @ObservationIgnored private var nextTry: Task<Void, Never>?
+    @ObservationIgnored var patience = Patience()
 
     init(owner: any PlaybackOwnerPort, readiness: any DetailReadinessProviding, send: @escaping ClientRequestSend,
          clock: any PresentationClock, layers: (any PlaybackLayerHost)?,
@@ -304,6 +313,8 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         if request.start == .saved, case .media(let media, _) = target {
             target = .media(media: media, progress: .unread)
         }
+        // Rust tells only a view that has changed, and the same refusal can come twice in a row.
+        step(.back)
         step(.activate(request: Activation(authority: authority, target: target, start: request.start,
                                            readiness: readiness.readiness, policy: serverResumePolicy())))
     }
@@ -501,6 +512,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         switch view {
         case .idle: break
         case .resolving(let copy): status = .resolving(copy.en)
+        case .blocked(.offline, let copy): fail(.offline(copy.en))
         case .blocked(_, let copy), .unavailable(_, let copy): fail(.refused(copy.en))
         case .launching: status = .loading
         }
@@ -600,6 +612,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                 try await owner.play(native, tap: tap)
                 guard let self, self.generation == current else { return }
                 self.awaitingAdmission = false
+                self.absence = nil
                 self.ownerChanged()
                 if self.generation == current, self.catchingUp, native.storyStart {
                     self.openStory(for: native, generation: current)
@@ -653,12 +666,16 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             _ = owner.phase
             _ = owner.position
             _ = owner.channelPosition
+            _ = channel?.awaitsServer
+            _ = channel?.library
             _ = party?.room
             _ = party?.checking
             _ = party?.storyRoom
             _ = storyData?.features.session
+            _ = readiness.readiness
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
+                self?.tellWaiting()
                 self?.ownerChanged()
                 self?.watchOwner()
             }
@@ -827,11 +844,14 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     private func fail(_ failure: PlayerFailure) {
+        if waits(out: failure) { return }
         if let channel {
             let position = stopProgramme()
             switch failure {
             case .streamLost: channel.failed(position, interrupted: true)
             case .notAllowed: channel.failed(position, saying: failure.message)
+            // The title is not to blame, and nobody is there who could be told.
+            case _ where failure.isAbsence: channel.interrupted()
             default: channel.failed(position)
             }
             return
@@ -858,6 +878,59 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         if played { playbackChanged() }
         status = .failed(failure)
         presented = true
+    }
+
+    // MARK: While the server is away
+
+    struct Patience {
+        /// Between two tries. The last one is also for all that follow.
+        var pauses: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(5)]
+        var limit = Duration.seconds(120)
+    }
+
+    struct Absence {
+        let since = ContinuousClock.now
+        private(set) var tries = 0
+
+        /// How long to wait before the next try. Nil once it has been too long for a restart.
+        mutating func pause(_ patience: Patience) -> Duration? {
+            guard since.duration(to: .now) < patience.limit,
+                  let pause = patience.pauses.dropFirst(tries).first ?? patience.pauses.last else { return nil }
+            tries += 1
+            return pause
+        }
+    }
+
+    /// What comes next waits for a server that is away: one that restarts is back within a minute or so. False for any
+    /// other failure, after too long, and for a title that somebody starts from its page. They are better told at once.
+    private func waits(out failure: PlayerFailure) -> Bool {
+        guard failure.isAbsence, request != nil, channel != nil || (solo && episodes != nil) else { return false }
+        var absence = self.absence ?? Absence()
+        guard let pause = absence.pause(patience) else { return false }
+        let played = launched != nil
+        stopFollowing(waiting: absence)
+        if played { owner.stopPlayback() }
+        status = .loading
+        owner.lookForServer()
+        nextTry = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: pause) } catch { return }
+            guard let self, let request = self.request else { return }
+            // What played before has been stopped already. A pause between two episodes stays the page that waits.
+            self.activate(request, paused: false, queue: self.episodes, confirmed: true, afterCut: self.cut.stage != nil)
+        }
+        return true
+    }
+
+    /// Whether playback here stands still, and for want of an answer from the server.
+    private func tellWaiting() {
+        let stands = switch status {
+        // A title from the library plays on a page of its own, over this one.
+        case .resolving, .loading, .buffering: channel?.library == nil || channel?.awaitsServer == true
+        // A channel goes on from a pause only once the server has heard of it.
+        case .paused: channel?.awaitsServer == true
+        case .idle, .playing, .failed: false
+        }
+        party?.restart.playback(stands: stands, waits: awaitsServer || !readiness.readiness.networkActions)
     }
 
     /// A new Play replaces what plays.
@@ -930,7 +1003,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         catchUpNotice = nil
     }
 
-    private func stopFollowing() {
+    private func stopFollowing(waiting: Absence? = nil) {
         cancelCatchUp()
         story.retire()
         tap?.finish(.cancelled)
@@ -939,6 +1012,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         reads.removeAll()
         playTask?.cancel()
         playTask = nil
+        nextTry?.cancel()
+        nextTry = nil
+        absence = waiting
         generation += 1
         launched = nil
         awaitingAdmission = false
@@ -970,7 +1046,7 @@ extension PlayerController: ChannelEngine {
     func playChannel(_ action: ChannelTune, title: String, caller: CallerToken, port: any ChannelPlaybackPort) -> Bool {
         guard canTune, action != .exit, let opened = layers?.playStarted(caller: caller) else { return false }
         layer = opened
-        let selection = ChannelPlayerSession(title: title, caller: caller, port: port, player: self)
+        let selection = ChannelPlayerSession(title: title, caller: caller, port: port, player: self, patience: patience)
         channel = selection
         self.title = title
         status = .resolving("Checking channel…")
@@ -988,21 +1064,29 @@ extension PlayerController: ChannelEngine {
     }
 
     func resolveLibrary(_ session: ChannelPlayerSession, item: ContentId, position: UInt64, launch: UUID) async throws -> CatalogBrowser {
-        guard let store = libraryStore, let features = store.features, let scope = features.session?.scope,
+        guard let store = libraryStore, let features = store.features else { throw ChannelDeliveryError.changed }
+        // There is no session without a server, and the one after an outage is another one.
+        guard let visit = features.session,
               let browser = features.libraryBrowser(permitted: { [weak store, weak session, weak self] in
                   guard let self, let session, session === self.channel, self.layer != nil,
-                        self.authority != nil, store?.authority == scope.authority, store?.listening == nil else { return false }
+                        self.authority != nil, store?.authority == visit.scope.authority, store?.listening == nil else { return false }
                   return session.acceptsLibrary(launch)
-              }) else { throw ChannelDeliveryError.changed }
+              }) else { throw ChannelDeliveryError.away }
         do {
             try await browser.enterProgramme(item, position: position)
             guard browser.current, session === channel else { throw ChannelDeliveryError.changed }
             return browser
         } catch {
             browser.close()
-            throw error
+            switch error {
+            case NativeRequestError.unreachable, NativeRequestError.notReady: throw ChannelDeliveryError.away
+            case _ where features.session != visit: throw ChannelDeliveryError.away
+            default: throw error
+            }
         }
     }
+
+    func lookForServer() { owner.lookForServer() }
 
     func resumeConfirmed(_ session: ChannelPlayerSession) {
         if session === channel, let video = session.library?.screen.playback { video.play(); return }

@@ -207,6 +207,37 @@ final class LibraryBrowseModelTests: XCTestCase {
         XCTAssertEqual(catalog.libraryReads, 2, "Retry sync reads the libraries again")
     }
 
+    /// What an outage left unread is read when the server is back, without a
+    /// tap. A page that loaded stays as it is.
+    @MainActor
+    func testTheServersReturnReadsWhatTheOutageLeftUnread() async {
+        let catalog = BrowseFixtureCatalog()
+        let listed = catalog.snapshot
+        catalog.snapshot = LibraryCatalogSnapshot(libraries: [], status: LibraryCacheStatus(freshness: .empty),
+                                                  error: "The server did not answer")
+        let store = await loadedStore(catalog)
+        let model = store.library
+        XCTAssertEqual(model.phase, .failed("The server did not answer"))
+        catalog.snapshot = listed
+        await model.restored()
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(catalog.syncRetries, 1)
+        XCTAssertEqual(model.currentPage?.cards.count, 4)
+
+        catalog.answer = { _, _ in .failure("The server did not answer") }
+        await model.retryQuery()
+        XCTAssertEqual(model.controls.error, "The server did not answer")
+        catalog.answer = nil
+        await model.restored()
+        XCTAssertNil(model.controls.error)
+        XCTAssertEqual(model.currentPage?.cards.count, 4)
+
+        let asked = catalog.queries.count
+        await model.restored()
+        XCTAssertEqual(catalog.queries.count, asked)
+        XCTAssertEqual(catalog.libraryReads, 2)
+    }
+
     @MainActor
     func testARemovedLibraryFallsBackToAPermittedOne() async {
         let catalog = BrowseFixtureCatalog()

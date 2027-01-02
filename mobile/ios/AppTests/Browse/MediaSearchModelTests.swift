@@ -88,6 +88,45 @@ final class MediaSearchModelTests: XCTestCase {
         XCTAssertEqual(MediaSearchFailureKind.networkOffline.title, "Search is offline")
     }
 
+    /// The server's return reaches every destination of Browse, also those
+    /// no page shows, and none of them reads what it has already.
+    @MainActor
+    func testTheServersReturnReadsEveryDestinationTheOutageLeftUnread() async throws {
+        let catalog = BrowseFixtureCatalog(), feed = BrowseFixtureHome(), service = BrowseFixtureSearch()
+        let store = BrowseStore(catalog: catalog, home: feed, search: service, images: BrowseFixtureImages())
+        store.bind(BrowseFixture.authority())
+        let home = try XCTUnwrap(store.home), search = try XCTUnwrap(store.search)
+        catalog.answer = { _, _ in .failure("No connection.") }
+        feed.outcome = .failure("No connection.")
+        service.answer = { request in
+            .failure(MediaSearchFailure(query: request.text, kind: .networkOffline, message: "No connection.", retryable: true))
+        }
+        await store.library.loadIfNeeded()
+        await home.loadIfNeeded()
+        search.editQuery("heat")
+        await search.runPendingSearch()
+        XCTAssertEqual(store.library.controls.error, "No connection.")
+        XCTAssertEqual(home.presentation.status, .error)
+        XCTAssertEqual(search.state.outcome?.failure?.kind, .networkOffline)
+
+        catalog.answer = nil
+        feed.outcome = .ready(BrowseFixture.homeSnapshot)
+        service.answer = { request in BrowseFixture.page(request.text, [BrowseFixture.result(1, "Heat")]) }
+        store.restored()
+        let back = await BrowseFixture.settle {
+            store.library.currentPage != nil && home.presentation.status == .ready && search.state.entries.count == 1
+        }
+        XCTAssertTrue(back)
+        XCTAssertNil(store.library.controls.error)
+
+        let reads = (catalog.queries.count, feed.reads, service.requests.count)
+        store.restored()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(catalog.queries.count, reads.0)
+        XCTAssertEqual(feed.reads, reads.1)
+        XCTAssertEqual(service.requests.count, reads.2)
+    }
+
     @MainActor
     func testLoadMoreAppendsAndAFailureKeepsTheLoadedRows() async {
         let service = BrowseFixtureSearch()

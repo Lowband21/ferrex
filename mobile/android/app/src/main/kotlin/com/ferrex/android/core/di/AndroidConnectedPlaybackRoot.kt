@@ -103,7 +103,7 @@ internal class AndroidConnectedPlaybackRoot(
         com.ferrex.android.core.broadcast.BroadcastTransport(
             scope,
             capture = { binding ->
-                channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.current) }
+                channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.unanswered, it.current) }
             },
             canTune = { !closed.get() && localPlayerFree() },
         )
@@ -111,7 +111,7 @@ internal class AndroidConnectedPlaybackRoot(
 
     private fun localPlayerFree() = host.activeRoute == null
     private val channelTransport = OkHttpChannelTransport(capture = { binding ->
-        channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.current) }
+        channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.unanswered, it.current) }
     })
     private val homeArtwork = HomeProgrammeArtwork(
         resolve = channelTransport::programmeReferences,
@@ -524,7 +524,7 @@ internal class AndroidConnectedPlaybackRoot(
         val request = runCatching { interceptor.bindAuthRequest(binding.origin) }.getOrNull() ?: return@synchronized null
         val credential = interceptor.contentAccessCredential()
         val bearer = credential.bearer ?: return@synchronized null
-        ChannelStreamCredentials(bearer, { interceptor.answered(request, it) }) {
+        ChannelStreamCredentials(bearer, { interceptor.answered(request, it) }, { interceptor.unanswered(request) }) {
             val latest = interceptor.contentAccessCredential()
             current(binding) && auth.authenticatedDeviceIdentity() == device && interceptor.isCurrent(request) &&
                 latest.epoch == credential.epoch && latest.revision == credential.revision && latest.bearer == bearer
@@ -671,6 +671,9 @@ internal class AndroidConnectedPlaybackRoot(
             channels.homeChanges.map { channels.admittedHomeSummaries() }.distinctUntilChanged().collectLatest(homeArtwork::load)
         }
         scope.launch {
+            connection.session.map { it?.restorations }.distinctUntilChanged().drop(1).collect { channels.restored() }
+        }
+        scope.launch {
             merge(channels.state.map { Unit }, channelFeature.programmeViewport.map { Unit }, host.updates.map { Unit }, changes)
                 .map { programmeDemand() }.distinctUntilChanged().collectLatest(programmeMetadata::load)
         }
@@ -687,6 +690,7 @@ internal class AndroidConnectedPlaybackRoot(
                     streams.prepare(authority.content.origin, issued.route,
                         position ?: issued.route.initialStartPositionMs, credentials, ownOrder = true)
             }, queueEof = { route -> playerQueue.ended(route) },
+            queueWaits = { route -> playerQueue.awaitsNext(route) },
 
             progressCommitted = { watchChanges.notifyWatchStateChanged("ordinary viewing acknowledgement") },
             placeStore = PlaybackPlaceStore(File(context.noBackupFilesDir, "ferrex/navigation/player-place-v1.json")),

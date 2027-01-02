@@ -18,6 +18,10 @@ public final class NativeSession {
     /// Settled manual writes and final playback samples, including recovery.
     public internal(set) var watchRevision: UInt64 = 0
     public internal(set) var writeIssue: NativeWriteIssue?
+    /// Rises each time the server is back in this session, also after an
+    /// outage too short to show in `state`. What it left unanswered can be
+    /// read again then.
+    public internal(set) var restorations: UInt64 = 0
 
     init() {}
 }

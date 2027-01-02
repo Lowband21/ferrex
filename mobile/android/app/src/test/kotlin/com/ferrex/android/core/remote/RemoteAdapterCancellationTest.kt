@@ -1002,14 +1002,15 @@ class RemoteAdapterCancellationTest {
 
                 party.restart.begun()
                 party.disconnect()
-                assertEquals("The server is restarting…", party.restart.words.value)
+                assertTrue(party.restart.ongoing.value)
+                assertNull("The film plays on", party.restart.words.value)
                 now += 40_000_000
                 val next = id()
-                party.restart.welcomed(restarted = true, together = party.active)
+                party.restart.welcomed()
                 party.welcome(next, if (kept == false) 7u else partyProtocol())
                 if (kept == null) {
                     party.receive(PartyEvent.Refused(sent.last().id, PartyProblem.UNAVAILABLE))
-                    assertNull("The server is back", party.restart.words.value)
+                    assertNull("The panel says it", party.restart.words.value)
                     assertEquals(PartyProblem.UNAVAILABLE, party.state.value.problem)
                     assertTrue("The panel says why", party.panel.value)
                     continue
@@ -1024,7 +1025,7 @@ class RemoteAdapterCancellationTest {
                     runCurrent()
                     assertTrue(party.watching)
                     assertEquals(3uL, party.state.value.current!!.revision)
-                    assertEquals("The server restarted. You are still watching together.", party.restart.words.value)
+                    assertNull("They are still together", party.restart.words.value)
                 } else {
                     assertFalse(party.active)
                     assertEquals("The server restarted, and that ended the watch party. This screen goes on by itself.",

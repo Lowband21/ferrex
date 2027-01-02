@@ -14,6 +14,8 @@ protocol ChannelPlaybackPort: AnyObject {
     func playerOrder() async throws -> PlayerChannelOrder
     func tune(_ action: ChannelTune) async throws -> ChannelPlaybackView
     func control(_ action: ChannelControl, sample: ChannelSample?) async throws -> ChannelPlaybackView
+    /// The last command once more, exactly as it was, after nobody has answered it. The server carries it out once.
+    func again() async throws -> ChannelPlaybackView
     func resolve(_ item: ContentId) async throws -> (DetailPlaybackSubject, String)
     func finished(uncertain: Bool)
 }
@@ -28,7 +30,11 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
     let directory: ChannelDirectory
     let card: ChannelCard
     private let skip: ChannelGuideSkipHandle?
+    /// The directory's, or what the same account has in its place after an outage.
+    private var session: FeatureSession
     private var handle: ChannelPlaybackHandle?
+    /// Sent, and not answered. Whether it arrived is not known, so no other command may follow it.
+    private var unanswered: ChannelPlaybackCommandHandle?
     private(set) var rendererID: String?
     // Progress checkpoints leave a visible list in place. A withdrawal,
     // changed preview or replay target must replace that exact presentation.
@@ -45,7 +51,8 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
 
     func playerOrder() async throws -> PlayerChannelOrder {
         guard let order else { throw ChannelDeliveryError.changed }
-        let result = try await features.playerOrder(order, in: directory.session, deadline: deadline)
+        _ = try current()
+        let result = try await features.playerOrder(order, in: session, deadline: deadline)
         guard self.order == order else { throw ChannelDeliveryError.changed }
         return result
     }
@@ -55,6 +62,30 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
         self.directory = directory
         self.card = card
         self.skip = skip
+        session = directory.session
+    }
+
+    /// The guide reads everything again after an outage. What plays goes on with what it has, and the server still
+    /// refuses a command if the channel was changed from elsewhere in the meantime.
+    private func current() throws -> LiveClientData {
+        if features.session != session, survives {
+            guard let next = features.session else { throw ChannelDeliveryError.away }
+            if next.scope == session.scope, next.fullAccess == session.fullAccess { session = next }
+        }
+        return try features.current(session)
+    }
+
+    /// Still signed in, with the same libraries.
+    private var survives: Bool { features.data?.readBinding?.scope == session.scope }
+
+    /// Nobody answered. An answer is dropped as well once the session is lost.
+    private func isAway(_ error: any Error) -> Bool {
+        guard survives else { return false }
+        return switch error {
+        case ChannelDeliveryError.away, NativeRequestError.unreachable, NativeRequestError.notReady: true
+        case NativeRequestError.stale: features.session != session
+        default: false
+        }
     }
 
     var retainedResume: Bool { directory.client.support().retainedResume }
@@ -88,23 +119,37 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
     }
 
     func control(_ action: ChannelControl, sample: ChannelSample?) async throws -> ChannelPlaybackView {
-        let data = try features.current(directory.session)
-        guard let handle else { throw ChannelDeliveryError.changed }
+        guard let data = features.data, let handle else { throw ChannelDeliveryError.changed }
         let command = try handle.control(operation: data.makeRequestID(), action: action, sample: sample)
         return try await post(command)
     }
 
-    /// Never make a second write to learn whether an uncertain first one arrived.
+    func again() async throws -> ChannelPlaybackView {
+        guard let unanswered else { throw ChannelDeliveryError.changed }
+        return try await post(unanswered)
+    }
+
+    /// Never make a second write to learn whether an uncertain first one arrived. Only the same one may follow it.
     private func post(_ command: ChannelPlaybackCommandHandle) async throws -> ChannelPlaybackView {
-        let session = directory.session
-        let data = try features.current(session)
-        let request = try command.request(grant: session.grant)
         handle = nil
-        let start = ContinuousClock.now
-        let receipt = try await data.feature(request, in: session, content: false) { answer in
-            try command.decode(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
+        unanswered = command
+        let start: ContinuousClock.Instant
+        let receipt: ChannelPlaybackHandle
+        do {
+            let data = try current()
+            let session = self.session
+            let request = try command.request(grant: session.grant)
+            start = .now
+            receipt = try await data.feature(request, in: session, content: false) { answer in
+                try command.decode(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
+            }
+            try data.requireCurrent(session)
+        } catch {
+            if isAway(error) { throw ChannelDeliveryError.away }
+            unanswered = nil
+            throw error
         }
-        try data.requireCurrent(session)
+        unanswered = nil
         handle = receipt
         // A ticketless pause retains the installed decoder. A resumed
         // decoder may keep its native launch but receives a fresh directive.
@@ -116,14 +161,20 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
     }
 
     func resolve(_ item: ContentId) async throws -> (DetailPlaybackSubject, String) {
-        let session = directory.session
-        let data = try features.current(session)
-        let routes = try await data.resolve([item], in: session)
-        guard let route = routes[item]?.detailRoute, try ContentId(route.item) == item else { throw ChannelDeliveryError.changed }
-        let result = await LiveDetailRecords(data: data).record(for: route.item)
-        try data.requireCurrent(session)
-        guard let value = Self.subject(result, route: route) else { throw ChannelDeliveryError.changed }
-        return value
+        do {
+            let data = try current()
+            let session = self.session
+            let routes = try await data.resolve([item], in: session)
+            guard let route = routes[item]?.detailRoute, try ContentId(route.item) == item else { throw ChannelDeliveryError.changed }
+            let result = await LiveDetailRecords(data: data).record(for: route.item)
+            try data.requireCurrent(session)
+            if let value = Self.subject(result, route: route) { return value }
+            // Details that could not be read do not say why. A server that is there finds the title once more.
+            if case .failed = result { _ = try await data.resolve([item], in: session) }
+            throw ChannelDeliveryError.changed
+        } catch let error where isAway(error) {
+            throw ChannelDeliveryError.away
+        }
     }
 
     static func subject(_ result: DetailRecordLoad, route: BrowseDetailRoute) -> (DetailPlaybackSubject, String)? {
@@ -150,9 +201,10 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
 
     func finished(uncertain: Bool) {
         handle = nil
+        unanswered = nil
         order = nil
         deadline = nil
-        guard features.session == directory.session else { return }
+        guard features.session?.scope == session.scope else { return }
         features.channelHome?.invalidate()
         features.channelGuide.uncertainPlayback = uncertain
         features.channelGuide.revision &+= 1

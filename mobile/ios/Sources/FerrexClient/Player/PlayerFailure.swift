@@ -9,6 +9,8 @@ enum PlayerFailure: Hashable, Sendable {
     /// Rust's launch gate or play intent refused, or the server knows of
     /// nothing here that shows the file, with their copy.
     case refused(String)
+    /// The launch gate is closed while there is no connection, with Rust's copy.
+    case offline(String)
     /// The server does not have a film go on that has played, or has too much
     /// to do for another one, with its copy.
     case ended(String)
@@ -24,9 +26,9 @@ enum PlayerFailure: Hashable, Sendable {
     case missingFile
     /// The ticket was refused with 410.
     case gone
-    /// Another refusal of the ticket.
+    /// Another refusal of the ticket or of the stream.
     case refusedStatus(Int)
-    /// The server could not be asked for the ticket.
+    /// Nobody answered when the player asked for the ticket or the stream.
     case network
     /// What the server makes of the film is still too much for the connection.
     case tooSlow
@@ -41,7 +43,7 @@ enum PlayerFailure: Hashable, Sendable {
 
     var message: String {
         switch self {
-        case .refused(let copy), .ended(let copy): copy
+        case .refused(let copy), .offline(let copy), .ended(let copy): copy
         case .proxyIsolation:
             "A proxy or VPN is on, so direct playback can't keep the stream private. Turn it off, or connect over HTTPS."
         case .notAllowed: "This account may not play films. An administrator of this server can allow it."
@@ -72,6 +74,14 @@ enum PlayerFailure: Hashable, Sendable {
         }
     }
 
+    /// The server is away. An answer of its own, whatever it says, is none of these.
+    var isAbsence: Bool {
+        switch self {
+        case .offline, .network: true
+        default: false
+        }
+    }
+
     /// An admission refusal thrown by `NativeAuthorityOwner.play`; nil for a
     /// superseded request (another play, a close, the session's end), which
     /// the player follows from the owner's playback instead.
@@ -87,6 +97,7 @@ enum PlayerFailure: Hashable, Sendable {
             case 410: self = .gone
             default: self = .refusedStatus(status)
             }
+        case PlaybackTransportError.streamRefused(let status): self = .refusedStatus(status)
         case PlaybackTransportError.ticketUnavailable: self = .network
         case PlaybackTransportError.tooSlow: self = .tooSlow
         case PlaybackTransportError.streamFailed: self = .unplayable(detail: detail)

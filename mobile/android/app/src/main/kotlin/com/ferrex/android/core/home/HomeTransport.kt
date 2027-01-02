@@ -6,6 +6,7 @@ import com.ferrex.android.core.api.ferrexTransport
 
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.api.unanswered
 import kotlinx.coroutines.*
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.*
@@ -83,9 +84,11 @@ internal class OkHttpHomeTransport(
                     continuation.invokeOnCancellation { call.cancel() }
                     call.enqueue(object : Callback {
                         override fun onFailure(call: Call, e: IOException) {
+                            if (!call.isCanceled() && credentials.stillCurrent()) credentials.unanswered()
                             continuation.resume(ApiResult.NetworkError("Home acknowledgement unavailable"))
                         }
                         override fun onResponse(call: Call, response: Response) {
+                            if (response.unanswered) credentials.unanswered()
                             val result = response.use { handle(it, credentials) }
                             continuation.resume(result)
                         }

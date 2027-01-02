@@ -868,6 +868,7 @@ struct CatalogDiscoveries: View {
         .padding(.horizontal, 16)
         .id(retry)
         .task(id: term) { await load() }
+        .onServerReturn { if failed || browser?.current != true { Task { await load() } } }
         .onDisappear { browser?.close() }
     }
 

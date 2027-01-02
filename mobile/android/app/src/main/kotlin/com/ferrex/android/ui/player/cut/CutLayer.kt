@@ -329,12 +329,14 @@ private class CutKeys(private val cut: PlaybackCut, var focus: CutFocus, private
             CutStage.Film -> false
             CutStage.Black -> when {
                 key == Key.DirectionLeft -> { cut.wake(past = true); true }
+                key == Key.MediaPause && cut.opens -> { cut.stay(); true }
                 // An episode that comes by itself is only a moment away. Any other end can wait for a hand on the remote.
                 key.moves || key.presses || plays -> { if (!cut.opens) cut.wake(); true }
                 else -> false
             }
             CutStage.Opening -> when (key) {
                 Key.DirectionLeft -> { cut.stay(past = true); true }
+                Key.MediaPause -> { cut.stay(); true }
                 Key.DirectionUp -> focus.to(focus.stay)
                 Key.DirectionRight -> focus.to(focus.done)
                 Key.DirectionDown -> focus.to(focus.screen)

@@ -10,6 +10,7 @@ import android.view.KeyEvent.KEYCODE_DPAD_DOWN
 import android.view.KeyEvent.KEYCODE_DPAD_LEFT
 import android.view.KeyEvent.KEYCODE_DPAD_RIGHT
 import android.view.KeyEvent.KEYCODE_DPAD_UP
+import android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
 import android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -403,6 +404,22 @@ internal class TvCutTest {
             assertEquals(CutStage.Between, evening.cut.stage)
             assertFalse(evening.starts.single().current())
             assertEquals("Play next episode. Episode 2. Signal Grove", screen.focused())
+        }
+    }
+
+    @Test fun pauseHoldsTheEpisodeThatIsOnItsWay() {
+        for (waited in listOf(0L, 1_010L)) CutEvening().use { evening ->
+            evening.watching()
+            evening.native.end()
+            evening.confirmEnd()
+            evening.pass(waited)
+            television(evening).use { screen ->
+                screen.pressOnce(KEYCODE_MEDIA_PAUSE)
+                screen.settle()
+                assertEquals(CutStage.Between, evening.cut.stage)
+                assertFalse(evening.starts.single().current())
+                assertEquals("Play next episode. Episode 2. Signal Grove", screen.focused())
+            }
         }
     }
 

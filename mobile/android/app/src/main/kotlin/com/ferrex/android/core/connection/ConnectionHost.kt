@@ -484,7 +484,7 @@ class ConnectionHost(
             is ConnectionEffect.AuthorityRestored -> {
                 authority = effect.authority
                 restorations++
-                saves += { it.resumed() }
+                saves += { it.restored() }
             }
             // A foreground with nothing lost: only unresolved saves take their check step (D24).
             is ConnectionEffect.Foregrounded -> {

@@ -181,6 +181,48 @@ class PlaybackQueueBindingTest {
         } finally { native.host.close(); Dispatchers.resetMain() }
     }
 
+    /** The viewer had chosen before the end, and the server takes its time. If their choice cannot come, this ends like any other title. */
+    @Test fun anEndWaitsForTheTitleThatItsViewerAskedFor() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (plays in listOf(true, false)) {
+            // A host takes its scope with it.
+            val native = Native(CoroutineScope(backgroundScope.coroutineContext + Job()))
+            try {
+                val starts = mutableListOf<Pair<PlaybackRouteContract, (String?) -> Unit>>()
+                val rows = (1..3).map(::row)
+                val queue = PlaybackQueueBinding(native.host, read = read@ {
+                    val current = native.host.activeRoute ?: return@read null
+                    val index = rows.indexOfFirst { it.key == current.logicalMediaId }
+                    PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", current.logicalMediaId, 3u,
+                        rows.getOrNull(index - 1), rows.getOrNull(index + 1), false, upNext = null, channelNextTurn = false), rows,
+                        (1..3).associate { id(it) to route(it) }, QueueSeriesReturn(id(20), id(21), current.logicalMediaId, id(22)))
+                }, start = { target, current, complete ->
+                    if (!current()) false else { starts += target to complete; true }
+                })
+                native.host.queueBinding = queue
+                native.launch(route(1)); runCurrent(); queue.refresh()
+                assertTrue(native.host.dispatchControl(PlaybackControl.QueueJump(id(3))))
+                assertEquals(route(3), queue.asked)
+                val end = async { queue.ended(route(1)) }; runCurrent()
+                assertFalse(end.isCompleted)
+                assertEquals(route(1), native.host.activeRoute)
+                if (plays) native.launch(route(3))
+                starts.single().second(if (plays) null else "It could not start."); runCurrent()
+                if (!plays) {
+                    assertFalse(end.isCompleted)
+                    assertEquals(route(2), queue.asked)
+                    native.launch(route(2)); starts.last().second(null); runCurrent()
+                }
+                assertTrue(end.await())
+                assertNull(queue.asked)
+                assertEquals(if (plays) listOf(route(3)) else listOf(route(3), route(2)), starts.map { it.first })
+                assertEquals(starts.last().first, native.host.activeRoute)
+                assertNull(native.host.queueReturnRequest.value)
+            } finally { native.host.close() }
+        }
+        Dispatchers.resetMain()
+    }
+
     @Test fun channelNextUsesItsOwnerAndNeverEntersOrdinaryAutoAdvanceOrJump() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val native = Native(backgroundScope)

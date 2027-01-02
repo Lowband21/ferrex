@@ -453,6 +453,24 @@ class PlaybackFoundationTest {
         }
     }
 
+    /** A gateway answers for a server that restarts, and knows nothing of the report. What the server says itself is signed. */
+    @Test
+    fun onlyWhatTheServerSaysItselfIsAnAnswerToAReport() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val reporter = OkHttpPlaybackProgressReporter(OkHttpClient(), ServerConfig().apply { setUrl(server.url("/").toString()) })
+            suspend fun report(status: Int, signed: Boolean): ApiResult<Unit> {
+                server.enqueue(MockResponse().setResponseCode(status).apply { if (signed) setHeader("X-Ferrex-Boot", "run") })
+                return reporter.reportProgress(playbackRoute(startOver = true), positionSeconds = 12.5, durationSeconds = 100.0)
+            }
+            for (status in 502..504) {
+                assertTrue("$status", report(status, signed = false) is ApiResult.NetworkError)
+                assertEquals(status, (report(status, signed = true) as ApiResult.HttpError).code)
+            }
+            assertEquals(500, (report(500, signed = false) as ApiResult.HttpError).code)
+        }
+    }
+
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun transientNetworkFailureStopsAtRetryLimitWithoutInvalidatingSession() = runTest {

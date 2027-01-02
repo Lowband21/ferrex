@@ -3,6 +3,7 @@ package com.ferrex.android.ui.admin
 import com.ferrex.android.ui.components.FerrexFeedback
 import com.ferrex.android.ui.components.FeedbackKind
 import com.ferrex.android.ui.components.FerrexStatusAction
+import com.ferrex.android.ui.components.RereadAfterOutage
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -189,6 +190,7 @@ internal fun PhoneAccountWorkspace(
                             if (model.targetId == "new") add(FerrexStatusAction("Create another") { model.startAnother() })
                         }
                     }
+                    RereadAfterOutage { if (model.refreshFailed) model.refresh() }
                     if (model.notice != null || feedbackActions.isNotEmpty()) {
                         FerrexFeedback(model.notice ?: if (model.mustSignIn) "Sign in again" else "Saved",
                             kind = when {

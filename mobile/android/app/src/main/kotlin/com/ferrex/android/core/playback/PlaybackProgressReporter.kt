@@ -4,6 +4,7 @@ import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.FerrexApiClient
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.api.ServerConfig
+import com.ferrex.android.core.api.unanswered
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -61,6 +62,8 @@ class OkHttpPlaybackProgressReporter(
             httpClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
                     ApiResult.Success(Unit)
+                } else if (response.unanswered) {
+                    ApiResult.NetworkError("The server is away")
                 } else {
                     ApiResult.HttpError(response.code, response.message.ifBlank { "HTTP ${response.code}" })
                 }

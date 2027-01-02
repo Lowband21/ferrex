@@ -30,7 +30,8 @@ struct PlayerScreen: View {
            let browser = session.library, let video = browser.screen.playback {
             ChannelLibraryScreen(controller: controller, session: session, video: video,
                                  launch: launch, detail: browser.screen.detail, phase: scenePhase)
-                .id(launch)
+                // A title that is opened once more after an outage keeps its launch.
+                .id(ObjectIdentifier(video))
         } else { ordinary }
     }
 
@@ -70,7 +71,9 @@ struct PlayerScreen: View {
                         .padding(.bottom, visible ? 124 : 28)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
-                if controller.channel == nil, let party = controller.party { WatchPartyStatus(party: party) }
+                if controller.channel == nil, let party = controller.party {
+                    WatchPartyStatus(party: party, plays: controller.status == .playing)
+                }
             }
         }
         .onChange(of: cut.stage == nil) { _, over in
@@ -756,7 +759,8 @@ private struct ChannelLibraryScreen: View {
     let launch: UUID
     let detail: CatalogDetail?
     let phase: ScenePhase
-    @State private var retiring = false
+    /// It goes once the place in it is saved.
+    @State private var leaving: ChannelControl?
 
     private var current: Bool {
         controller.channel === session && session.acceptsLibrary(launch)
@@ -776,13 +780,17 @@ private struct ChannelLibraryScreen: View {
                                 notes: detail?.media, privateFolder: false, back: {
                 if current { controller.close() }
             }, revoke: {
-                if current { session.failed(video.programmePosition, interrupted: true) }
+                guard current else { return }
+                // What the viewer chose follows without the last seconds of this place.
+                if let leaving, leaving != .ended, session.navigate(leaving, position: video.programmePosition) { return }
+                session.lost(video.programmePosition)
             })
         }
         .foregroundStyle(.white).padding().background(Color.black.ignoresSafeArea())
-        .disabled(retiring || session.changing)
+        // Somebody can leave while it waits for the server.
+        .disabled(leaving != nil || session.changing && !session.awaitsServer)
         .onChange(of: video.seconds) { _, _ in
-            if current && !retiring { session.observed(video.programmePosition) }
+            if current && leaving == nil { session.observed(video.programmePosition) }
         }
         .onChange(of: video.ended) { _, ended in
             if ended && current { advance(.ended) }
@@ -790,18 +798,16 @@ private struct ChannelLibraryScreen: View {
     }
 
     private func advance(_ command: ChannelControl) {
-        guard current, !retiring, !session.changing, command == .ended || session.allows(command) else { return }
-        retiring = true
+        guard current, leaving == nil, !session.changing, command == .ended || session.allows(command) else { return }
+        leaving = command
         Task { @MainActor in
             let saved = await video.finish()
             guard current else { return }
-            retiring = false
-            guard saved else {
-                if command == .ended { session.failed(video.programmePosition, interrupted: true) }
-                return
-            }
-            if command == .ended { session.ended(video.programmePosition) }
-            else { session.navigate(command, position: video.programmePosition) }
+            leaving = nil
+            if command != .ended { session.navigate(command, position: video.programmePosition) }
+            else if saved { session.ended(video.programmePosition) }
+            // Nobody knows yet that it was watched.
+            else { session.lost(video.programmePosition) }
         }
     }
 }

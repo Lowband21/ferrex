@@ -32,6 +32,9 @@ struct ChannelsRoot: View {
                         await features.channelGuide.checkBroadcast(BroadcastService(features: features, session: session))
                     }
                 }
+                .onServerReturn {
+                    Task { await features.channelGuide.checkBroadcast(BroadcastService(features: features, session: session)) }
+                }
             }
         } else {
             UnavailableSurface(.channels)
@@ -151,6 +154,10 @@ private struct ChannelList: View {
         }
         .onChange(of: phase) { _, next in
             if next == .active && !busy && !editing && !art.editing { reload(selected?.detail.card.id) }
+        }
+        .onServerReturn {
+            accessRefresh &+= 1
+            if directory == nil && message == nil { reload(guideState.selectedID) }
         }
         .confirmationDialog(archive?.archived == true ? "Restore channel?" : "Archive channel?",
                             isPresented: Binding(get: { archive != nil }, set: { if !$0 { archive = nil } }),

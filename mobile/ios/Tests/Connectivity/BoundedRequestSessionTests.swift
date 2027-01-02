@@ -95,6 +95,31 @@ final class BoundedRequestSessionTests: XCTestCase {
         }
     }
 
+    /// What a proxy says in the place of a server that is away is no answer,
+    /// however long it is. The server's own errors are.
+    func testAGatewayErrorIsAnAnswerOnlyFromTheServerItself() async throws {
+        let session = ScriptedAnswer.session()
+        defer { session.invalidateAndCancel() }
+        for status in 502...504 {
+            let own = ScriptedAnswer(status: status, headers: ["X-Ferrex-Boot": "one"])
+            let proxy = ScriptedAnswer(status: status, headers: ["Content-Length": String(limit + 1)], bodyBytes: limit + 1)
+            defer { own.unregister(); proxy.unregister() }
+            let answered = try await exchange(own, in: session)
+            XCTAssertEqual(answered.status, status)
+            do {
+                _ = try await exchange(proxy, in: session)
+                XCTFail("a proxy's \(status) was returned")
+            } catch {
+                guard case DirectConnectionHost.Failure.unavailable = error else { return XCTFail("\(status): \(error)") }
+            }
+        }
+        // No proxy says this for a server that is away.
+        let failed = ScriptedAnswer(status: 500, headers: [:])
+        defer { failed.unregister() }
+        let answered = try await exchange(failed, in: session)
+        XCTAssertEqual(answered.status, 500)
+    }
+
     func testThePictureOfALookMayTakeMoreThanAMinute() async throws {
         let session = ScriptedAnswer.session()
         let answer = ScriptedAnswer(headers: ["Content-Type": "image/png"], bodyBytes: 16)

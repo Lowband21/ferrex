@@ -68,11 +68,14 @@ internal class OrdinaryPlaybackOwner(
     /** Queue continuation uses this same ordinary owner only after a matching EOF receipt. */
     var onQueueEofCommitted: (suspend (PlaybackRouteContract) -> Boolean)? = null
     var onQueueEofFailed: ((PlaybackRouteContract) -> Unit)? = null
+    /** The server has not answered yet. True while somebody waits here for what follows the end. */
+    var onQueueEofUnanswered: ((PlaybackRouteContract) -> Boolean)? = null
     private val starts = Mutex()
     private val mutable = MutableStateFlow<OrdinaryViewingRecord?>(null)
     val state = mutable.asStateFlow()
     private var pendingStart: OrdinaryViewingRecord? = null
     private var pendingRoute: PlaybackRouteContract? = null
+    private var abandoned: WireUuid? = null
     private val sessions = mutableMapOf<WireUuid, Session>()
     private data class Checkpoint(val positionMs: Long, val durationMs: Long)
     private inner class Session(val issued: IssuedOrdinaryPlayback, var record: OrdinaryViewingRecord) {
@@ -89,6 +92,12 @@ internal class OrdinaryPlaybackOwner(
         var queueEofConfirmed = false
         var queueEofConsumed = false
         var queueEofDispatching = false
+        /** Nobody answered the last observation: the server is away. */
+        var absent = false
+        /** Somebody looks at the end and waits for its receipt. */
+        var endWait: Job? = null
+        /** Until then. The clock goes on while the device sleeps, and the pauses in between do not. */
+        var endUntil = Long.MAX_VALUE
         init {
             // Uncertain observations retain their original ID/body. Later heartbeats cannot
             // overtake them, but a transient network error must not stop progress forever.
@@ -119,6 +128,7 @@ internal class OrdinaryPlaybackOwner(
     private fun failure(code: String, delivery: CompanionDelivery = CompanionDelivery.NotDispatched) = OrdinaryStartResult.Refused(OrdinaryHttpResult.Failure(delivery, code = code))
     suspend fun begin(route: PlaybackRouteContract, resumeViewingId: WireUuid? = null): OrdinaryStartResult = starts.withLock {
         if (!host.resolveSourceChange()) return@withLock failure("transfer_source_unconfirmed")
+        if (pendingStart?.operationId == abandoned) { pendingStart = null; pendingRoute = null }
         if (pendingStart != null || !transport.current() || !authorized(route)) return@withLock failure("ordinary_begin_needs_reconciliation")
         val kind = when (route.mediaType.routeValue) { "movie" -> MediaId.Kind.Movie; "episode" -> MediaId.Kind.Episode; else -> return@withLock failure("ordinary_media_not_playable") }
         val request = runCatching { BeginOrdinaryViewingRequest(if (route.startOver) StartIntent.ReplayFromBeginning else StartIntent.Resume,
@@ -203,6 +213,13 @@ internal class OrdinaryPlaybackOwner(
         val route = pendingRoute ?: return@withLock failure("ordinary_begin_factual_only")
         dispatchBegin(record, route)
     }
+    /** The start that the server has not decided yet, and what it is for. [state] can tell of another viewing meanwhile. */
+    val undecided: Pair<WireUuid, PlaybackRouteContract>? get() = pendingStart?.operationId?.let { id -> pendingRoute?.let { id to it } }
+    /**
+     * Nobody waits for this start any more. The server may have carried it out, and a viewing without an observation is
+     * nothing to it. Its record stays, and another title can begin, once an attempt that is still on its way is over.
+     */
+    fun abandonBegin(id: WireUuid) { abandoned = id }
     /** Cold inspection returns facts only and does not populate pending executable state. */
     suspend fun recoverFacts(id: WireUuid): OrdinaryViewingRecord? = store.read(endpoint, id)
 
@@ -299,6 +316,7 @@ internal class OrdinaryPlaybackOwner(
         val originalLaunch = host.launchId
         val originalGeneration = host.nativeGeneration
         val originalInput = host.localMutationSequence
+        val until = host.clock() + END_WAIT_MS
         val queueCurrent = { host.context === session.issued.context && host.launchId == originalLaunch &&
             host.nativeGeneration == originalGeneration && host.localMutationSequence == originalInput }
         processScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -309,14 +327,16 @@ internal class OrdinaryPlaybackOwner(
                 val intent = OrdinaryTerminalIntent(commandId, generation, basis.eventSequence + 1, position.coerceAtLeast(0), duration.takeIf { it > 0 }, terminal, serviceOwner?.operationId)
                 session.capturedServiceEof = serviceOwner
                 session.queueEofCurrent = queueCurrent.takeIf { terminal == OrdinaryTerminal.Eof && serviceOwner == null }
+                session.endUntil = until
                 try {
                     persist(session, basis.copy(eventSequence = intent.eventSequence, terminalIntent = intent))
                     if (session.record.pending == null) sendTerminal(session)
                     else if (session.record.pending?.uncertain == true) {
-                        // The original observation is already unresolved. Its
-                        // retry backoff cannot keep this ended native surface
-                        // attached; retain both exact operations for recovery.
-                        queueEofFailed(session)
+                        // The original observation is already unresolved, and
+                        // what follows now depends on it. Both exact operations
+                        // stay for recovery.
+                        awaitEnd(session)
+                        if (session.endWait != null) askForEnd(session)
                     }
                 } catch (_: Exception) { mutable.value = session.staged ?: session.record; queueEofFailed(session) }
             }
@@ -415,20 +435,58 @@ internal class OrdinaryPlaybackOwner(
         }
         return true
     }
+    /** The ended title is still on this screen, and nothing has come of its end yet. */
+    private fun endsHere(session: Session) = !session.queueEofConsumed &&
+        (session.staged ?: session.record).terminalIntent?.terminal == OrdinaryTerminal.Eof && session.queueEofCurrent?.invoke() == true &&
+        session.writer.current() && authorized(session.issued.route)
     private fun queueEofFailed(session: Session) {
-        if (!session.queueEofConsumed && (session.staged ?: session.record).terminalIntent?.terminal == OrdinaryTerminal.Eof && session.queueEofCurrent?.invoke() == true &&
-            session.writer.current() && authorized(session.issued.route)) {
-            val launch = host.launchId
-            val end = host.retainedNativeEnd(launch, host.nativeGeneration)
-            try { onQueueEofFailed?.invoke(session.issued.route) } finally {
-                // The original observation stays in the journal. Retiring this
-                // output proves neither rollback nor permission to replay EOF.
-                session.queueEofConsumed = true
-                session.canonicalEofContinuationPending = false
-                if (end != null && host.launchId == end.launch && host.nativeGeneration == end.generation && host.activeRoute == end.route)
-                    host.finish(launch, authorized = false, priorityStop = true, rest = true)
-            }
+        if (endsHere(session)) retireEnd(session) { onQueueEofFailed?.invoke(session.issued.route) }
+    }
+    private fun retireEnd(session: Session, tell: () -> Unit = {}) {
+        endWaited(session)
+        val launch = host.launchId
+        val end = host.retainedNativeEnd(launch, host.nativeGeneration)
+        try { tell() } finally {
+            // The original observation stays in the journal. Retiring this
+            // output proves neither rollback nor permission to replay EOF.
+            session.queueEofConsumed = true
+            session.canonicalEofContinuationPending = false
+            if (end != null && host.launchId == end.launch && host.nativeGeneration == end.generation && host.activeRoute == end.route)
+                host.finish(launch, authorized = false, priorityStop = true, rest = true)
         }
+    }
+    /**
+     * A server that restarts is back within a minute or so, and then the same observation gets its receipt. Until then the
+     * ended title stays, but only for somebody who waits for what follows it.
+     */
+    private fun awaitEnd(session: Session) {
+        if (session.endWait != null || !awaited(session)) return
+        session.endWait = processScope.launch {
+            while (true) {
+                delay(END_PAUSE_MS)
+                if (host.clock() >= session.endUntil) break
+                if (!awaited(session)) return@launch endWaited(session)
+                askForEnd(session)
+            }
+            session.endWait = null
+            host.awaitServer(false)
+            queueEofFailed(session)
+        }
+    }
+    /** Whether somebody still waits for what follows. Without them the ended title goes, as after any other end. */
+    private fun awaited(session: Session): Boolean {
+        if (!endsHere(session)) return false
+        val waits = onQueueEofUnanswered?.invoke(session.issued.route) == true
+        if (waits) host.awaitServer(true) else retireEnd(session)
+        return waits
+    }
+    /** The pauses between ordinary attempts grow to half a minute. The receipt also ends the wait, so this is no part of it. */
+    private fun askForEnd(session: Session) { processScope.launch { retryObservation(session.issued.operationId) } }
+    private fun endWaited(session: Session) {
+        val wait = session.endWait ?: return
+        session.endWait = null
+        wait.cancel()
+        host.awaitServer(false)
     }
     private fun terminalReconciliationCurrent(session: Session): Boolean {
         val retained = session.staged ?: session.record
@@ -436,8 +494,13 @@ internal class OrdinaryPlaybackOwner(
             session.writer.current() && authorized(session.issued.route)
     }
     private suspend fun sendPending(session: Session): ApiResult<Unit> {
+        session.absent = false
         val result = sendPendingAttempt(session)
-        if (result !is ApiResult.Success) queueEofFailed(session)
+        when {
+            result is ApiResult.Success -> Unit
+            session.absent -> awaitEnd(session)
+            else -> queueEofFailed(session)
+        }
         return result
     }
     private suspend fun sendPendingAttempt(session: Session): ApiResult<Unit> {
@@ -479,6 +542,7 @@ internal class OrdinaryPlaybackOwner(
         persist(session, session.record.copy(lastDispatchEndpoint = sender.scope))
         val result = withContext(NonCancellable) { sender.observe(request.binding.viewingId, pending.body) }
         if (result is OrdinaryHttpResult.Failure) {
+            session.absent = result.absent
             persist(session, if (result.delivery == CompanionDelivery.Rejected && result.code != "watch_retry" && result.status !in listOf(401, 403)) session.record.copy(phase = OrdinaryJournalPhase.Rejected)
                 else session.record.copy(pending = pending.copy(uncertain = true)))
             return if (result.delivery == CompanionDelivery.Rejected) ApiResult.HttpError(result.status ?: 409, result.code ?: "Ordinary observation rejected")
@@ -490,6 +554,11 @@ internal class OrdinaryPlaybackOwner(
             receipt.playbackClosed != (request.terminal != OrdinaryTerminal.Heartbeat)) {
             persist(session, session.record.copy(pending = pending.copy(uncertain = true)))
             return ApiResult.NetworkError("Ordinary receipt is unconfirmed")
+        }
+        if (receipt.playbackClosed) {
+            // The device slept meanwhile, and nobody waits for the next episode any more.
+            if (host.clock() > session.endUntil && endsHere(session)) retireEnd(session)
+            endWaited(session)
         }
         val continueQueue = receipt.playbackClosed && request.terminal == OrdinaryTerminal.Eof &&
             session.record.terminalIntent?.serviceBoundaryId == null && onQueueEofCommitted != null &&
@@ -694,4 +763,9 @@ internal class OrdinaryPlaybackOwner(
     }
     private fun storageFailure() = ApiResult.NetworkError("Ordinary journal write was not confirmed; keep the original request")
     private fun stale() = ApiResult.HttpError(409, "Ordinary viewing needs its original request or authority reconciliation")
+    private companion object {
+        /** As long as a server may take to restart. */
+        const val END_WAIT_MS = 120_000L
+        const val END_PAUSE_MS = 5_000L
+    }
 }

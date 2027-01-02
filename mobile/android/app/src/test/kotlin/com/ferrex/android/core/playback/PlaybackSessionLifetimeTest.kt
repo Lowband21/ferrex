@@ -127,6 +127,44 @@ class PlaybackSessionLifetimeTest {
         }
     }
 
+    /** A player that does not play yet hears nothing of headphones that come off. Those of before mean nothing to it. */
+    @Test fun aTitleBeginsPausedWhenTheHeadphonesCameOffWhileItLoaded() = runTest(dispatcher) {
+        val owner = owner()
+        try {
+            for (gone in listOf(false, true)) {
+                owner.host.hush()
+                gate = CompletableDeferred()
+                assertTrue(owner.launch(route)); runCurrent()
+                if (gone) owner.host.hush()
+                gate!!.complete(Unit); runCurrent()
+                assertEquals(1, players.last().preparations)
+                assertEquals(!gone, players.last().isPlaying)
+            }
+        } finally {
+            gate?.complete(Unit)
+            owner.finish()
+        }
+    }
+
+    /** Another device sent it here and counts on it that it plays. */
+    @Test fun aTitleFromAnotherDeviceBeginsAsItWasSent() = runTest(dispatcher) {
+        val sent = route.copy(startPositionSeconds = 0.0, startOver = false)
+        for (paused in listOf(false, true)) {
+            val host = owner().host
+            val answer = CompletableDeferred<Unit>()
+            val binding = BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> }, preparationSource = PlaybackPreparationSource {
+                answer.await(); ApiResult.Success(PreparedPlayback(sent, "https://example.test/unused", 0, 60))
+            })
+            try {
+                assertTrue(host.launchReceived(BoundPlaybackTarget(sent, binding), 0.0, paused) is PlaybackAdmission.Ready); runCurrent()
+                host.hush()
+                answer.complete(Unit); runCurrent()
+                assertEquals(1, players.last().preparations)
+                assertEquals(!paused, players.last().isPlaying)
+            } finally { host.finish(authorized = false) }
+        }
+    }
+
     @Test fun attachmentsAndDiagnosticsKeepTheActualSessionWithoutPreparingOrResettingIt() = runTest(dispatcher) {
         val owner = owner()
         assertNull(owner.activeRoute)

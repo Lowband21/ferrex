@@ -98,6 +98,9 @@ class AuthInterceptor : Interceptor {
         if (status == 401 || status == 403) onRefused?.invoke(credential, status)
     }
 
+    /** A request that sent [credential] on its own client got no answer from the server (D6). */
+    fun unanswered(credential: AuthRequestBinding) { onUnreachable?.invoke(credential.connectionEpoch) }
+
     override fun intercept(chain: Interceptor.Chain): Response {
         val sent = connectionEpoch
         val request = chain.request().let {
@@ -129,12 +132,17 @@ class AuthInterceptor : Interceptor {
         return proceed(chain, authenticatedRequest, sent)
     }
 
-    private fun proceed(chain: Interceptor.Chain, request: okhttp3.Request, epoch: Long): Response = try {
-        chain.proceed(request)
-    } catch (e: java.io.IOException) {
-        if (!chain.call().isCanceled() && request.tag(ConnectionRequestEpoch::class.java)?.lifecycle != true &&
-            request.tag(NoReachabilityEvidence::class.java) == null && e !is RequestFenced) onUnreachable?.invoke(epoch)
-        throw e
+    private fun proceed(chain: Interceptor.Chain, request: okhttp3.Request, epoch: Long): Response {
+        fun unreachable() {
+            if (!chain.call().isCanceled() && request.tag(ConnectionRequestEpoch::class.java)?.lifecycle != true &&
+                request.tag(NoReachabilityEvidence::class.java) == null) onUnreachable?.invoke(epoch)
+        }
+        val response = try { chain.proceed(request) } catch (e: java.io.IOException) {
+            if (e !is RequestFenced) unreachable()
+            throw e
+        }
+        if (response.unanswered) unreachable()
+        return response
     }
 
     private fun shouldSkip(path: String): Boolean = PUBLIC_PATH_SUFFIXES.any { path.endsWith(it) }
@@ -152,6 +160,12 @@ class AuthInterceptor : Interceptor {
 }
 
 internal data class AuthRequestEpoch(val value: Long)
+
+/**
+ * Something in front of the server answered for it: a proxy, or this device's own end of a direct connection. The
+ * server uses these statuses too, for troubles of its own, and signs each answer with the run that gave it.
+ */
+internal val Response.unanswered: Boolean get() = code in 502..504 && header("X-Ferrex-Boot") == null
 
 /**
  * Tags a request whose failure says nothing about the server's reachability (D6): image bytes and

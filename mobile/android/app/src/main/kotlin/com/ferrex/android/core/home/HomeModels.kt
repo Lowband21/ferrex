@@ -22,8 +22,10 @@ internal fun homeKey(value: String) { require(value.matches(Regex("[a-zA-Z0-9_-]
 internal data class HomeBinding(val route: RouteRestoreBinding, val policyRevision: Long, val corpusRevision: Long) {
     val scope get() = HomeScope(route.identity.serverUrl, route.identity.serverId, route.identity.accountId)
 }
-/** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6). */
-internal class HomeCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val stillCurrent: () -> Boolean)
+/** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6), and
+ * [unanswered] that the server gave none. */
+internal class HomeCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val unanswered: () -> Unit = {},
+    val stillCurrent: () -> Boolean)
 /** The Home read client-core chose from the server's capabilities: the path to GET and what it asks for. */
 internal data class HomeReadChoice(val path: String, val sources_version: Int, val channel_resume_version: Int?, val item_limit: Int)
 /** What the server's capabilities say about Home, as client-core reads them (HomeClientCore.kt). */

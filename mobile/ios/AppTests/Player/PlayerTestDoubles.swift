@@ -24,6 +24,8 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     func primaryDisplayReady(_ item: AVPlayerItem) {}
     func refreshPlaybackSound() {}
     var substrateReady = true
+    @ObservationIgnored private(set) var looks = 0
+    func lookForServer() { looks += 1 }
     let player = AVPlayer()
     let localSurface = UIView()
     var localVideoSize: CGSize = .zero
@@ -149,8 +151,11 @@ final class FakeLayerHost: PlaybackLayerHost {
 }
 
 @MainActor
+@Observable
 final class FakePlayerReadiness: DetailReadinessProviding {
-    var readiness = Readiness(networkActions: true, networkMessage: nil, substrate: true)
+    var readiness = FakePlayerReadiness.online
+    static let online = Readiness(networkActions: true, networkMessage: nil, substrate: true)
+    static let offline = Readiness(networkActions: false, networkMessage: "No connection to Ferrex", substrate: true)
 }
 
 /// A controller over the fakes, signed in as the corpus account.

@@ -672,6 +672,16 @@ fn retained_resume_rolls_the_ticket_without_loading_or_advancing() {
         }
         let paused = pause.decode(200, None, &bytes(&answer)).unwrap();
         assert!(paused.view().load.is_none());
+        // Its answer was lost, and the same command finds it done.
+        let mut again = answer.clone();
+        again["receipt"]["replayed"] = json!(true);
+        again["receipt"]["directive_current"] = json!(!p);
+        let repeated = pause.decode(200, None, &bytes(&again)).unwrap();
+        assert_eq!(repeated.view(), paused.view());
+        again["mode"]["revision"] = json!(7);
+        assert!(pause.decode(200, None, &bytes(&again)).is_err());
+        again["session"] = Value::Null;
+        assert!(pause.decode(200, None, &bytes(&again)).is_err());
         let resume = paused
             .control(&id(12).to_string(), ChannelControl::Resume, None)
             .unwrap();

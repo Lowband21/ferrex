@@ -42,6 +42,7 @@ import com.ferrex.android.ui.channels.channelFocus
 import com.ferrex.android.ui.components.FeedbackKind
 import com.ferrex.android.ui.components.FerrexFeedback
 import com.ferrex.android.ui.components.FerrexStatusAction
+import com.ferrex.android.ui.components.LocalRestorations
 import com.ferrex.android.ui.components.remoteFocusRing
 import java.time.Instant
 import java.time.ZoneId
@@ -115,7 +116,8 @@ internal fun rememberBroadcastDirectory(
     val directory = remember(transport, binding) { BroadcastDirectory(requested) }
     if (visible && transport != null && binding != null && directory.tab == null) {
         val lifecycle = LocalLifecycleOwner.current.lifecycle
-        LaunchedEffect(directory, lifecycle) {
+        // A server that restarts cannot tell who may watch. It is asked again once it is back.
+        LaunchedEffect(directory, lifecycle, LocalRestorations.current) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 val access = transport.session(binding).access()
                 if (isActive) directory.update(access)

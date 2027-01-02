@@ -79,9 +79,13 @@ const MOST_FAILURES: usize = 12;
 /// Seconds to wait before asking for a stream again that keeps ending.
 const PAUSES: [u64; TRIES] = [0, 2, 5, 5, 5, 5];
 
+/// The same while the server stumbles.
+const STUMBLES: [u64; TRIES] = [0, 2, 5, 10, 15, 15];
+
 /// The same while the server or the connection is away. A server that starts
-/// again takes about half a minute.
-const ABSENCES: [u64; TRIES] = [0, 2, 5, 10, 15, 15];
+/// again is back within a minute or so, rarely two.
+const ABSENCES: [u64; 14] =
+    [0, 2, 5, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10];
 
 /// The first pause before a request that got lost is sent again.
 const LOST_PAUSE_MS: u64 = 2_000;
@@ -197,10 +201,12 @@ pub(crate) struct Current {
     together: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Stop {
     position_ms: u64,
     times: usize,
+    /// How often the server was away. That says nothing about the film.
+    absences: usize,
 }
 
 /// What came of a request.
@@ -959,19 +965,24 @@ impl FilmPlayback {
         };
         self.stopped = true;
         let mut pauses = PAUSES;
+        let away = match &trouble {
+            FilmTrouble::Network => true,
+            FilmTrouble::Refused {
+                status,
+                media_error,
+            } => is_away(*status, media_error.as_deref()),
+            _ => false,
+        };
         let part = match trouble {
             FilmTrouble::Video => Some(Some(Part::Video)),
             FilmTrouble::Audio => Some(Some(Part::Audio)),
             FilmTrouble::Unknown => Some(None),
-            FilmTrouble::Network => {
-                pauses = ABSENCES;
-                None
-            }
+            FilmTrouble::Network => None,
             FilmTrouble::Refused {
                 status,
                 media_error,
             } if is_passing(status, media_error.as_deref()) => {
-                pauses = ABSENCES;
+                pauses = STUMBLES;
                 None
             }
             FilmTrouble::Refused {
@@ -988,15 +999,24 @@ impl FilmPlayback {
         let near = self
             .stop
             .filter(|stop| stop.position_ms.abs_diff(position_ms) < NEAR_MS);
-        let times = near.map_or(0, |stop| stop.times) + 1;
-        self.stop = Some(Stop { position_ms, times });
-        if times > TRIES || self.failed.len() >= MOST_FAILURES {
+        let mut stop = near.unwrap_or_default();
+        stop.position_ms = position_ms;
+        let (times, pauses) = if away {
+            stop.absences += 1;
+            (stop.absences, &ABSENCES[..])
+        } else {
+            stop.times += 1;
+            (stop.times, &pauses[..])
+        };
+        self.stop = Some(stop);
+        let Some(&after_seconds) = pauses
+            .get(times - 1)
+            .filter(|_| self.failed.len() < MOST_FAILURES)
+        else {
             return FilmRecovery::GiveUp;
-        }
+        };
         let Some(part) = part else {
-            return FilmRecovery::Ask {
-                after_seconds: pauses[times - 1],
-            };
+            return FilmRecovery::Ask { after_seconds };
         };
         let proven = position_ms.abs_diff(current.from_ms) >= PROVEN_MS;
         if times > 1 || !proven {

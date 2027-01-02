@@ -62,7 +62,7 @@ internal fun SubtitlePreferenceControls(transport: AdminTransport, identity: Adm
         }
         if (pending) FerrexFeedback("Checking subtitle preference…", kind = FeedbackKind.Progress)
         error?.let {
-            FerrexFeedback("Subtitle preference", it, if (writing) FeedbackKind.Alert else FeedbackKind.WarningToast, action = FerrexStatusAction("Refresh subtitle preference", enabled = !pending) {
+            FerrexFeedback("Subtitle preference", it, if (writing) FeedbackKind.Alert else FeedbackKind.WarningToast, action = FerrexStatusAction("Refresh subtitle preference", enabled = !pending, rereads = !writing) {
                 scope.launch { load() }
             })
         }

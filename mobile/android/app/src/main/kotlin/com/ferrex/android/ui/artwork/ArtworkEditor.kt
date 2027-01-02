@@ -171,7 +171,7 @@ private fun ArtworkSlider(
     ArtworkEditorDialog(onDismissRequest = ::close, maxWidth = 880.dp) {
         FerrexFeedbackHost(tv = remote) {
             if (!state.supported) FerrexFeedback("Artwork editing unavailable", "Check the connection and server version.", FeedbackKind.WarningToast,
-                action = FerrexStatusAction("Retry connection") { owner.checkAvailability() })
+                action = FerrexStatusAction("Retry connection", rereads = true) { owner.checkAvailability() })
             state.message?.let { FerrexFeedback("Artwork", it, if (pickingExisting) FeedbackKind.WarningToast else FeedbackKind.Alert) }
             if (state.busy) FerrexFeedback("Updating artwork…", kind = FeedbackKind.Progress)
             ArtworkWorkspace(remote, preview = {
@@ -266,7 +266,7 @@ private fun ArtworkSlider(
                         }) }
                     }
                     if (currentSearch && search.error != null) FerrexFeedback("Artwork search", search.error, FeedbackKind.WarningToast,
-                        action = FerrexStatusAction("Retry search", enabled = enabled) { owner.searchCandidates(slot, query.text, retry = true) })
+                        action = FerrexStatusAction("Retry search", enabled = enabled, rereads = true) { owner.searchCandidates(slot, query.text, retry = true) })
                     if (currentSearch && search.more) FerrexFeedback("More titles match. Refine your search.", kind = FeedbackKind.Toast)
                 }
                 if(value != null) {

@@ -30,12 +30,15 @@ extension View {
 }
 
 /// Stay out of the picture during ordinary playback. A group hold explains
-/// why a perfectly healthy local player has paused.
+/// why a perfectly healthy local player has paused. A film that goes on while
+/// the party looks for its server needs no word.
 struct WatchPartyStatus: View {
     let party: WatchParty
+    /// The film runs on this screen.
+    let plays: Bool
 
     var body: some View {
-        if let room = party.room, room.waiting || party.state.reconnecting, party.restart.words == nil {
+        if let room = party.room, party.state.reconnecting ? !plays : room.waiting, party.restart.words == nil {
             VStack {
                 Label(party.state.reconnecting ? "Reconnecting to watch party…" : "Waiting for buffering to finish…",
                       systemImage: "person.2")

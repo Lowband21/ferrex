@@ -98,7 +98,9 @@ fn retained_binding(
 
 impl ChannelPlaybackCommand {
     /// Decode only the negotiated response. Never recover a load from a
-    /// superseded replay, the saved session or a mismatched device.
+    /// superseded replay, the saved session or a mismatched device. A pause,
+    /// an exit or the last title leaves nothing to execute, also when it is
+    /// confirmed once more because its first answer was lost.
     pub fn decode(
         &self,
         status: u16,
@@ -134,8 +136,7 @@ impl ChannelPlaybackCommand {
                 r.command_id != self.operation
                     || r.mode_revision != mode.revision
                     || r.session_revision != Some(session.revision)
-                    || (!r.directive_current
-                        && (r.replayed || directive.is_some()))
+                    || (!r.directive_current && directive.is_some())
             })
         {
             return Err(Refusal::Malformed);

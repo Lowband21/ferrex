@@ -63,6 +63,8 @@ data class FerrexStatusAction(
     val subtitle: String? = null,
     val role: FerrexActionRole = FerrexActionRole.Primary,
     val enabled: Boolean = true,
+    /** It only reads again what is missing, so the app does it by itself after an outage. */
+    val rereads: Boolean = false,
     val onClick: () -> Unit,
 )
 

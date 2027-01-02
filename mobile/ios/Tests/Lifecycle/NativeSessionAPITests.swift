@@ -250,6 +250,36 @@ final class NativeSessionAPITests: XCTestCase {
         try await eventually { fixture.count("api/v1/setup/status") > probes }
     }
 
+    /// A proxy answers at once for a server that is away. Our server names
+    /// its run in every answer, so a gateway error without one is no answer:
+    /// the session finds out and tells when the server is back.
+    func testAProxysAnswerInPlaceOfTheServerIsAnOutage() async throws {
+        let fixture = SessionAPIFixture()
+        let own = ScriptedAnswer(status: 503, headers: ["X-Ferrex-Boot": "one"])
+        let proxy = ScriptedAnswer(status: 502, headers: [:])
+        let owner = try started(fixture)
+        defer { owner.stop(); fixture.stop(); own.unregister(); proxy.unregister() }
+        try await signIn(owner, "alice")
+        let probes = fixture.count("api/v1/setup/status")
+        let returns = owner.session.restorations
+
+        fixture.scripted = own
+        let refused = try await owner.send(NativeRequest(path: fixture.scriptedPath))
+        XCTAssertEqual(refused.status, 503)
+        fixture.scripted = proxy
+        do { _ = try await owner.send(NativeRequest(path: fixture.scriptedPath, evidence: [])); XCTFail("a proxy's answer was returned") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .unreachable) }
+        try await settle()
+        XCTAssertEqual(fixture.count("api/v1/setup/status"), probes, "the server said it, or nobody asked")
+        XCTAssertEqual(owner.session.restorations, returns)
+
+        do { _ = try await owner.send(NativeRequest(path: fixture.scriptedPath)); XCTFail("a proxy's answer was returned") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .unreachable) }
+        try await eventually { fixture.count("api/v1/setup/status") > probes }
+        try await eventually { owner.session.restorations > returns }
+        XCTAssertEqual(owner.session.state.identity?.account, alice)
+    }
+
     func testAnAnswerOverTheCapIsRefusedWithoutReportingAnOutage() async throws {
         let fixture = SessionAPIFixture()
         // Announced over the cap and never sent: an answer is only possible

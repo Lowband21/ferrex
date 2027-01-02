@@ -3,6 +3,7 @@ package com.ferrex.android.core.channels
 import com.ferrex.android.core.api.ServerConfig
 
 import com.ferrex.android.core.api.ferrexTransport
+import com.ferrex.android.core.api.unanswered
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.connectivity.ContentId
 import com.ferrex.connectivity.ContentKind
@@ -225,12 +226,17 @@ internal class OkHttpChannelTransport(
                     call.enqueue(object : Callback {
                         override fun onFailure(call: Call, e: IOException) {
                             val cause = channelTransportCause(e, call.isCanceled())
+                            if (!call.isCanceled() && credentials.stillCurrent()) credentials.unanswered()
                             continuation.resume(channelFailure(mutation, dispatched,
                                 if (cause == ChannelTransportCause.AuthorityChanged) "channel_authority_changed" else "channel_transport_unavailable",
                                 transport = channelTransportFailure(path, cause, dispatched, connecting, acquired)))
                         }
                         override fun onResponse(call: Call, response: Response) {
                             val result: ChannelResult<T> = response.use { r ->
+                                if (r.unanswered && credentials.stillCurrent()) {
+                                    credentials.unanswered()
+                                    return@use channelFailure(mutation, dispatched, "channel_transport_unavailable", r.code)
+                                }
                                 try {
                                     if (readBytes != null && r.isSuccessful) {
                                         require(mutation == null && r.code == 200)

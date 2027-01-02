@@ -151,6 +151,25 @@ final class PlayerControllerTests: XCTestCase {
         XCTAssertTrue(harness.server.requests.isEmpty)
     }
 
+    /// Whoever starts a title sees at once that there is no connection, and can try again.
+    @MainActor
+    func testAStartFromItsPageDoesNotWaitForAServerThatIsAway() async throws {
+        let harness = PlayerHarness()
+        let player = harness.controller
+        harness.readiness.readiness = FakePlayerReadiness.offline
+        player.play(H.request(start: .fromBeginning))
+        XCTAssertEqual(player.status, .failed(.offline("No connection to Ferrex")))
+        XCTAssertFalse(player.awaitsServer)
+        XCTAssertTrue(player.canRetry)
+        player.retry()
+        XCTAssertEqual(player.status, .failed(.offline("No connection to Ferrex")), "It says so each time")
+        XCTAssertTrue(harness.owner.plays.isEmpty)
+        harness.readiness.readiness = FakePlayerReadiness.online
+        player.retry()
+        try await playerEventually { harness.owner.plays.count == 1 }
+        player.close()
+    }
+
     @MainActor
     func testASavedStartReadsTheServersProgressFreshAndStartsThere() async throws {
         let harness = PlayerHarness()
@@ -714,6 +733,8 @@ final class PlayerFailureTests: XCTestCase {
             (.ticketRefused(status: 404), .missingFile),
             (.ticketRefused(status: 410), .gone),
             (.ticketRefused(status: 418), .refusedStatus(418)),
+            (.ticketRefused(status: 503), .refusedStatus(503)),
+            (.streamRefused(status: 503), .refusedStatus(503)),
             (.ticketUnavailable, .network),
             (.tooSlow, .tooSlow),
             (.streamFailed, .unplayable(detail: "MKV")),
@@ -724,6 +745,8 @@ final class PlayerFailureTests: XCTestCase {
         for (error, expected) in cases {
             XCTAssertEqual(PlayerFailure(admission: error, detail: "MKV"), expected, "\(error)")
         }
+        XCTAssertEqual(cases.map(\.1).filter(\.isAbsence), [.network], "whatever the server says itself, it is there")
+        XCTAssertTrue(PlayerFailure.offline("No connection").isAbsence)
         XCTAssertNil(PlayerFailure(admission: PlaybackTransportError.staleAuthority, detail: nil), "superseded is no failure")
         XCTAssertNil(PlayerFailure(admission: CancellationError(), detail: nil))
         XCTAssertEqual(PlayerFailure.accessRefused.message, "Sign-in expired or access was refused. Retry playback, or sign in again.")

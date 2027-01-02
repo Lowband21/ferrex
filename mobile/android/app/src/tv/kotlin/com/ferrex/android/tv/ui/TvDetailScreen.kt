@@ -283,7 +283,8 @@ internal fun TvMediaDetailScreen(
                     }
                     FerrexFeedback(notice.title, notice.message.orEmpty(), kind, subject = page?.stableKey,
                         testTag = "tv-detail-notice:" + notice.key,
-                        action = notice.action?.let { FerrexStatusAction(it, enabled = notice.enabled, onClick = notice.onAction) })
+                        action = notice.action?.let { FerrexStatusAction(it, enabled = notice.enabled,
+                            rereads = notice.key == "missing", onClick = notice.onAction) })
                 } }
             val storyTools = buildList {
                 if (findPlace != null) {

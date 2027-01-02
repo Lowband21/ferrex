@@ -237,6 +237,42 @@ class PhoneChannelRenderTest {
     }
 
     @Test(timeout = 60_000)
+    fun broadcastLinksComeBackWithAServerThatRestarted() {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val server = MockWebServer()
+        server.start()
+        try {
+            val fixture = requireNotNull(javaClass.getResourceAsStream("/broadcast/series.json"))
+                .bufferedReader().use { org.json.JSONObject(it.readText()) }
+            val binding = channelBinding(server.url("/").toString())
+            val restorations = mutableStateOf(0L)
+            val transport = BroadcastTransport(scope, { ChannelCredentials("viewer") { true } }, { false })
+            server.enqueue(MockResponse().setResponseCode(502))
+            PhoneScreen(height = 1900) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.ferrex.android.ui.components.LocalRestorations provides restorations.value
+                ) {
+                    FerrexTheme {
+                        com.ferrex.android.ui.broadcast.BroadcastEntry(rememberBroadcastDirectory(transport, binding, true))
+                    }
+                }
+            }.use { screen ->
+                screen.settle()
+                assertNotNull(server.takeRequest(10, java.util.concurrent.TimeUnit.SECONDS))
+                assertTrue(screen.actions("Live TV").isEmpty())
+                server.enqueue(MockResponse().setBody(org.json.JSONObject().put("data", fixture.getJSONObject("guide")).toString()))
+                restorations.value = 1
+                repeat(400) { if (screen.actions("Live TV").isEmpty()) Thread.sleep(5) }
+                screen.awaitLabel("Live TV")
+                assertEquals(2, server.requestCount)
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test(timeout = 60_000)
     fun broadcastWatchShelfOpensTheExactResumeEditionAndCanInspectFutureProgrammes() {
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
         val server = MockWebServer()

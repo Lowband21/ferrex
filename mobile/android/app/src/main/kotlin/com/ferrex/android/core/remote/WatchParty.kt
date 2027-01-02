@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 
 /** Resolve the exact playable file before opening an identified ordinary viewing.
  * Admission is asynchronous. Only the original, still-current caller may install it. */
@@ -29,8 +30,10 @@ internal class WatchParty(
     private val playback: PartyPlayback?,
     private val send: (ClientFrame) -> Boolean,
     private val adapter: RemoteAdapter,
-    val restart: RestartNotice = RestartNotice(scope),
+    val restart: RestartNotice = RestartNotice(scope, host.feedback.map { it.spinner }, host.awaitsServer),
 ) : AutoCloseable {
+    /** The film on this screen goes on. */
+    val plays = host.runs
     private val empty = PartyView(available = false, continuous = false, browsing = false, searching = false,
         choosing = false, page = null, joining = false, reconnecting = false, current = null, rooms = emptyList(), problem = null)
     private val mutable = MutableStateFlow(empty)
@@ -573,9 +576,7 @@ internal class WatchParty(
         val previous = mutable.value
         val step = client.step(input, nowUs().toULongUs())
         val next = step.view
-        val outcome = step.restart
-        if (outcome != null) restart.party(outcome, old?.programme?.live?.playlist != null)
-        else if (previous.reconnecting && !next.reconnecting) restart.settled()
+        step.restart?.let { restart.party(it, old?.programme?.live?.playlist != null) }
         if (previous.publishing != next.publishing) {
             channelSample = null
             channelClosedAt = null

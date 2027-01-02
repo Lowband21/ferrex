@@ -404,6 +404,16 @@ public final class LibraryBrowseModel {
         await load()
     }
 
+    /// The server is back in the same session: reads again what it left
+    /// unanswered. A page that loaded stays as it is.
+    func restored() async {
+        if case .failed = phase {
+            await retrySync()
+        } else if controls.error != nil {
+            await retryQuery()
+        }
+    }
+
     /// Chooses the layout; a first visit to it carries the viewport's item, not its offset.
     public func setLayout(_ layout: BrowseLayout) {
         let source = viewportKey

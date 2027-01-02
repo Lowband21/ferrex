@@ -816,6 +816,152 @@ final class CatalogFlowTests: XCTestCase {
         XCTAssertNil(server.bookmark)
     }
 
+    /// Opens the fixture's title for a channel, as `PlayerController` does.
+    @MainActor
+    private final class Programmes: ChannelEngine {
+        let server: Server
+        /// What keeps the title from being opened.
+        var trouble: ChannelDeliveryError?
+        private(set) var starts = [UInt64]()
+        private(set) var failures = [String?]()
+
+        init(_ server: Server) { self.server = server }
+
+        func playConfirmed(_ session: ChannelPlayerSession, request: DetailPlayRequest) { XCTFail("Only the library has it") }
+        func resumeConfirmed(_ session: ChannelPlayerSession) { session.library?.screen.playback?.play() }
+        func channelFinished(_ session: ChannelPlayerSession, failure: String?) { failures.append(failure) }
+        func resolveLibrary(_ session: ChannelPlayerSession, item: ContentId, position: UInt64,
+                            launch: UUID) async throws -> CatalogBrowser {
+            starts.append(position)
+            if let trouble { throw trouble }
+            let browser = try await server.browser()
+            await browser.act(.go(.titles(library: server.library)), shown: browser.screen.visit)
+            await browser.act(.go(.detail(library: server.library, item: server.clip)), shown: browser.screen.visit)
+            await browser.act(.play(replay: true, position: position), shown: browser.screen.visit)
+            return browser
+        }
+    }
+
+    private func programme() async throws -> (ChannelPortDouble, Programmes, ChannelPlayerSession, UUID) {
+        let server = try await Server(movie: movie())
+        server.exists = true
+        let port = ChannelPortDouble(), engine = Programmes(server)
+        port.invalidRoute = true
+        port.finite = true
+        port.startMs = 1_000
+        let session = ChannelPlayerSession(title: "One slot", caller: PlayerHarness.caller, port: port, player: engine,
+                                           patience: .init(pauses: [.milliseconds(20)], limit: .seconds(30)))
+        session.begin(.resume)
+        try await playerEventually("the title opens") { session.library != nil }
+        XCTAssertEqual(engine.starts, [1_000])
+        return (port, engine, session, try XCTUnwrap(session.launch))
+    }
+
+    private func place(_ launch: UUID, _ seconds: UInt64, ended: Bool = false) -> NativeChannelPosition {
+        NativeChannelPosition(id: launch, positionMS: seconds * 1_000, durationMS: 60_000, ended: ended)
+    }
+
+    /// A title from the library stops within seconds once nobody confirms any more that it may play.
+    func testAChannelsTitleFromTheLibraryGoesOnWhereItWasOnceTheServerIsBack() async throws {
+        let (port, engine, session, launch) = try await programme()
+        defer { session.close(nil) }
+        let start = ContinuousClock.now
+        session.observed(place(launch, 2), now: start)
+        session.observed(place(launch, 13), now: start.advanced(by: .seconds(11)))
+        try await playerEventually { port.writes.count == 1 }
+        let first = try XCTUnwrap(session.library?.screen.playback)
+
+        engine.trouble = .away
+        session.lost(place(launch, 20))
+        XCTAssertTrue(first.stopped)
+        try await playerEventually { engine.starts.count >= 4 }
+        XCTAssertTrue(session.awaitsServer)
+        XCTAssertEqual(port.writes.count, 1, "the title is not to blame")
+        engine.trouble = nil
+        try await playerEventually("it opens once more") { session.library != nil }
+        XCTAssertEqual(Set(engine.starts.dropFirst()), [20_000])
+        XCTAssertFalse(session.awaitsServer)
+        XCTAssertFalse(session.changing)
+        XCTAssertEqual(session.launch, launch, "the channel has not moved on")
+        session.observed(place(launch, 32), now: start.advanced(by: .seconds(60)))
+        try await playerEventually { port.writes.count == 2 }
+        let samples = port.writes.compactMap(\.1)
+        XCTAssertEqual(samples.map(\.sequence), [1, 2])
+        XCTAssertEqual(samples.first?.engine, samples.last?.engine)
+
+        // Whoever paused it finds it paused.
+        session.paused(place(launch, 33))
+        try await playerEventually { port.writes.count == 3 && !session.changing }
+        engine.trouble = .away
+        session.lost(place(launch, 33))
+        try await playerEventually { session.awaitsServer }
+        engine.trouble = nil
+        try await playerEventually { session.library != nil }
+        let again = try XCTUnwrap(session.library?.screen.playback)
+        let run = Task { @MainActor in await again.run {} }
+        defer { run.cancel() }
+        try await playerEventually("it loads", seconds: 15) { again.ready }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(again.playing)
+        XCTAssertEqual(again.engine.rate, 0)
+        session.resume()
+        try await playerEventually("it plays once somebody wants it to", seconds: 15) { again.playing }
+        XCTAssertEqual(port.writes.map(\.0), [.checkpoint, .checkpoint, .pause, .resume])
+    }
+
+    func testAnEndThatCouldNotBeSavedIsPlayedOnceMoreBeforeTheNextTitle() async throws {
+        let (port, engine, session, launch) = try await programme()
+        defer { session.close(nil) }
+        session.lost(place(launch, 60, ended: true))
+        try await playerEventually { session.library != nil }
+        XCTAssertEqual(engine.starts, [1_000, 55_000])
+        XCTAssertEqual(session.launch, launch)
+        XCTAssertTrue(port.writes.isEmpty)
+        session.ended(place(launch, 60, ended: true))
+        try await playerEventually { session.library != nil && session.launch != launch }
+        XCTAssertEqual(port.writes.map(\.0), [.ended])
+        XCTAssertEqual(engine.starts, [1_000, 55_000, 1_000])
+    }
+
+    func testAChannelsTitleFromTheLibraryDoesNotComeBackForEver() async throws {
+        // It may not be played any more.
+        let (refusing, refused, first, one) = try await programme()
+        refused.trouble = .changed
+        first.lost(place(one, 20))
+        try await playerEventually { first.done }
+        XCTAssertEqual(refusing.writes.map(\.0), [.loadFailed])
+        XCTAssertEqual(refused.failures.compactMap { $0 }.count, 1)
+
+        // It stops again and again. Long after the last time that counts from the beginning.
+        let (port, engine, session, launch) = try await programme()
+        let now = ContinuousClock.now
+        for (count, seconds) in [0, 1, 2, 63, 64, 65].enumerated() {
+            session.lost(place(launch, 20), now: now.advanced(by: .seconds(seconds)))
+            try await playerEventually("loss \(count)") { session.library != nil }
+        }
+        session.lost(place(launch, 20), now: now.advanced(by: .seconds(66)))
+        try await playerEventually { session.done }
+        XCTAssertEqual(engine.starts.count, 7)
+        XCTAssertEqual(port.writes.map(\.0), [.loadFailed])
+
+        // Nobody waits for it any more, and the channel is let go.
+        let (away, gone, closed, last) = try await programme()
+        gone.trouble = .away
+        closed.lost(place(last, 20))
+        try await playerEventually { closed.awaitsServer }
+        away.away = true
+        closed.close(nil)
+        try await playerEventually { away.repeats >= 2 }
+        XCTAssertFalse(closed.done)
+        gone.trouble = nil
+        away.away = false
+        try await playerEventually { closed.done }
+        XCTAssertEqual(away.writes.map(\.0), [.exit])
+        XCTAssertEqual(away.writes.first?.1?.positionMs, 20_000)
+        XCTAssertEqual(away.finished, [false])
+        XCTAssertNil(closed.library)
+    }
+
     func testMoviePlaybackAndEpisodeDetailsUseOrdinaryAuthorizedReferences() async throws {
         let base = "api/v1/catalog/"
         let resolve = "api/v1/media/references:resolve"

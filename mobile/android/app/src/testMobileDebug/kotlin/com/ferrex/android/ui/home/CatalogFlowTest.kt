@@ -59,6 +59,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import java.io.File
 import java.time.Duration
@@ -320,6 +321,45 @@ class CatalogFlowTest {
                 assertNull(result.playback)
                 assertEquals(changedAccount, result.libraries.isEmpty())
                 browser.close()
+            }
+        }
+    }
+
+    /** A restart can meet the very first read. Its warning must not stay once the server is back. */
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun librariesThatCouldNotBeReadAreReadAgainOnceTheServerIsBack() {
+        MockWebServer().use { server ->
+            val url = server.url("/").toString().trimEnd('/')
+            val binding = LibraryIndexBinding(RouteRestoreBinding(RouteRestoreIdentity(url, user, "login", host), "session", "scope", 7,
+                setOf(library)), 2, 3)
+            val transport = OkHttpLibraryIndexTransport { LibraryIndexCredentials("tester", active::get) }
+            var returns by mutableLongStateOf(0)
+            var shown: CatalogScreen? = null
+            server.enqueue(MockResponse().setResponseCode(503))
+            com.ferrex.android.ui.RenderedScreen(720, 1280, television = false) {
+                CompositionLocalProvider(com.ferrex.android.ui.components.LocalRestorations provides returns) {
+                    val libraries = rememberPersonalLibraries(binding, transport) { fail("Unexpected re-verification") }
+                    val screen = libraries?.screen
+                    SideEffect { shown = screen }
+                }
+            }.use { rendered ->
+                fun until(done: () -> Boolean) {
+                    val end = System.nanoTime() + 10_000_000_000L
+                    while (!done()) {
+                        check(System.nanoTime() < end) { "Not reached: $shown" }
+                        Thread.sleep(5)
+                        rendered.advanceFrames(2)
+                    }
+                }
+                until { shown?.notice != null }
+                assertTrue(shown!!.libraries.isEmpty())
+                repeat(30) { rendered.settle() }
+                assertEquals("it does not ask by itself", 1, server.requestCount)
+                server.enqueue(directory(true))
+                returns++
+                until { shown?.libraries?.isNotEmpty() == true }
+                assertNull(shown!!.notice)
+                assertEquals(2, server.requestCount)
             }
         }
     }

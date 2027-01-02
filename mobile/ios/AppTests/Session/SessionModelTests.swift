@@ -454,6 +454,25 @@ final class SessionModelTests: XCTestCase {
         XCTAssertNil(model.content)
     }
 
+    /// A return of the server is heard once each time, also when no state
+    /// ever showed that it was away.
+    @MainActor
+    func testGateHooksHearEachReturnOfTheServerOnce() {
+        let runtime = FakeSessionRuntime(state: .ready(F.identity()))
+        runtime.restore()
+        let model = SessionModel(runtime: runtime)
+        let returns = SessionRouteRecorder()
+        model.attach(SessionGateHooks(restored: { returns.flags.append(true) }))
+        runtime.publish(.ready(F.identity()))
+        XCTAssertEqual(returns.flags, [], "Nothing came back")
+        runtime.restore()
+        runtime.publish(.ready(F.identity()))
+        XCTAssertEqual(returns.flags, [true])
+        XCTAssertEqual(model.restorations, 2)
+        runtime.restore()
+        XCTAssertEqual(returns.flags, [true, true])
+    }
+
     /// The authorized request seam goes through the runtime unchanged.
     @MainActor
     func testAuthorizedRequestsGoThroughTheRuntime() async throws {

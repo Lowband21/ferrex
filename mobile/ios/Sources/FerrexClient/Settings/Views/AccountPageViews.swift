@@ -81,6 +81,7 @@ struct AccountProfileView: View {
         .accountFeedback(page.notice, mustSignIn: page.mustSignIn) { model.signInAgain() }
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
+        .onServerReturn { if page.state == .failed { Task { await page.reload() } } }
         .settingsPage(SettingsRoute.profile.settingsTitle)
     }
 }
@@ -139,6 +140,7 @@ struct AccountDevicesView: View {
         .accountFeedback(page.notice, mustSignIn: page.mustSignIn) { model.signInAgain() }
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
+        .onServerReturn { if page.state == .failed { Task { await page.reload() } } }
         .settingsPage(SettingsRoute.devices.settingsTitle)
         .alert(page.removal?.title ?? "", isPresented: $binding.isConfirmingRemoval, presenting: page.removal) { removal in
             Button(removal.action == .remove ? "Remove device" : "Confirm", role: .destructive) {
@@ -271,6 +273,7 @@ struct AccountSignInsView: View {
         .accountFeedback(page.notice)
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
+        .onServerReturn { if page.state == .failed { Task { await page.reload() } } }
         .settingsPage(SettingsRoute.sessions.settingsTitle)
         .alert("Sign out this session?", isPresented: $binding.isConfirmingSignOut, presenting: page.pendingSignOut) { signIn in
             Button("Sign out", role: .destructive) { Task { await page.confirmSignOut(signIn) } }
@@ -376,6 +379,7 @@ struct AdministrationListView: View {
         .accountFeedback(page.notice)
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
+        .onServerReturn { if page.state == .failed { Task { await page.reload() } } }
         .task(id: source?.session?.generation) {
             guard page.page == .libraries else { return }
             browser?.close()

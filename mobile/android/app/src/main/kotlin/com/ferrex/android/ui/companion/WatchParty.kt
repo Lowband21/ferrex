@@ -120,6 +120,14 @@ private fun Pill(words: String, tag: String) {
     }
 }
 
+/** Why the healthy player of this screen stands still. A film that goes on while the party looks for
+ * its server needs no word. */
+internal fun PartyView.hold(plays: Boolean): String? = when {
+    reconnecting -> if (plays || current == null) null else "Reconnecting to watch party…"
+    current?.waiting == true -> "Watch party · Waiting for buffering…"
+    else -> null
+}
+
 /** One dialog over the current destination. Neither a code nor a host action survives sign-out.
  * An explicit keypad keeps the TV entry usable with just a remote and no software keyboard. */
 @Composable
@@ -128,7 +136,7 @@ internal fun WatchPartyHost(party: WatchParty, playingHere: Boolean, tv: Boolean
     val open by party.panel.collectAsState()
     val state by party.state.collectAsState()
     val restart by party.restart.words.collectAsState()
-    val room = state.current
+    val plays by party.plays.collectAsState()
     restart?.let { Pill(it, "server-restart") }
     if (!open) {
         if (state.joining && party.checkingChannel) {
@@ -142,9 +150,8 @@ internal fun WatchPartyHost(party: WatchParty, playingHere: Boolean, tv: Boolean
                 text = { Text(party.connectingMusic
                     ?: "Waiting for the other screen to reconnect. If playback has ended, this channel will start here.") },
                 confirmButton = { TextButton(onClick = ::cancel) { Text("Cancel") } })
-        } else if (restart == null && playingHere && room != null && (room.waiting || state.reconnecting)) {
-            Pill(if (state.reconnecting) "Reconnecting to watch party…" else "Watch party · Waiting for buffering…",
-                "party-waiting")
+        } else if (restart == null && playingHere) {
+            state.hold(plays)?.let { Pill(it, "party-waiting") }
         }
         return
     }

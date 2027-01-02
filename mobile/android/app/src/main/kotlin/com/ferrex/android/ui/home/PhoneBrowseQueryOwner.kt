@@ -5,8 +5,10 @@ import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.library.*
+import com.ferrex.android.ui.components.RereadAfterOutage
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 internal data class PhoneBrowseQueryBinding(
     val controls: LibraryBrowseControls?,
@@ -73,6 +75,8 @@ internal fun rememberPhoneBrowseQuery(
     val cardBinding = order?.let(::phoneQueryCardBinding)
     LaunchedEffect(summaries, cardBinding) { summaries?.bind(cardBinding) }
     val currentSummaries = observedSummaries.takeIf { cardBinding != null && it.binding == cardBinding } ?: MediaCardState()
+    val scope = rememberCoroutineScope()
+    RereadAfterOutage { if (observed.error != null || currentSummaries.error != null) scope.launch { controls?.refreshApplied() } }
     // Each viewport batch publishes a new summary map; the overlay rebuilds only the positions whose summary changed
     // and recomputes every card when the order, caches, cache scope or backdrop size change.
     val cardOverlay = remember { LibraryIndexCardOverlay() }

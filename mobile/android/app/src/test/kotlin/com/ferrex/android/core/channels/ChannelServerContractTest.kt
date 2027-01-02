@@ -31,7 +31,7 @@ class ChannelServerContractTest {
             for (envelope in fixtures) {
                 val error = envelope.jsonObject.getValue("error").jsonObject
                 val status = error.getValue("status").jsonPrimitive.int
-                server.enqueue(MockResponse().setResponseCode(status).setBody(envelope.toString()))
+                server.enqueue(MockResponse().setResponseCode(status).setHeader("X-Ferrex-Boot", "fixture").setBody(envelope.toString()))
                 val actual = (transport.mutate(binding, personalSkip()) as ChannelResult.Failure).error
                 assertEquals(error.getValue("code").jsonPrimitive.content, actual.code)
                 assertEquals(error.getValue("message").jsonPrimitive.content, actual.message)

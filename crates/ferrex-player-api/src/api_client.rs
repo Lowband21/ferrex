@@ -142,6 +142,13 @@ enum Reachability {
     Quiet,
 }
 
+/// A proxy answers at once for a server that is away. Ours names its run in
+/// every answer, so a gateway error without the name is an outage as well.
+fn for_an_absent_server(response: &reqwest::Response) -> bool {
+    matches!(response.status().as_u16(), 502..=504)
+        && !response.headers().contains_key("x-ferrex-boot")
+}
+
 type ContentAccessReceipt = crate::content_access::ContentAccessReceipt;
 
 #[derive(Default)]
@@ -1019,6 +1026,9 @@ impl ApiClient {
                         after_dispatch,
                     )
                 })?;
+            if for_an_absent_server(&response) {
+                self.signal(ConnectionSignal::Unreachable { epoch });
+            }
             self.check_native_lineage(lineage, after_dispatch)?;
             if refresh
                 && response.status() == StatusCode::UNAUTHORIZED
@@ -1292,6 +1302,11 @@ impl ApiClient {
                 return Err(error.without_url().into());
             }
         };
+        if reachability == Reachability::Evidence
+            && for_an_absent_server(&response)
+        {
+            self.signal(ConnectionSignal::Unreachable { epoch });
+        }
         if response.status().is_success()
             && ((failed_header.is_some() && !known_session)
                 || generation != self.session_generation.load(Ordering::SeqCst))
@@ -4016,6 +4031,40 @@ mod tests {
             client.expected_server_id = Some(Uuid::nil());
         }
         server.join().unwrap();
+    }
+
+    /// A proxy answers for a server that is away. The caller gets that answer,
+    /// and the lifecycle hears of the outage. An answer our server gave itself
+    /// is none, and an image still reports nothing.
+    #[tokio::test]
+    async fn a_proxys_answer_for_an_absent_server_reports_unreachable() {
+        for (headers, away) in [("", true), ("X-Ferrex-Boot: one\r\n", false)] {
+            let (url, server) = fake_server_with_headers(2, headers, |_| {
+                ("502 Bad Gateway", "text/html", "no answer")
+            });
+            let client = ApiClient::new(url);
+            client.set_token(Some(fake_token("current"))).await;
+            let mut signals = client.connection_signals();
+            let error = client.get_bytes("image", None).await.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<HttpStatusError>().unwrap().status,
+                502
+            );
+            assert!(signals.try_recv().is_err(), "an image says nothing");
+            let error = client.get::<String>("test").await.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<HttpStatusError>().unwrap().status,
+                502
+            );
+            assert_eq!(
+                matches!(
+                    signals.try_recv(),
+                    Ok(ConnectionSignal::Unreachable { .. })
+                ),
+                away
+            );
+            server.join().unwrap();
+        }
     }
 
     /// D6: image bytes and the image manifest are no reachability evidence,

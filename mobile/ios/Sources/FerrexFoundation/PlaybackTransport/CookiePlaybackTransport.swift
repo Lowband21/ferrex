@@ -14,6 +14,24 @@ extension FilmTrouble {
             self = error.userInfo[AVErrorMediaTypeKey] as? String == AVMediaType.audio.rawValue ? .audio : .video
         } else { self = .unknown }
     }
+
+    /// What a film that has played makes of a ticket it does not get: another try. Nil where there is none to be had.
+    init?(ticket error: any Error) {
+        switch error {
+        case PlaybackTransportError.ticketUnavailable: self = .network
+        // The server is there, and has a trouble of its own.
+        case PlaybackTransportError.ticketRefused(let status) where status >= 500:
+            self = .refused(status: UInt16(clamping: status), mediaError: "internal")
+        default: return nil
+        }
+    }
+
+    /// The status with which the server itself refuses a stream. It also names its reason, which a proxy in the place of
+    /// a server that is away does not.
+    var refusal: Int? {
+        guard case .refused(let status, let reason) = self, reason != nil || !(502...504).contains(status) else { return nil }
+        return Int(status)
+    }
 }
 
 extension AVPlayerItem {
@@ -242,7 +260,7 @@ public final class CookiePlaybackTransport {
             // A ticket refusal's status and an unanswered ticket carry neither.
             switch error {
             case PlaybackTransportError.ticketRefused(let status): throw PlaybackTransportError.ticketRefused(status: status)
-            case is PlaybackTicketUnavailable: throw PlaybackTransportError.ticketUnavailable
+            case let missing as PlaybackTicketUnavailable: throw missing.atStart
             default: throw PlaybackTransportError.renewalFailed
             }
         }

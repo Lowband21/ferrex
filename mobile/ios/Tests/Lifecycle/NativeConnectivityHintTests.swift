@@ -242,6 +242,8 @@ final class HintConnection: NativeConnectionPort {
     let store = MemorySecretStore()
     /// Paths that fail as unanswered (no route, no response) this many times.
     var unanswered: [String: Int] = [:]
+    /// Paths that the server itself answers with this error.
+    var refusals: [String: Int] = [:]
     /// Report the route as the direct bridge (a loopback listener the system
     /// may reclaim while the app is suspended).
     var direct = false
@@ -328,6 +330,7 @@ final class HintConnection: NativeConnectionPort {
             api.lifecycle.append(.init(path: path, method: method, query: query, headers: headers, body: body))
             throw DirectConnectionHost.Failure.unavailable
         }
+        if let status = refusals[path] { return (Data(), status) }
         let signedIn = headers["Authorization"]?.hasPrefix("Bearer access-") == true
         if signedIn, let other = others.first(where: { path == "api/v1/stream/\($0.key.uuidString.lowercased())/ticket" })?.value {
             tickets += 1

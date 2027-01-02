@@ -110,6 +110,36 @@ class ChannelTransportTest {
             assertEquals("GET", server.takeRequest().method)
         } finally { server.shutdown() }
     }
+    /** A gateway answers for a server that restarts, and knows nothing of the command. What the server says itself is signed. */
+    @Test fun onlyWhatTheServerSaysItselfIsAnAnswer() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val binding = channelBinding(server.url("/").toString())
+            val unheard = AtomicInteger()
+            val transport = OkHttpChannelTransport({ ChannelCredentials("current", unanswered = { unheard.incrementAndGet() }) { true } })
+            fun next(status: Int, signed: Boolean) = server.enqueue(MockResponse().setResponseCode(status)
+                .setBody("""{"error":{"code":"channel_temporarily_unavailable"}}""").apply { if (signed) setHeader("X-Ferrex-Boot", "run") })
+            for (status in 502..504) {
+                next(status, signed = false)
+                val lost = (transport.mutate(binding, personalSkip()) as ChannelResult.Failure).error
+                assertEquals(ChannelFailure("channel_transport_unavailable", status, ChannelDelivery.Uncertain, CH_OPERATION), lost)
+                assertTrue(lost.isAbsence)
+                next(status, signed = false)
+                val unread = (transport.mode(binding, ChannelNegotiation(false, false)) as ChannelResult.Failure).error
+                assertTrue(unread.isAbsence); assertEquals(ChannelDelivery.ReadOnly, unread.delivery)
+            }
+            assertEquals(6, unheard.get())
+            for ((status, signed) in listOf(502 to true, 503 to true, 504 to true, 500 to false)) {
+                next(status, signed)
+                val said = (transport.mutate(binding, personalSkip()) as ChannelResult.Failure).error
+                assertEquals("channel_temporarily_unavailable", said.code); assertFalse(said.isAbsence)
+            }
+            assertEquals(6, unheard.get())
+            server.shutdown()
+            assertTrue((transport.mutate(binding, personalSkip()) as ChannelResult.Failure).error.isAbsence)
+            assertEquals(7, unheard.get())
+        } finally { server.shutdown() }
+    }
     @Test fun homeReadsUseExactVersionedWireAndRefuseInvalidOrExecutableSummaryData() = runBlocking {
         val server = MockWebServer(); server.start()
         try {

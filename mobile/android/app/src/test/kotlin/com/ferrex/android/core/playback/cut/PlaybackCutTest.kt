@@ -145,6 +145,150 @@ class PlaybackCutTest {
         assertTrue(evening.cut.step(later = true))
     }
 
+    // ---- A pause while the next episode is on its way: from a headset, a watch or the notification.
+
+    private val pauses = listOf<CutEvening.() -> Unit>(
+        { assertTrue(host.dispatchControl(PlaybackControl.SetPlaying(false))) },
+        { host.screenPlayer!!.pause() },
+        { native.events.systemPaused() }, // The headphones came out.
+    )
+
+    @Test fun aPauseHoldsTheEpisodeThatIsOnItsWay() {
+        for (pause in pauses) for (confirmed in listOf(false, true)) for (after in listOf(0L, 1_100L)) CutEvening().use { evening ->
+            evening.watching()
+            evening.native.end()
+            evening.host.awaitServer(true)
+            if (confirmed) evening.confirmEnd()
+            evening.pass(after)
+            assertTrue(evening.host.notificationPauseCurrent)
+            evening.pause()
+            assertEquals(CutStage.Between, evening.cut.stage)
+            assertTrue(evening.native.released)
+            assertFalse(evening.host.awaitsServer.value)
+            assertNotNull(evening.host.presentationVisit)
+            assertNull(evening.host.queueReturnRequest.value) // Nobody is taken anywhere.
+            // Whatever still arrives of it begins nothing.
+            evening.confirmEnd()
+            assertTrue(evening.starts.none { it.current() })
+            evening.pass(60_000)
+            assertEquals(CutStage.Between, evening.cut.stage)
+            assertEquals(1, evening.natives.size)
+            // Play is their own choice then.
+            evening.cut.goOn()
+            evening.answerStart()
+            assertEquals(evening.route(2), evening.host.activeRoute)
+        }
+    }
+
+    @Test fun withoutAScreenAPauseLeadsToTheSeries() {
+        for (pause in pauses) for (hide in listOf<CutEvening.() -> Unit>({ visible = false }, { host.visibilityChanged(false) })) CutEvening().use { evening ->
+            evening.watching()
+            evening.queue.refresh()
+            evening.hide()
+            evening.native.end()
+            assertTrue(evening.host.notificationPauseCurrent)
+            evening.pause()
+            assertNull(evening.host.activeRoute)
+            assertNull(evening.host.presentationVisit)
+            assertEquals(evening.id(1), evening.host.queueReturnRequest.value?.target?.episodeId)
+            evening.confirmEnd()
+            assertTrue(evening.starts.isEmpty())
+        }
+    }
+
+    /** One button on a headset stands for both. On an ended player it says Play, and that is the episode on its way. */
+    @Test fun playBetweenTwoEpisodesBeginsNothingOnceMore() = CutEvening().use { evening ->
+        evening.watching()
+        evening.native.end()
+        evening.host.screenPlayer!!.play()
+        assertTrue(evening.host.dispatchControl(PlaybackControl.SetPlaying(true)))
+        assertEquals(0, evening.replays)
+        evening.confirmEnd()
+        assertEquals(evening.route(2), evening.starts.single().route)
+        evening.answerStart()
+        evening.native.show()
+        evening.pass(60)
+        assertEquals(CutStage.Film, evening.cut.stage)
+        assertTrue(evening.native.wants)
+    }
+
+    /** Next was pressed in the credits, and the server takes so long that they end first. Nothing follows by itself here. */
+    @Test fun aNextFromBeforeTheEndCountsUntilSomebodyStays() {
+        for (stays in listOf(false, true)) for (confirmed in listOf(false, true)) CutEvening(stopAfter = listOf(1)).use { evening ->
+            evening.watching()
+            evening.queue.refresh()
+            assertTrue(evening.host.dispatchControl(PlaybackControl.Next))
+            evening.native.end()
+            if (confirmed) evening.confirmEnd()
+            evening.pass(1_100)
+            assertEquals(CutStage.Opening, evening.cut.stage)
+            assertEquals(evening.route(1), evening.host.activeRoute) // The end stays until the next one is there.
+            val next = evening.starts.single()
+            assertEquals(evening.route(2), next.route)
+            assertTrue(next.current())
+            if (stays) {
+                evening.cut.stay()
+                assertEquals(CutStage.Between, evening.cut.stage)
+                assertFalse(next.current())
+            }
+            evening.answerStart()
+            if (stays) {
+                evening.confirmEnd()
+                evening.pass(5_000)
+                assertEquals(CutStage.Between, evening.cut.stage)
+                assertNull(evening.cut.problem)
+                assertEquals(1, evening.natives.size)
+                assertTrue(evening.native.released)
+            } else {
+                evening.native.show()
+                evening.pass(60)
+                assertEquals(CutStage.Film, evening.cut.stage)
+                assertEquals(evening.route(2), evening.host.activeRoute)
+                assertTrue(evening.native.wants)
+                assertFalse(evening.cut.offered) // They asked for it.
+            }
+            assertEquals(1, evening.starts.size)
+        }
+    }
+
+    /** The pause could only tell of the next episode, and another one is on its way. The end stays until that is there. */
+    @Test fun anEpisodeChosenFromTheListComesWithoutAPause() {
+        for (confirmed in listOf(false, true)) CutEvening().use { evening ->
+            evening.watching()
+            evening.queue.refresh()
+            assertTrue(evening.host.dispatchControl(PlaybackControl.QueueJump(evening.id(3))))
+            evening.native.end()
+            if (confirmed) evening.confirmEnd()
+            evening.pass(5_000)
+            assertEquals(CutStage.Film, evening.cut.stage)
+            assertEquals(evening.route(1), evening.host.activeRoute)
+            val chosen = evening.starts.single()
+            assertEquals(evening.route(3), chosen.route)
+            assertTrue(chosen.current())
+            evening.answerStart()
+            evening.native.show()
+            evening.pass(5_000)
+            assertEquals(CutStage.Film, evening.cut.stage)
+            assertEquals(evening.route(3), evening.host.activeRoute)
+            assertTrue(evening.native.wants)
+            assertEquals(1, evening.starts.size)
+        }
+    }
+
+    @Test fun whereNothingFollowsByItselfThereIsNothingToPause() {
+        for (begin in listOf({ CutEvening(episodes = 1) }, { CutEvening(episodes = 0) }, { CutEvening(stopAfter = listOf(1)) })) begin().use { evening ->
+            evening.watching()
+            evening.native.end()
+            assertFalse(evening.host.notificationPauseCurrent)
+            assertFalse(evening.host.dispatchControl(PlaybackControl.SetPlaying(false)))
+            evening.native.events.systemPaused()
+            assertNotNull(evening.host.activeRoute)
+            // Play means what is over, as it always did.
+            evening.host.screenPlayer!!.play()
+            assertEquals(1, evening.replays)
+        }
+    }
+
     // ---- The next episode has begun.
 
     @Test fun goingBackHoldsTheEpisodeAndResumeGoesOnFromTheSameFrame() = CutEvening().use { evening ->
@@ -648,12 +792,14 @@ class PlaybackCutTest {
     @Test fun aTitleThatIsWoundBackAtItsEndGetsItsScreenBack() = CutEvening().use { evening ->
         evening.watching()
         evening.native.end()
+        evening.host.awaitServer(true)
         assertEquals(CutStage.Black, evening.cut.stage)
         evening.native.position = 1_200_000
         evening.native.state = Player.STATE_READY
         evening.native.events.activity()
         assertEquals(CutStage.Film, evening.cut.stage)
         assertNull(evening.cut.ending)
+        assertFalse("what plays waits for nothing", evening.host.awaitsServer.value)
         assertEquals(evening.route(1), evening.host.activeRoute)
         // A viewing has one end, and that was it. The last frame stays with the ordinary controls.
         evening.native.end()

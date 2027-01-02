@@ -31,6 +31,20 @@ final class NativeFilmTests: XCTestCase {
         NativePlaybackTrack(id: id, title: title, name: "Track \(id)", selected: selected, language: nil, channels: nil)
     }
 
+    /// A film that plays tries again without its next ticket or stream, and says why once it has to stop.
+    func testAnErrorOfTheServerIsNotTakenForItsAbsence() {
+        XCTAssertEqual(FilmTrouble(ticket: PlaybackTransportError.ticketUnavailable), .network)
+        XCTAssertEqual(FilmTrouble(ticket: PlaybackTransportError.ticketRefused(status: 503)),
+                       .refused(status: 503, mediaError: "internal"))
+        for error in [PlaybackTransportError.ticketRefused(status: 404), .expired, .staleAuthority] {
+            XCTAssertNil(FilmTrouble(ticket: error), "\(error)")
+        }
+        XCTAssertNil(FilmTrouble.network.refusal)
+        XCTAssertNil(FilmTrouble.refused(status: 502, mediaError: nil).refusal, "a proxy says so for a server that is away")
+        XCTAssertEqual(FilmTrouble.refused(status: 503, mediaError: "library-offline").refusal, 503)
+        XCTAssertEqual(FilmTrouble.refused(status: 404, mediaError: nil).refusal, 404)
+    }
+
     func testSeriesLanguagesResolveAgainstEachFileAndRespectManualChoices() throws {
         let film = try NativeFilm(file: UUID())
         let account = PlaybackCookieTicket.Defaults(language: "en", region: nil, subtitleMode: "auto")

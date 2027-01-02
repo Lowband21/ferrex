@@ -529,7 +529,7 @@ final class WatchParty {
     }
 
     /// The run of the server, from the party's own link or any other answer.
-    func answered(_ boot: String) { restart.answered(boot, together: room != nil) }
+    func answered(_ boot: String) { restart.answered(boot) }
 
     private func clear() {
         listeningOptions = nil
@@ -595,8 +595,6 @@ final class WatchParty {
         state = result.view
         if let outcome = result.restart {
             restart.party(outcome, music: old.current?.programme?.live?.playlist != nil)
-        } else if old.reconnecting && !state.reconnecting {
-            restart.settled()
         }
         if let device = result.selectedDevice {
             followArrival(device, room: result.selectedRoom)

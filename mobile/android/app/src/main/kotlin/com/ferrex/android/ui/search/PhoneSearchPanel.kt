@@ -93,6 +93,7 @@ internal fun PhoneSearchPanel(
         presentation.actions.onOpenRow(key)
     })
     val rendered = presentation.copy(actions = actions)
+    RereadAfterOutage { if (state.canRetry) actions.onRetry() }
     if ((state.outcome as? MediaSearchOutcome.Results)?.staleCache == true) {
         FerrexFeedback("Cache needs retry", "Repair missing results with Retry sync.", FeedbackKind.WarningToast,
             action = FerrexStatusAction("Retry sync", enabled = state.canRetry, onClick = actions.onRetry))

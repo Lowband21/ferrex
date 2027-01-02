@@ -6,6 +6,7 @@ import com.ferrex.android.core.companion.wire.MediaId
 import com.ferrex.android.core.companion.wire.WireUuid
 import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.watch.*
+import com.ferrex.android.ui.components.RereadAfterOutage
 import com.ferrex.presentation.core.DetailKind
 import com.ferrex.presentation.core.WatchCommand
 import com.ferrex.presentation.core.WatchFacts
@@ -58,6 +59,7 @@ internal fun rememberPhoneDetailGlobalWatch(port: GlobalWatchPresentationPort?, 
     LaunchedEffect(port, target, visit, visible) {
         if (port != null && target != null && visible && visitCurrent()) port.refresh(listOf(target)).await()
     }
+    RereadAfterOutage { if (target != null && visible && visitCurrent()) port?.refresh(listOf(target)) }
     return remember(port, target, visit, state) {
         if (port != null && target != null) port.presentation(target, visitCurrent) else null
     }
