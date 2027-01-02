@@ -33,7 +33,7 @@ Labels follow the sort order you chose.
 - **Phone** — Swipe through the grid to move the slim grip. While the list moves, the current group appears in the toolbar if there’s room. Drag the grip to jump between groups. After you let go, you can tap a nearby label. At the bottom, the grip travels beside **Back to top** while the labels stay above it. Swipe the grid again to close the picker.
 - **Desktop keyboard** — Use **Tab** or **Shift+Tab** to focus the track. Use **↑** and **↓** to move between groups or **Home** and **End** to reach either end.
 - **Phone screen reader** — Find the “Jump by” control and adjust its value to hear the next group and title count.
-- **TV** — Move right past the last action in a row. Use **Up** or **Down** to find a group, then **Left** or **OK** to focus its first title.
+- **TV and 10-foot mode** — The group appears briefly when the grid scrolls. Press **Right** past the last action in a row to keep the picker open. The arrows on the grip show which way you can go. **Up** and **Down** step one group at a time, or one row if there’s only one group. Press **Left**, **OK** or **Back** to focus the first title in the selected group. If you didn’t move, you’ll return to the same card.
 
 When you jump, look for the brief outline on matching covers. In **Wide**, the title also lights up underneath. If just one group fills several screens, drag through the titles in that group.
 

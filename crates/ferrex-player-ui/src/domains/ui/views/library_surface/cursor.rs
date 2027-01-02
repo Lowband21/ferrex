@@ -58,6 +58,13 @@ pub enum Message {
     Choose(Target, usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Display {
+    Transient,
+    Remote,
+    Closed,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Selection {
     order: Order,
@@ -65,7 +72,7 @@ pub(crate) struct Selection {
     entered: Instant,
     last_motion: Instant,
     landing: Option<f32>,
-    remote: bool,
+    display: Display,
 }
 
 fn applied(state: &State, surface: SurfaceId) -> Option<&AppliedIndex> {
@@ -215,7 +222,9 @@ impl<'a> View<'a> {
             groups,
             active,
             stop,
-            selection,
+            // A dismissed remote selection keeps its exact member for the
+            // grip and reflow, without reopening the panel or card sweep.
+            selection: selection.filter(|s| s.display != Display::Closed),
             field,
             scale: sizes.scale,
             accent: sizes.kit().mark(),
@@ -267,7 +276,7 @@ impl<'a> View<'a> {
     }
 
     pub fn remote(self) -> bool {
-        self.selection.is_some_and(|s| s.remote)
+        self.selection.is_some_and(|s| s.display == Display::Remote)
     }
 
     pub fn at(self, item: usize) -> usize {
@@ -284,10 +293,17 @@ impl<'a> View<'a> {
         } else {
             1
         };
-        if forward {
+        let next = if forward {
             (self.stop + step).min(self.last())
         } else {
             self.stop.saturating_sub(step)
+        };
+        // The remote steps by row within a single group. At either end,
+        // clamping to another member of the same row would move sideways.
+        if self.remote() && next / step == self.stop / step {
+            self.stop
+        } else {
+            next
         }
     }
     pub fn target(self) -> Target {
@@ -351,6 +367,7 @@ pub(crate) fn follow(
     let entered = cursor
         .filter(|s| {
             !replay
+                && s.display != Display::Closed
                 && s.order == target.order
                 && (target.single || s.stop == stop)
                 && now.duration_since(s.last_motion) < IDLE
@@ -362,8 +379,26 @@ pub(crate) fn follow(
         entered,
         last_motion: now,
         landing: None,
-        remote,
+        display: if remote {
+            Display::Remote
+        } else {
+            Display::Transient
+        },
     });
+}
+
+pub(crate) fn remote_active(state: &State) -> bool {
+    super::retained(state)
+        .cursor
+        .is_some_and(|s| s.display == Display::Remote)
+}
+
+pub(crate) fn dismiss_remote(state: &mut State) {
+    if let Some(cursor) = &mut super::retained_mut(state).cursor
+        && cursor.display == Display::Remote
+    {
+        cursor.display = Display::Closed;
+    }
 }
 
 /// Retain the exact first member, even when its group starts halfway across a

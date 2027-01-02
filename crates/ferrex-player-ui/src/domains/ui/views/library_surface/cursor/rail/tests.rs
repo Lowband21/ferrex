@@ -1,5 +1,6 @@
 use super::super::{
-    Group, Layout as GridLayout, SurfaceGeometry, SurfaceId, Target, ViewMode,
+    Display, Group, Layout as GridLayout, SurfaceGeometry, SurfaceId, Target,
+    ViewMode,
 };
 use super::*;
 use iced::{
@@ -232,7 +233,7 @@ fn a_late_first_frame_uses_the_grid_sweep_clock() {
         entered: start,
         last_motion: start,
         landing: None,
-        remote: false,
+        display: Display::Transient,
     });
     send(
         &track,
@@ -458,7 +459,7 @@ fn escape_releases_the_card_under_the_selected_label_until_new_motion() {
         entered: now,
         last_motion: now,
         landing: None,
-        remote: false,
+        display: Display::Transient,
     });
     let mut input = Input {
         focus: true,
@@ -556,7 +557,7 @@ async fn native_cursor_wallpaper_ripple_settles_and_respects_reduced_motion() {
             entered,
             last_motion: entered,
             landing: None,
-            remote: false,
+            display: Display::Transient,
         });
         let mut ui = UserInterface::build(
             iced::Element::<UiMessage>::new(track),

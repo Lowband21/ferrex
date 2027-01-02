@@ -1077,7 +1077,6 @@ private fun <T> TvLibraryCells(
                         if (rail != null && current() && !onPlayAction && end && event.key == Key.DirectionRight &&
                             event.type == KeyEventType.KeyDown) {
                             focusRestorer.cancelPendingFocusForNavigation()
-                            rail.follow(rail.groups.stopAt(cell), moving = true)
                             track.requestFocus()
                             return@onPreviewKeyEvent true
                         }
@@ -1102,7 +1101,6 @@ private fun <T> TvLibraryCells(
                     fun record(target: String) {
                         if (current()) {
                             onPlayAction = target.endsWith(":play")
-                            rail?.follow(rail.groups.stopAt(position), moving = focusedIndex != null)
                             focusedIndex = position
                             focusRestorer.record(TvGridFocusPolicy.SURFACE_CARDS, target)
                         }
@@ -1183,7 +1181,7 @@ private fun <T> TvLibraryCells(
         }
         if (rail != null) {
             androidx.compose.runtime.key(rail) {
-                TvLibraryCursor(rail, gridState, windowHeight, track, registry, index, current)
+                TvLibraryCursor(rail, gridState, windowHeight, track, registry, index, current, columns) { focusedIndex }
             }
         }
     }

@@ -131,8 +131,12 @@ class TvPosterConnectionsTest {
             screen.press(KEYCODE_DPAD_RIGHT)
             assertTrue(screen.focused().orEmpty().startsWith("Details for Annihilation"))
             assertFalse(cursor.remote)
+            assertFalse(cursor.expanded)
+            assertEquals(0, cursor.activity)
+            screen.picture("cursor-tv-grid")
             repeat(10) { if (!cursor.remote) screen.press(KEYCODE_DPAD_RIGHT) }
             assertTrue(cursor.remote)
+            assertTrue(cursor.expanded)
             // F spans two rows. Go past it and back so the remote must
             // restore the first member, whose displayed title starts with The.
             screen.press(KEYCODE_DPAD_DOWN)
@@ -141,8 +145,12 @@ class TvPosterConnectionsTest {
             assertEquals("F", groups.label(cursor.active))
             assertEquals(listOf("The Fall", "Fantastic Mr. Fox"), groups.members(cursor.active).map { cards[it].title })
             screen.picture("cursor-tv-wide")
+            // Repeats can arrive before the preceding scroll request is laid out.
+            screen.pressOnce(KEYCODE_DPAD_DOWN)
+            screen.pressOnce(KEYCODE_DPAD_UP)
             screen.press(KEYCODE_DPAD_LEFT)
             assertFalse(cursor.remote)
+            assertFalse(cursor.expanded)
             val focused = screen.nodes().single { it.config.getOrNull(SemanticsProperties.Focused) == true }
             assertEquals(listOf("Details for The Fall"), focused.config[SemanticsProperties.ContentDescription])
         }

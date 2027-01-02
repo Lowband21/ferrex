@@ -95,17 +95,85 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 @LooperMode(LooperMode.Mode.PAUSED)
 class TvRowViewportTest {
     @Test(timeout = 60_000)
-    fun rightEdgeCanReachAnOffscreenGroupAndReturnWithoutOpeningIt() = withScreen(820, 540, 1f) { screen ->
-        val cards = (1..96).map { n ->
-            LibraryMediaCard("movie$n", "Movie $n", "2026", "Movies",
-                MediaRouteArgs(BrowseMediaType.Movie, "movie$n", "movies", BrowseSourceSurface.LibraryGrid),
-                null, null, null)
+    fun browseOnlyShowsTheGroupWhenTheViewportMoves() = withScreen(820, 540, 1f) { screen ->
+        val cards = cursorCards()
+        val scope = ServerCacheScope.from("https://example.test", "test")
+        val focus = TvFocusRestorer("browse")
+        val grid = LazyGridState()
+        // Adjacent cards deliberately cross group boundaries, including within a row.
+        val cursor = LibraryCursor(requireNotNull(LibraryGroups.create(BrowseSortField.Title,
+            cards.indices.map { BrowseSortGroup(it, "G$it") }, cards.size)))
+        screen.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
+                FerrexTheme(tv = true) {
+                    RememberTvFocusEntry(focus)
+                    TvBrowseMediaGrid(cards, BrowseViewMode.Posters, emptyMap(), null,
+                        scope, focus, grid, true, { error("Opened Details") }, { null },
+                        null, { false }, { "Play" }, cursor = cursor)
+                }
+            }
         }
+        screen.settle()
+        val rows = grid.layoutInfo.visibleItemsInfo.map { it.row }.distinct().size
+        val columns = grid.layoutInfo.visibleItemsInfo.count { it.row == 0 }
+        assertTrue(rows > 1 && columns > 2)
+        val index = TvBrowseGridIndex(cards)
+        fun focusedPosition(): Int {
+            val item = requireNotNull(focus.state.lastTarget(focus.screen)).item
+            val tag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, item)
+            assertTrue(screen.tag(tag).config.getOrNull(SemanticsProperties.Focused) == true)
+            return requireNotNull(index.indexForAction(item))
+        }
+        val start = focusedPosition()
+        screen.press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals(start + 1, focusedPosition())
+        repeat(rows - 1) { screen.press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        val beforeScroll = focusedPosition()
+        assertEquals(rows - 1, beforeScroll / columns)
+        assertEquals(0, grid.firstVisibleItemIndex)
+        assertEquals(0, cursor.activity)
+        assertFalse(cursor.expanded)
+
+        screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals(columns, grid.firstVisibleItemIndex)
+        assertTrue(cursor.expanded)
+        val afterScroll = focusedPosition()
+        assertEquals(rows, afterScroll / columns)
+        assertEquals("before=$beforeScroll after=$afterScroll columns=$columns", afterScroll, cursor.active)
+        val activity = cursor.activity
+        val pulse = cursor.pulse
+        screen.press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals(afterScroll + 1, focusedPosition())
+        screen.press(KeyEvent.KEYCODE_DPAD_UP)
+        assertEquals(columns, grid.firstVisibleItemIndex)
+        assertEquals(activity, cursor.activity)
+        assertEquals(pulse, cursor.pulse)
+        screen.idleCursor()
+        assertFalse(cursor.expanded)
+        screen.press(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertFalse(cursor.expanded)
+        repeat(rows - 1) { screen.press(KeyEvent.KEYCODE_DPAD_UP) }
+        assertEquals(0, grid.firstVisibleItemIndex)
+        assertTrue(cursor.expanded)
+        assertEquals(0, focusedPosition() / columns)
+        assertEquals(focusedPosition(), cursor.active)
+    }
+
+    private fun cursorCards() = (1..97).map { n ->
+        LibraryMediaCard("movie$n", "Movie $n", "2026", "Movies",
+            MediaRouteArgs(BrowseMediaType.Movie, "movie$n", "movies", BrowseSourceSurface.LibraryGrid),
+            null, null, null)
+    }
+
+    @Test(timeout = 60_000)
+    fun rightEdgeCanReachAnOffscreenGroupAndReturnWithoutOpeningIt() = withScreen(820, 540, 1f) { screen ->
+        val cards = cursorCards()
         val scope = ServerCacheScope.from("https://example.test", "test")
         val focus = TvFocusRestorer("browse")
         val grid = LazyGridState()
         val groups = requireNotNull(LibraryGroups.create(BrowseSortField.Title,
-            listOf(BrowseSortGroup(0, "A"), BrowseSortGroup(61, "M"), BrowseSortGroup(95, "Z")), cards.size))
+            listOf(BrowseSortGroup(0, "A"), BrowseSortGroup(61, "M"), BrowseSortGroup(62, "N"),
+                BrowseSortGroup(96, "Z")), cards.size))
         val cursor = LibraryCursor(groups)
         val index = TvBrowseGridIndex(cards)
         var opened = false
@@ -120,14 +188,48 @@ class TvRowViewportTest {
             }
         }
         screen.settle()
-        repeat(12) { if (!cursor.remote) screen.press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        val columns = grid.layoutInfo.visibleItemsInfo.count { it.row == 0 }
+        repeat(columns - 1) { screen.press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        val edge = focus.state.lastTarget(focus.screen)
+        assertEquals(index.items[columns - 1].second.renderKey, edge?.item)
+        screen.press(KeyEvent.KEYCODE_DPAD_RIGHT)
         assertTrue(cursor.remote)
+        val entered = cursor.activity
+        screen.press(KeyEvent.KEYCODE_DPAD_UP)
+        assertEquals(entered, cursor.activity)
+        screen.press(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertFalse(cursor.remote)
+        assertFalse(cursor.expanded)
+        assertEquals(edge, focus.state.lastTarget(focus.screen))
+        screen.press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        screen.idleCursor()
+        assertTrue(cursor.remote && cursor.expanded)
         screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals("M", groups.label(cursor.active))
         assertTrue(grid.layoutInfo.visibleItemsInfo.any { it.index == 61 })
+        val first = grid.firstVisibleItemIndex
         screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
-        assertTrue(grid.layoutInfo.visibleItemsInfo.any { it.index == 95 })
+        assertEquals("N", groups.label(cursor.active))
+        assertEquals(first, grid.firstVisibleItemIndex)
+        screen.press(KeyEvent.KEYCODE_DPAD_UP)
+        assertEquals("M", groups.label(cursor.active))
+        screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+        screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("Z", groups.label(cursor.active))
+        assertTrue(grid.layoutInfo.visibleItemsInfo.any { it.index == 96 })
+        val last = cursor.activity
+        screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals(last, cursor.activity)
         screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertFalse(cursor.remote)
+        assertFalse(cursor.expanded)
+        assertFalse(opened)
+        assertEquals(index.items.last().second.renderKey, focus.state.lastTarget(focus.screen)?.item)
+        screen.press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(cursor.remote)
+        assertEquals("Z", groups.label(cursor.active))
+        screen.activity.onBackPressedDispatcher.onBackPressed()
+        screen.settle()
         assertFalse(cursor.remote)
         assertFalse(opened)
         assertEquals(index.items.last().second.renderKey, focus.state.lastTarget(focus.screen)?.item)
@@ -713,6 +815,12 @@ class TvRowViewportTest {
         fun press(code: Int) {
             activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
             activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            settle()
+        }
+
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        fun idleCursor() {
+            dispatcher.scheduler.advanceTimeBy(1_500)
             settle()
         }
 

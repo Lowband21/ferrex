@@ -64,6 +64,23 @@ class LibraryGroupsTest {
         assertEquals(1, cursor.active)
     }
 
+    @Test fun remoteStepsByRowOnlyWhenThereAreNoOtherGroups() {
+        val groups = requireNotNull(LibraryGroups.create(BrowseSortField.LastWatched,
+            listOf(BrowseSortGroup(0, "Never")), 9))
+        val cursor = LibraryCursor(groups)
+        cursor.remote = true
+        cursor.choose(3)
+        val pulse = cursor.pulse
+        assertEquals(3, cursor.adjacent(4, forward = false))
+        cursor.choose(cursor.adjacent(4, forward = true))
+        assertEquals(7, cursor.stop)
+        assertEquals(3, cursor.adjacent(4, forward = false))
+        cursor.choose(cursor.adjacent(4, forward = true))
+        assertEquals(8, cursor.stop)
+        assertEquals(8, cursor.adjacent(4, forward = true))
+        assertEquals(pulse, cursor.pulse)
+    }
+
     @Test fun mixedRowBottomAndHeaderPositionsRespectAnExplicitJump() {
         val groups = requireNotNull(LibraryGroups.create(BrowseSortField.Rating,
             listOf(BrowseSortGroup(0, "9"), BrowseSortGroup(2, "8"), BrowseSortGroup(3, "7")), 4))

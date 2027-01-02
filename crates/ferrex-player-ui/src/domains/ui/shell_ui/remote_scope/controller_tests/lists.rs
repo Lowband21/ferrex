@@ -17,6 +17,104 @@ const SCREENS: [(Size, f32); 2] = [
     (Size::new(1280.0, 720.0), 1.5),
 ];
 
+/// Keep the actual card mounted across a remote handoff. In particular a
+/// native Enter must reach the remote dispatcher without opening Details.
+#[tokio::test]
+async fn browse_cursor_takes_the_remote_and_returns_it_to_the_landing_card() {
+    use crate::domains::ui::views::{
+        library_surface::{self, SurfaceId, ViewMode},
+        tenfoot::{browse, components::navigation as nav},
+    };
+    use SpatialDirection::{Down, Right};
+
+    load_party_capture_fonts();
+    for mode in [ViewMode::Posters, ViewMode::Wide] {
+        let (mut state, library) = browse::scene_tests::fixture().await;
+        let surface = SurfaceId::Library(library);
+        browse::scene_tests::install_groups(
+            &mut state,
+            library,
+            mode,
+            100,
+            &[0, 53, 96],
+        );
+        let mut frame = on_screen(state, SCREENS[0].0, SCREENS[0].1).await;
+        let task = nav::prepare(&mut frame.state);
+        frame.drain(task).await;
+        let scene = browse::scene(&frame.state);
+        let details = |position| {
+            scene
+                .targets
+                .iter()
+                .find(|t| {
+                    t.browse_position == Some(position)
+                        && t.node.id.action == "details"
+                })
+                .unwrap()
+        };
+        let edge = scene
+            .targets
+            .iter()
+            .find(|t| {
+                t.browse_position.is_some()
+                    && t.node.id.action == "details"
+                    && t.horizontal_ends.is_some_and(|(_, end)| end)
+            })
+            .unwrap();
+        let previous = details(edge.browse_position.unwrap() - 1);
+        let edge_id = Id::from(nav::widget_id(&edge.node.id));
+        assert!(
+            frame
+                .state
+                .domains
+                .ui
+                .state
+                .tenfoot_library
+                .focus
+                .focus(previous.node.id.clone())
+        );
+        frame
+            .drain(input_focus::main(nav::widget_id(&previous.node.id)))
+            .await;
+        frame.leads(Right, edge_id.clone()).await;
+        assert!(library_surface::retained(&frame.state).cursor.is_none());
+        frame.controller(SpatialAction::Move(Right)).await;
+        frame.layout_tick().await;
+        assert!(
+            !frame
+                .measurement()
+                .nodes
+                .iter()
+                .any(|n| n.id == edge_id && n.focused)
+        );
+        let (captured, messages) = frame.raw_enter();
+        assert!(!captured && messages.is_empty(), "{messages:?}");
+        frame.controller(SpatialAction::Move(Down)).await;
+        frame.layout_tick().await;
+        let retained = library_surface::retained(&frame.state);
+        assert_eq!(retained.preferences.mode(surface), mode);
+        assert_eq!(retained.surfaces[&surface].anchor, details(53).item);
+        assert!(retained.surfaces[&surface].scroll_y > 0.);
+        assert!(library_surface::cursor::remote_active(&frame.state));
+        let (captured, messages) = frame.raw_enter();
+        assert!(!captured && messages.is_empty(), "{messages:?}");
+        if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+            frame.capture_native_root(
+                &std::path::PathBuf::from(dir)
+                    .join(format!("cursor-{mode:?}.png")),
+            );
+        }
+        frame.controller(SpatialAction::Activate).await;
+        frame.layout_tick().await;
+        assert!(!library_surface::cursor::remote_active(&frame.state));
+        assert!(matches!(
+            frame.state.domains.ui.state.view,
+            ViewState::Library
+        ));
+        frame.assert_focused(nav::widget_id(&details(53).node.id));
+    }
+}
+
 /// Somebody has searched before and is on the page for a new search.
 async fn remembered(searches: &[Uuid]) -> State {
     let mut state = fixture().await;

@@ -77,7 +77,7 @@ internal class LibraryCursor(val groups: LibraryGroups) {
         private set
     val sweep = Animatable(1f)
 
-    // Focus moves on TV show the group choices. Phone swipes and flings
+    // Viewport movement on TV shows the group choices. Phone swipes and flings
     // update the same stop without starting a picker or a card animation.
     fun follow(target: Int, moving: Boolean, showPicker: Boolean = true) {
         if (remote || dragging) return
@@ -102,7 +102,16 @@ internal class LibraryCursor(val groups: LibraryGroups) {
     fun choose(target: Int) {
         pinned = true
         landing = target
-        reveal(target, replay = !dragging)
+        reveal(target, replay = !dragging && !(remote && groups.last == 0))
+    }
+
+    // A single long group uses row stops on TV. Don't move horizontally
+    // within the top or bottom row when there's no next row to reveal.
+    fun adjacent(columns: Int, forward: Boolean): Int {
+        val step = if (groups.last == 0) columns else 1
+        if (!forward) return if (stop >= step) stop - step else stop
+        val last = groups.lastStop
+        return if (stop / step == last / step) stop else (stop + step).coerceAtMost(last)
     }
 
     private fun reveal(target: Int, replay: Boolean = false) {
@@ -165,7 +174,7 @@ internal fun Modifier.librarySweep(underline: Boolean = false): Modifier {
 internal val LibraryGripWidth = 48.dp
 private val GripHeight = 56.dp
 
-private data class Position(val first: Int, val step: Int, val end: Boolean, val moving: Boolean)
+private data class Position(val first: Int, val end: Boolean, val moving: Boolean)
 
 @Composable
 internal fun PhoneLibraryCursor(cursor: LibraryCursor, grid: LazyGridState, headerCount: Int, columns: Int) {
@@ -183,24 +192,19 @@ internal fun PhoneLibraryCursor(cursor: LibraryCursor, grid: LazyGridState, head
     }
     val scrollable by remember(grid) { derivedStateOf { grid.canScrollBackward || grid.canScrollForward } }
     if (!scrollable) return
-    FollowLibraryScroll(cursor, grid, headerCount)
+    FollowPhoneScroll(cursor, grid, headerCount)
     // The full gutter stays usable alongside the back-to-top shortcut.
     LibraryCursorRail(cursor, Modifier.fillMaxSize().offset(x = 14.dp), jump = ::jump)
 }
 
 @Composable
-internal fun FollowLibraryScroll(cursor: LibraryCursor, grid: LazyGridState, headerCount: Int, tv: Boolean = false) {
-    LaunchedEffect(cursor, grid, headerCount, tv) {
+private fun FollowPhoneScroll(cursor: LibraryCursor, grid: LazyGridState, headerCount: Int) {
+    LaunchedEffect(cursor, grid, headerCount) {
         snapshotFlow {
-            Position(grid.firstVisibleItemIndex, if (tv) grid.firstVisibleItemScrollOffset / 10 else 0,
-                !grid.canScrollForward && grid.canScrollBackward, grid.isScrollInProgress)
+            Position(grid.firstVisibleItemIndex, !grid.canScrollForward && grid.canScrollBackward, grid.isScrollInProgress)
         }.collectLatest { position ->
-            // D-pad focus supplies the exact member on TV. A wheel or
-            // accessibility scroll can also move the viewport on its own.
-            if (!tv || position.moving) {
-                val stop = cursor.groups.leading(position.first, headerCount, position.end)
-                cursor.follow(stop, position.moving, showPicker = tv)
-            }
+            val stop = cursor.groups.leading(position.first, headerCount, position.end)
+            cursor.follow(stop, position.moving, showPicker = false)
             if (!position.moving && cursor.toolbarLabel != null) {
                 // Wait for inertia to finish. A new swipe cancels this delay.
                 delay(650)
@@ -212,7 +216,8 @@ internal fun FollowLibraryScroll(cursor: LibraryCursor, grid: LazyGridState, hea
 
 @Composable
 internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
-                              trackModifier: Modifier = Modifier, tv: Boolean = false, jump: (Int) -> Unit) {
+                              trackModifier: Modifier = Modifier, tvColumns: Int? = null, jump: (Int) -> Unit) {
+    val tv = tvColumns != null
     DisposableEffect(cursor) {
         onDispose {
             cursor.remote = false
@@ -337,7 +342,20 @@ internal fun LibraryCursorRail(cursor: LibraryCursor, modifier: Modifier,
             val b = Offset(x, cy + half)
             val width = if (cursor.expanded) 6.dp else 4.dp
             if (cursor.expanded) drawLine(tint.copy(alpha = .18f), a, b, 12.dp.toPx(), cap = StrokeCap.Round)
-            drawLine(if (cursor.remote) ModernBrowseTheme.Text else tint, a, b, width.toPx(), cap = StrokeCap.Round)
+            if (cursor.remote && tvColumns != null) {
+                // Keep the arrows inside the grip, even at the ends of the ruler.
+                val ink = ModernBrowseTheme.Text
+                drawLine(ink, Offset(x, cy - 2.dp.toPx()), Offset(x, cy + 2.dp.toPx()),
+                    5.dp.toPx(), cap = StrokeCap.Round)
+                fun arrow(direction: Float) {
+                    val tip = Offset(x, cy + direction * 12.dp.toPx())
+                    val base = cy + direction * 8.dp.toPx()
+                    drawLine(ink, Offset(x - 4.dp.toPx(), base), tip, 2.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(ink, Offset(x + 4.dp.toPx(), base), tip, 2.dp.toPx(), cap = StrokeCap.Round)
+                }
+                if (cursor.adjacent(tvColumns, forward = false) != cursor.stop) arrow(-1f)
+                if (cursor.adjacent(tvColumns, forward = true) != cursor.stop) arrow(1f)
+            } else drawLine(tint, a, b, width.toPx(), cap = StrokeCap.Round)
         }
         if (!tv) {
             // The visible lane ends 2dp before the edge. Keep all 56dp

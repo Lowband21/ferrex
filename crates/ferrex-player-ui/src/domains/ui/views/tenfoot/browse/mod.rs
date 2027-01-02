@@ -695,6 +695,7 @@ fn media_card<'a>(
     mut geometry: SurfaceGeometry,
     mode: ViewMode,
     position: library_surface::captions::Position,
+    rail_focused: bool,
 ) -> Element<'a, UiMessage> {
     let sweep = position.sweep;
     let scale = state.domains.ui.state.size_provider.scale;
@@ -729,17 +730,18 @@ fn media_card<'a>(
     let key = poster_key(media);
     let primary_key = media_focus(media, "details");
     let menu_key = media_focus(media, "menu");
-    let focused = state
-        .domains
-        .ui
-        .state
-        .tenfoot_library
-        .focus
-        .focused()
-        .is_some_and(|focus| {
-            focus.region == primary_key.region
-                && focus.entity == primary_key.entity
-        })
+    let focused = !rail_focused
+        && state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focused()
+            .is_some_and(|focus| {
+                focus.region == primary_key.region
+                    && focus.entity == primary_key.entity
+            })
         && state.domains.ui.state.tenfoot_shell.header_focus.is_none();
     let details = media_action(media, Action::Details);
     let play = media_action(media, Action::Play);
@@ -775,7 +777,7 @@ fn media_card<'a>(
         nav::widget_id(&menu_key),
         UiMessage::PosterMenu(PosterMenuMessage::Open(key.clone())),
         false,
-        nav::focused(state, &menu_key),
+        !rail_focused && nav::focused(state, &menu_key),
         scale,
     );
     if constrained(state) {
@@ -864,7 +866,8 @@ fn media_card<'a>(
                 nav::widget_id(&media_focus(media, "play")),
                 play.clone(),
                 false,
-                nav::focused(state, &media_focus(media, "play")),
+                !rail_focused
+                    && nav::focused(state, &media_focus(media, "play")),
                 scale
             ),
             title_actions
@@ -1267,6 +1270,7 @@ fn content(state: &State) -> Element<'_, UiMessage> {
                                 library_surface::captions::Position::new(
                                     order, cursor, index,
                                 ),
+                                cursor.is_some_and(|c| c.remote()),
                             )
                         },
                     )
@@ -1338,11 +1342,33 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 .into()
             })
         });
-    super::components::input_scope::content(state, content)
+    // Keep the return target mounted. While the rail owns the remote,
+    // Enter/Space must reach the shell instead of activating that card.
+    super::components::input_scope::content_with_keyboard(
+        state,
+        content,
+        remote_cursor(state).is_none(),
+    )
+}
+
+fn remote_cursor(state: &State) -> Option<(LibraryId, cursor::View<'_>)> {
+    let ui = &state.domains.ui.state;
+    if !cursor::remote_active(state)
+        || ui.show_filter_panel
+        || ui.tenfoot_shell.browse_library_picker
+        || ui.poster_menu_open.is_some()
+        || catalog::visible(state)
+    {
+        return None;
+    }
+    let id = current_library(state)?;
+    let view = cursor_view(state, id)?;
+    view.remote().then_some((id, view))
 }
 
 fn presentation_active(state: &State) -> bool {
     matches!(super::route(state), Some(super::Route::Browse(_)))
+        && remote_cursor(state).is_none()
         && state.domains.ui.state.tenfoot_shell.header_focus.is_none()
         && state.domains.ui.state.poster_menu_open.is_none()
         && !state.domains.ui.state.collection_save.visible
@@ -1447,8 +1473,15 @@ pub fn revealed(
         let id = current_library(state).expect("current media library");
         let retained = library_surface::retained_mut(state)
             .surface_mut(SurfaceId::Library(id));
+        let moved = (retained.scroll_y - measurement.y).abs() > 0.5;
         retained.scroll_y = measurement.y;
         retained.viewport_height = measurement.viewport_height;
+        // At constrained heights the measured control owns the scroll.
+        if moved && let Some(view) = cursor_view(state, id) {
+            let stop = view.leading(measurement.y);
+            let target = view.target();
+            cursor::follow(state, target, stop, false, false);
+        }
     }
     DomainUpdateResult::task(measurement.apply(state, scroll))
 }
@@ -1700,62 +1733,66 @@ pub(super) fn cursor_follow(state: &mut State, id: LibraryId, position: usize) {
     cursor::follow(state, target, ordinal, false, false);
 }
 
-/// The row's last action yields Right to the edge. While the edge owns the
-/// remote, Center returns to Details without invoking the card's action.
-pub(super) fn cursor_input(
+/// Keep the semantic card as a return address. Only a group step changes it.
+/// Transferring focus in either direction must never scroll or activate it.
+pub(super) fn enter_cursor(
     state: &mut State,
     id: LibraryId,
-    action: SpatialAction,
     current: &Target,
 ) -> Option<Task<DomainMessage>> {
-    use crate::common::focus::SpatialDirection::*;
+    let position = current.browse_position?;
     let view = cursor_view(state, id)?;
-    let Some(position) = current.browse_position else {
-        if view.remote() {
-            library_surface::retained_mut(state).cursor = None;
-        }
-        return None;
-    };
-    let target = view.target();
-    if !view.remote() {
-        if action != SpatialAction::Move(Right) || !current.horizontal_ends?.1 {
-            return None;
-        }
-        let ordinal = view.at(position);
-        cursor::follow(state, target, ordinal, true, true);
-        return Some(Task::none());
-    }
-    let (ordinal, stay) = match action {
-        SpatialAction::Move(Up) => (view.nudge(false), true),
-        SpatialAction::Move(Down) => (view.nudge(true), true),
+    let (target, stop) = (view.target(), view.at(position));
+    cursor::follow(state, target, stop, true, true);
+    Some(input_focus::release(
+        crate::domains::ui::windows::WindowKind::Main,
+        nav::widget_id(&current.node.id),
+    ))
+}
+
+// The grid registered its focus targets on entry. While stepping, use the
+// current sorted index directly instead of rebuilding every card and action.
+fn cursor_input(
+    state: &mut State,
+    action: SpatialAction,
+) -> Option<Task<DomainMessage>> {
+    use crate::common::focus::SpatialDirection::*;
+    let (id, view) = remote_cursor(state)?;
+    let ordinal = match action {
+        SpatialAction::Move(Up) => view.nudge(false),
+        SpatialAction::Move(Down) => view.nudge(true),
         SpatialAction::Move(Right) => return Some(Task::none()),
         SpatialAction::Move(Left)
         | SpatialAction::Activate
-        | SpatialAction::Back => (view.stop, false),
+        | SpatialAction::Back => {
+            cursor::dismiss_remote(state);
+            let focus = &state.domains.ui.state.tenfoot_library.focus;
+            return Some(focus.focused().map_or_else(Task::none, |key| {
+                input_focus::main(nav::widget_id(key))
+            }));
+        }
         SpatialAction::Search | SpatialAction::Menu => {
-            library_surface::retained_mut(state).cursor = None;
+            cursor::dismiss_remote(state);
             return None;
         }
     };
-    let (media, scroll) = cursor::jump(state, target, ordinal, stay)?;
+    if ordinal == view.stop {
+        return Some(Task::none());
+    }
+    let target = view.target();
+    let (media, scroll) = cursor::jump(state, target, ordinal, true)?;
     let key = media_focus(media, "details");
-    state
-        .domains
-        .ui
-        .state
-        .tenfoot_library
-        .focus
-        .focus(key.clone());
+    state.domains.ui.state.tenfoot_library.focus.focus(key);
     library_surface::retained_mut(state)
         .surface_mut(SurfaceId::Library(id))
         .focused = Some(BrowseIndex::key(media));
-    Some(Task::batch([
-        scroll,
-        input_focus::main(nav::widget_id(&key)),
-    ]))
+    Some(scroll)
 }
 
 pub fn input(state: &mut State, action: SpatialAction) -> DomainUpdateResult {
+    if let Some(task) = cursor_input(state, action) {
+        return DomainUpdateResult::task(task);
+    }
     let scene = scene(state);
     nav::input(state, action, scene)
 }
@@ -1773,7 +1810,7 @@ pub fn menu_message(
 }
 
 #[cfg(test)]
-mod scene_tests {
+pub(crate) mod scene_tests {
     //! The hoisted scene must register exactly the targets of the b5e41c90
     //! per-title construction. The golden values below (per-layout target
     //! counts and signature hashes, a verbatim target sample, `count` /
@@ -1797,7 +1834,7 @@ mod scene_tests {
     };
     use std::sync::Arc;
 
-    async fn fixture() -> (State, LibraryId) {
+    pub(crate) async fn fixture() -> (State, LibraryId) {
         use ferrex_model::LibraryLikeMut;
         let mut state =
             crate::domains::ui::home_rows::runtime::layout::tests::fixture()
@@ -1865,6 +1902,36 @@ mod scene_tests {
             .scoped_indices
             .insert(id, Arc::new(applied));
     }
+    pub(crate) fn install_groups(
+        state: &mut State,
+        id: LibraryId,
+        mode: ViewMode,
+        count: usize,
+        starts: &[usize],
+    ) {
+        install_scoped(state, id, (0..count).map(|i| movie(id, i)).collect());
+        let retained = library_surface::retained_mut(state);
+        let surface = SurfaceId::Library(id);
+        // A native layout tick would otherwise load default preferences
+        // over the fixture before we could exercise the Wide controls.
+        retained.preference_load = library_surface::PreferenceLoadState::Ready;
+        retained.preferences.set(surface, mode);
+        retained.surface_mut(surface).scroll_y = 0.;
+        retained.cursor = None;
+        let index = Arc::get_mut(retained.scoped_indices.get_mut(&id).unwrap())
+            .unwrap();
+        index.sort_groups = starts
+            .iter()
+            .enumerate()
+            .map(|(i, &start)| cursor::Group {
+                start,
+                count: starts.get(i + 1).copied().unwrap_or(count) - start,
+                label: start.to_string(),
+                series: false,
+            })
+            .collect();
+    }
+
     fn install_cached(state: &mut State, id: LibraryId, count: usize) {
         library_surface::retained_mut(state).scoped_indices.clear();
         let authority = ContentTaskAuthority::capture(state).unwrap();
@@ -2080,24 +2147,163 @@ mod scene_tests {
     }
 
     #[tokio::test]
+    async fn cursor_waits_for_a_row_to_scroll_and_tracks_the_focused_group() {
+        use crate::common::focus::SpatialDirection::*;
+        let (mut state, id) = fixture().await;
+        resize(&mut state, 1920., 1080., 1.);
+        let surface = SurfaceId::Library(id);
+        // Crossing a group on every card makes spurious updates visible.
+        install_groups(
+            &mut state,
+            id,
+            ViewMode::Posters,
+            100,
+            &(0..100).collect::<Vec<_>>(),
+        );
+        let grid = geometry(&state, ViewMode::Posters, content_width(&state));
+        let rows = (viewport_height(&state) / grid.row_height).floor() as usize;
+        assert!(rows >= 2 && grid.columns >= 3);
+        drop(nav::prepare(&mut state));
+        let start = media_focus(movie(id, 0), "details");
+        assert!(state.domains.ui.state.tenfoot_library.focus.focus(start));
+        let press = |state: &mut State, direction| {
+            drop(crate::domains::ui::shell_ui::tenfoot::update(
+                state,
+                ShellMessage::Input(SpatialAction::Move(direction)),
+            ));
+        };
+        press(&mut state, Right);
+        for _ in 1..rows {
+            press(&mut state, Down);
+        }
+        let surfaces = library_surface::retained(&state);
+        assert_eq!(surfaces.surfaces[&surface].scroll_y, 0.);
+        assert!(surfaces.cursor.is_none());
+        press(&mut state, Down);
+        let position = rows * grid.columns + 1;
+        let view = cursor_view(&state, id).unwrap();
+        assert_eq!(view.active, position);
+        assert!(view.pulse(position).is_some());
+        assert!(!view.remote());
+        assert_eq!(
+            library_surface::retained(&state).surfaces[&surface].scroll_y,
+            grid.row_height
+        );
+        press(&mut state, Right);
+        press(&mut state, Up);
+        assert_eq!(cursor_view(&state, id).unwrap().active, position);
+        for _ in 1..rows {
+            press(&mut state, Up);
+        }
+        assert_eq!(
+            library_surface::retained(&state).surfaces[&surface].scroll_y,
+            0.
+        );
+        assert_eq!(cursor_view(&state, id).unwrap().active, 2);
+    }
+
+    #[tokio::test]
+    async fn cursor_steps_between_groups_on_one_row_and_back_from_a_short_row()
+    {
+        use crate::common::focus::SpatialDirection::*;
+        let (mut state, id) = fixture().await;
+        resize(&mut state, 1920., 1080., 1.);
+        let surface = SurfaceId::Library(id);
+        for mode in [ViewMode::Posters, ViewMode::Wide] {
+            let columns = geometry(&state, mode, content_width(&state)).columns;
+            assert!(columns > 1);
+            let mid = 8 * columns;
+            let last = 12 * columns;
+            install_groups(
+                &mut state,
+                id,
+                mode,
+                last + 1,
+                &[0, mid, mid + 1, last],
+            );
+            drop(nav::prepare(&mut state));
+            let edge = movie(id, columns - 1);
+            let action = if mode == ViewMode::Wide {
+                "play"
+            } else {
+                "details"
+            };
+            assert!(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_library
+                    .focus
+                    .focus(media_focus(edge, action))
+            );
+            if mode == ViewMode::Wide {
+                drop(input(&mut state, SpatialAction::Move(Right)));
+                assert!(nav::focused(&state, &media_focus(edge, "menu")));
+                assert!(library_surface::retained(&state).cursor.is_none());
+            }
+            let entry = state
+                .domains
+                .ui
+                .state
+                .tenfoot_library
+                .focus
+                .focused()
+                .cloned()
+                .unwrap();
+            drop(input(&mut state, SpatialAction::Move(Right)));
+            assert!(remote_cursor(&state).is_some());
+            drop(input(&mut state, SpatialAction::Move(Up)));
+            drop(input(&mut state, SpatialAction::Move(Left)));
+            assert!(nav::focused(&state, &entry));
+            assert_eq!(
+                library_surface::retained(&state).surfaces[&surface].scroll_y,
+                0.
+            );
+            assert!(remote_cursor(&state).is_none());
+            assert!(cursor_view(&state, id).unwrap().pulse(0).is_none());
+
+            drop(input(&mut state, SpatialAction::Move(Right)));
+            drop(input(&mut state, SpatialAction::Move(Down)));
+            assert_eq!(cursor_view(&state, id).unwrap().active, 1);
+            let y =
+                library_surface::retained(&state).surfaces[&surface].scroll_y;
+            assert!(y > 0.);
+            drop(input(&mut state, SpatialAction::Move(Down)));
+            assert_eq!(cursor_view(&state, id).unwrap().active, 2);
+            assert_eq!(
+                library_surface::retained(&state).surfaces[&surface].scroll_y,
+                y
+            );
+            drop(input(&mut state, SpatialAction::Move(Down)));
+            drop(input(&mut state, SpatialAction::Move(Down)));
+            assert_eq!(cursor_view(&state, id).unwrap().active, 3);
+            assert!(remote_cursor(&state).is_some());
+            drop(input(&mut state, SpatialAction::Activate));
+            assert!(remote_cursor(&state).is_none());
+            assert!(nav::focused(
+                &state,
+                &media_focus(movie(id, last), "details")
+            ));
+            drop(input(&mut state, SpatialAction::Move(Right)));
+            assert!(remote_cursor(&state).is_some());
+            drop(input(&mut state, SpatialAction::Move(Up)));
+            drop(input(&mut state, SpatialAction::Back));
+            assert!(remote_cursor(&state).is_none());
+            assert!(nav::focused(
+                &state,
+                &media_focus(movie(id, mid + 1), "details")
+            ));
+            assert!(state.domains.ui.state.poster_menu_open.is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn cursor_on_one_long_run_seeks_members_and_steps_by_row() {
         let (mut state, id) = fixture().await;
         resize(&mut state, 1440., 900., 1.);
-        install_scoped(
-            &mut state,
-            id,
-            (0..100).map(|i| movie(id, i)).collect(),
-        );
-        let surface = SurfaceId::Library(id);
-        let retained = library_surface::retained_mut(&mut state);
-        let index = Arc::get_mut(retained.scoped_indices.get_mut(&id).unwrap())
-            .unwrap();
-        index.sort_groups = vec![cursor::Group {
-            start: 0,
-            count: 100,
-            label: "Never".into(),
-            series: false,
-        }];
+        let mode = ViewMode::Posters;
+        install_groups(&mut state, id, mode, 100, &[0]);
         let target = cursor_view(&state, id).unwrap().target();
         let (title, task) =
             cursor::jump(&mut state, target, 50, false).unwrap();
@@ -2105,52 +2311,26 @@ mod scene_tests {
         assert_eq!(title, movie(id, 50));
         let view = cursor_view(&state, id).unwrap();
         assert_eq!((view.active, view.stop, view.last()), (0, 50, 99));
-        let mode = library_surface::retained(&state).preferences.mode(surface);
-        assert_eq!(
-            view.nudge(true),
-            50 + geometry(&state, mode, content_width(&state)).columns
-        );
+        let columns = geometry(&state, mode, content_width(&state)).columns;
+        assert_eq!(view.nudge(true), 50 + columns);
         assert!(cursor::jump(&mut state, target, 100, false).is_none());
+        cursor::follow(&mut state, target, columns - 1, true, true);
+        let view = cursor_view(&state, id).unwrap();
+        assert_eq!(view.nudge(false), columns - 1);
+        assert_eq!(view.nudge(true), 2 * columns - 1);
+        let last_row = 99 / columns * columns;
+        cursor::follow(&mut state, target, last_row, true, true);
+        assert_eq!(cursor_view(&state, id).unwrap().nudge(true), last_row);
     }
 
     #[tokio::test]
     async fn cursor_jumps_over_unloaded_rows_and_returns_to_a_real_card() {
         use crate::common::focus::SpatialDirection::*;
-        use cursor::Group;
         let (mut state, id) = fixture().await;
         resize(&mut state, 1440., 900., 1.);
         let surface = SurfaceId::Library(id);
         for mode in [ViewMode::Posters, ViewMode::Wide] {
-            install_scoped(
-                &mut state,
-                id,
-                (0..100).map(|i| movie(id, i)).collect(),
-            );
-            let retained = library_surface::retained_mut(&mut state);
-            retained.preferences.set(surface, mode);
-            let index =
-                Arc::get_mut(retained.scoped_indices.get_mut(&id).unwrap())
-                    .unwrap();
-            index.sort_groups = vec![
-                Group {
-                    start: 0,
-                    count: 56,
-                    label: "A".into(),
-                    series: false,
-                },
-                Group {
-                    start: 56,
-                    count: 43,
-                    label: "M".into(),
-                    series: false,
-                },
-                Group {
-                    start: 99,
-                    count: 1,
-                    label: "Z".into(),
-                    series: false,
-                },
-            ];
+            install_groups(&mut state, id, mode, 100, &[0, 56, 99]);
             let columns = geometry(&state, mode, content_width(&state)).columns;
             drop(input(&mut state, SpatialAction::Move(Down)));
             let edge = media_focus(movie(id, columns - 1), "details");

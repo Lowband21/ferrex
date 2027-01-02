@@ -12,7 +12,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.unit.Dp
-import com.ferrex.android.ui.library.FollowLibraryScroll
 import com.ferrex.android.ui.library.LibraryCursor
 import com.ferrex.android.ui.library.LibraryCursorRail
 import kotlinx.coroutines.flow.first
@@ -23,19 +22,41 @@ import kotlinx.coroutines.flow.first
 internal fun <T> TvLibraryCursor(
     cursor: LibraryCursor, grid: LazyGridState, height: Dp, requester: FocusRequester,
     registry: TvComposedGridFocus, index: TvGridIndex<T>, current: () -> Boolean,
+    columns: Int, focusedItem: () -> Int?,
 ) {
-    FollowLibraryScroll(cursor, grid, headerCount = 0, tv = true)
+    // A D-pad scroll can settle in one frame. Observe the resulting viewport,
+    // including wheel and accessibility scrolls. Moving focus inside that
+    // window must neither open the picker nor extend its timeout.
+    LaunchedEffect(cursor, grid, columns, registry) {
+        var initial = true
+        snapshotFlow { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }
+            .collect { (first, _) ->
+                val focused = focusedItem()?.takeIf { item ->
+                    grid.layoutInfo.visibleItemsInfo.any { it.index == item }
+                }
+                val stop = if (focused != null) cursor.groups.stopAt(focused)
+                    else cursor.groups.leading(first, 0, !grid.canScrollForward)
+                cursor.follow(stop, moving = !initial)
+                initial = false
+            }
+    }
+
+    // Entering and leaving the rail is reversible even halfway through a
+    // long group. Only a deliberate step changes the return destination.
+    var destination by remember(cursor) { mutableIntStateOf(0) }
     var pending by remember(cursor, index) { mutableStateOf<Int?>(null) }
 
     fun jump(stop: Int) {
         if (!current() || pending != null) return
         val target = stop.coerceIn(0, cursor.groups.lastStop)
+        if (cursor.remote && target == cursor.stop) return
         cursor.choose(target)
-        grid.requestScrollToItem(cursor.groups.memberAt(target))
+        destination = cursor.groups.memberAt(target)
+        grid.requestScrollToItem(destination)
     }
 
     fun returnToGrid() {
-        if (current() && cursor.remote) pending = cursor.groups.memberAt(cursor.stop)
+        if (current() && cursor.remote) pending = destination
     }
 
     // Replacing the grid or losing focus cancels a wait for a lazy cell.
@@ -59,18 +80,20 @@ internal fun <T> TvLibraryCursor(
     val track = Modifier.focusRequester(requester)
         .onFocusChanged {
             cursor.remote = it.isFocused
-            if (it.isFocused) cursor.choose(cursor.stop) else cursor.close()
+            if (it.isFocused) {
+                destination = focusedItem() ?: grid.firstVisibleItemIndex
+                cursor.choose(cursor.groups.stopAt(destination))
+            } else cursor.close()
         }
         .onPreviewKeyEvent { event ->
             if (!current()) false else when (event.key) {
                 Key.DirectionUp, Key.DirectionDown -> {
                     if (event.type == KeyEventType.KeyDown) {
-                        val step = if (cursor.groups.last == 0) grid.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1) else 1
-                        jump(cursor.stop + if (event.key == Key.DirectionUp) -step else step)
+                        jump(cursor.adjacent(columns, forward = event.key == Key.DirectionDown))
                     }
                     true
                 }
-                Key.DirectionLeft, Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                Key.DirectionLeft, Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Escape -> {
                     if (event.type == KeyEventType.KeyUp) returnToGrid()
                     true
                 }
@@ -78,5 +101,5 @@ internal fun <T> TvLibraryCursor(
                 else -> false
             }
         }.focusable()
-    LibraryCursorRail(cursor, Modifier.fillMaxWidth().height(height), track, tv = true, jump = ::jump)
+    LibraryCursorRail(cursor, Modifier.fillMaxWidth().height(height), track, tvColumns = columns, jump = ::jump)
 }

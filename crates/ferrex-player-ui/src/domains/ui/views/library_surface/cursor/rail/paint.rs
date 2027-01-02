@@ -190,11 +190,47 @@ impl Track<'_> {
                     }),
                 );
             }
-            quad(
-                renderer,
-                thumb,
-                radius,
-                if focused {
+            if view.remote() {
+                // The two caps show which directions can still step. Keep
+                // them within the thumb's footprint at both ends.
+                quad(
+                    renderer,
+                    Rectangle {
+                        x: x - 2.5 * scale,
+                        y: panel.thumb - 4.5 * scale,
+                        width: 5. * scale,
+                        height: 9. * scale,
+                    },
+                    2.5,
+                    word::text(),
+                );
+                for (enabled, icon, dy) in [
+                    (view.nudge(false) != view.stop, Icon::ChevronUp, -10.),
+                    (view.nudge(true) != view.stop, Icon::ChevronDown, 10.),
+                ] {
+                    if enabled {
+                        renderer.fill_text(
+                            text::Text {
+                                content: icon.unicode().to_string(),
+                                bounds: Size::new(18. * scale, 18. * scale),
+                                size: (18. * scale).into(),
+                                font: Font::with_name("lucide"),
+                                line_height: text::LineHeight::Absolute(
+                                    (18. * scale).into(),
+                                ),
+                                align_x: text::Alignment::Center,
+                                align_y: alignment::Vertical::Center,
+                                shaping: text::Shaping::Basic,
+                                wrapping: text::Wrapping::None,
+                            },
+                            Point::new(x, panel.thumb + dy * scale),
+                            word::text(),
+                            clip,
+                        );
+                    }
+                }
+            } else {
+                let color = if focused {
                     word::text()
                 } else {
                     mix(
@@ -202,8 +238,9 @@ impl Track<'_> {
                         word::text(),
                         if desktop { 0.43 * alpha } else { 0. },
                     )
-                },
-            );
+                };
+                quad(renderer, thumb, radius, color);
+            }
             if alpha <= 0. {
                 return;
             }

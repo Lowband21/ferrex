@@ -301,6 +301,13 @@ fn follow(
     retained.scroll_y = y;
     let scroll =
         scroll_to(retained.scroll_id.clone(), AbsoluteOffset { x: 0.0, y });
+    // Only displacing the row window should restart the group indicator.
+    // Focus can cross a group or a Wide action without moving the grid.
+    if let SurfaceId::Library(id) = surface
+        && let Some(position) = target.browse_position
+    {
+        super::super::browse::cursor_follow(state, id, position);
+    }
     // A controller-driven scroll can be applied without a pointer viewport
     // event. Demand the new window while its last visible row still has focus.
     if matches!(surface, SurfaceId::Collection(_)) {
@@ -354,15 +361,6 @@ pub fn input(
         .focus
         .focused()
         .cloned();
-    if !modal
-        && let Some(SurfaceId::Library(id)) = scene.surface
-        && let Some(current) =
-            targets.iter().find(|t| Some(&t.node.id) == before.as_ref())
-        && let Some(task) =
-            super::super::browse::cursor_input(state, id, action, current)
-    {
-        return DomainUpdateResult::task(task);
-    }
     match action {
         SpatialAction::Back => {
             let message = menu
@@ -393,9 +391,19 @@ pub fn input(
                         || (direction == SpatialDirection::Right && right)
                 },
             );
+            if direction == SpatialDirection::Right
+                && edge
+                && !modal
+                && let Some(SurfaceId::Library(id)) = scene.surface
+                && let Some(current) = current
+                && let Some(task) =
+                    super::super::browse::enter_cursor(state, id, current)
+            {
+                return DomainUpdateResult::task(task);
+            }
             if direction == SpatialDirection::Up
                 && !modal
-                && let Some(surface @ SurfaceId::Library(_)) = scene.surface
+                && let Some(surface @ SurfaceId::Library(id)) = scene.surface
                 && current.is_some_and(|target| {
                     target.parent.is_none()
                         && target.scroll.is_some_and(|(top, _)| top == 0.0)
@@ -405,10 +413,18 @@ pub fn input(
                     library_surface::retained_mut(state).surface_mut(surface);
                 if retained.scroll_y > 0.0 {
                     retained.scroll_y = 0.0;
-                    return DomainUpdateResult::task(scroll_to(
+                    let scroll = scroll_to(
                         retained.scroll_id.clone(),
                         AbsoluteOffset { x: 0.0, y: 0.0 },
-                    ));
+                    );
+                    if let Some(position) =
+                        current.and_then(|t| t.browse_position)
+                    {
+                        super::super::browse::cursor_follow(
+                            state, id, position,
+                        );
+                    }
+                    return DomainUpdateResult::task(scroll);
                 }
             }
             if direction == SpatialDirection::Up
@@ -507,14 +523,6 @@ pub fn input(
                 };
         }
         if let Some(target) = targets.iter().find(|t| t.node.id == key) {
-            if !modal
-                && before.as_ref() != Some(&key)
-                && matches!(action, SpatialAction::Move(_))
-                && let Some(SurfaceId::Library(id)) = scene.surface
-                && let Some(position) = target.browse_position
-            {
-                super::super::browse::cursor_follow(state, id, position);
-            }
             return DomainUpdateResult::task(follow(
                 state,
                 scene.surface,
@@ -582,6 +590,9 @@ pub fn prepare(state: &mut AppState) -> Task<DomainMessage> {
     let Some(scene) = current_scene(state) else {
         return Task::none();
     };
+    // A route entry restores native focus to a card or toolbar action.
+    // Do not leave that command behind a previously focused scrollbar.
+    library_surface::cursor::dismiss_remote(state);
     register(state, &scene, &scene.targets, scene.modal_close.is_some());
     state
         .domains
@@ -652,6 +663,7 @@ pub fn capture_action(state: &mut AppState, message: &UiMessage) {
         .or_else(|| scene.targets.iter().find(matches))
         .cloned();
     if let Some(target) = target {
+        library_surface::cursor::dismiss_remote(state);
         if poster.is_some() {
             state.domains.ui.state.tenfoot_library.selected_menu =
                 MenuButton::Play;
