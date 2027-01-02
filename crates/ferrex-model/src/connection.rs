@@ -382,4 +382,27 @@ mod tests {
         invalid.addresses.clear();
         assert!(invalid.validate().is_err(), "v1 needs an address");
     }
+
+    #[test]
+    fn broadcast_is_not_a_direct_address() {
+        let mut descriptor = ConnectionDescriptor {
+            version: 1,
+            server_id: Uuid::new_v4(),
+            endpoint_key: "ab".repeat(32),
+            addresses: vec!["255.255.255.255:33111".into()],
+            directory_url: None,
+            relay_url: None,
+        };
+        assert!(
+            descriptor.validate().is_err(),
+            "broadcast cannot be dialed"
+        );
+        descriptor.addresses = vec!["[::ffff:255.255.255.255]:33111".into()];
+        assert!(
+            descriptor.validate().is_err(),
+            "IPv4-mapped broadcast cannot be dialed"
+        );
+        descriptor.addresses = vec!["192.168.1.5:33111".into()];
+        assert!(descriptor.validate().is_ok(), "a LAN address still works");
+    }
 }
