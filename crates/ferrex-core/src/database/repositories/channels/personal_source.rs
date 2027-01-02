@@ -137,15 +137,20 @@ async fn resolve_source_on(
     if series_keys.len() != series_ids.iter().collect::<HashSet<_>>().len() {
         return Err(not_found());
     }
-    let rows=sqlx::query!(r#"SELECT er.id,er.series_id,s.library_id,er.tmdb_series_id,s.tmdb_id,s.local_watch_id,er.season_number,er.episode_number,
-        COALESCE(em.name,'Episode '||er.episode_number::text) AS "title!",em.runtime,
-        COALESCE(es.position,wp.position,0)::real AS position,COALESCE(es.duration,wp.duration)::real AS duration,
-        COALESCE(es.is_completed,false) OR EXISTS(SELECT 1 FROM ferrex.completed_watch_titles c
+    // Read the viewer's completed titles once. Matching either the title or
+    // its shared identity per row rescans their whole history for each title.
+    let rows=sqlx::query!(r#"WITH completed AS MATERIALIZED (
+            SELECT ae.id,ae.tmdb_series_id,ae.season_number,ae.episode_number FROM ferrex.completed_watch_titles c
             LEFT JOIN media_files af ON af.id=c.media_uuid
             JOIN episode_references ae ON ae.id=COALESCE(af.media_id,c.media_uuid)
             JOIN series ass ON ass.id=ae.series_id
-            WHERE c.user_id=$4 AND c.media_type=3 AND (ae.tmdb_series_id=er.tmdb_series_id OR ae.id=er.id)
-              AND ae.season_number=er.season_number AND ae.episode_number=er.episode_number AND ass.library_id=ANY($3)) AS "completed!"
+            WHERE c.user_id=$4 AND c.media_type=3 AND ass.library_id=ANY($3))
+        SELECT er.id,er.series_id,s.library_id,er.tmdb_series_id,s.tmdb_id,s.local_watch_id,er.season_number,er.episode_number,
+        COALESCE(em.name,'Episode '||er.episode_number::text) AS "title!",em.runtime,
+        COALESCE(es.position,wp.position,0)::real AS position,COALESCE(es.duration,wp.duration)::real AS duration,
+        COALESCE(es.is_completed,false) OR er.id IN (SELECT id FROM completed)
+            OR COALESCE((er.tmdb_series_id,er.season_number,er.episode_number) IN
+                (SELECT tmdb_series_id,season_number,episode_number FROM completed WHERE tmdb_series_id IS NOT NULL),false) AS "completed!"
         FROM episode_references er JOIN series s ON s.id=er.series_id
         JOIN season_references se ON se.id=er.season_id AND se.series_id=s.id AND se.library_id=s.library_id
             AND se.season_number=er.season_number AND se.tmdb_series_id IS NOT DISTINCT FROM er.tmdb_series_id
@@ -200,10 +205,13 @@ async fn resolve_source_on(
             .or_default()
             .push(item);
     }
-    let rows=sqlx::query!(r#"SELECT mr.id,mr.tmdb_id,mr.local_watch_id,mr.library_id,COALESCE(mm.title,mr.title) AS "title!",mm.runtime,wp.position,wp.duration,
-        EXISTS(SELECT 1 FROM ferrex.completed_watch_titles c LEFT JOIN media_files af ON af.id=c.media_uuid
+    let rows=sqlx::query!(r#"WITH completed AS MATERIALIZED (
+            SELECT am.id,am.tmdb_id FROM ferrex.completed_watch_titles c LEFT JOIN media_files af ON af.id=c.media_uuid
             JOIN movie_references am ON am.id=COALESCE(af.media_id,c.media_uuid)
-            WHERE c.user_id=$3 AND c.media_type=0 AND (am.tmdb_id=mr.tmdb_id OR am.id=mr.id) AND am.library_id=ANY($2)) AS "completed!"
+            WHERE c.user_id=$3 AND c.media_type=0 AND am.library_id=ANY($2))
+        SELECT mr.id,mr.tmdb_id,mr.local_watch_id,mr.library_id,COALESCE(mm.title,mr.title) AS "title!",mm.runtime,wp.position,wp.duration,
+        mr.id IN (SELECT id FROM completed)
+            OR COALESCE(mr.tmdb_id IN (SELECT tmdb_id FROM completed WHERE tmdb_id IS NOT NULL),false) AS "completed!"
         FROM movie_references mr JOIN media_files f ON f.id=mr.file_id AND f.media_id=mr.id AND f.library_id=mr.library_id AND f.media_type='movie'
         LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id
         LEFT JOIN user_watch_progress wp ON wp.user_id=$3 AND wp.media_uuid=mr.id AND wp.media_type=0

@@ -6,6 +6,7 @@ use crate::{
     application::channels::*,
     database::repositories::{
         collections::channel_source::corpus_on,
+        transaction_retry::is_transaction_retry,
         watch_status::ledger::{
             self, ChannelViewingTarget, ConfirmedObservation,
         },
@@ -884,6 +885,39 @@ impl PostgresChannelRepository {
             disclose_session_on(&mut tx, &corpus, stored.session).await?;
         tx.commit().await?;
         Ok(stored.session)
+    }
+    /// The saved position of a channel whose programming cannot be resolved
+    /// at present. Its empty forecast is stale, so a client asks again.
+    async fn saved_personal_session(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        negotiation: ChannelNegotiation,
+    ) -> Result<PersonalChannelSessionV2> {
+        let mut tx = self.source_transaction().await?;
+        let corpus = corpus_on(&mut tx, owner).await?;
+        let stored = self.load_personal_on(&mut tx, owner, id).await?;
+        let sources = &stored.definition.sources;
+        require_collection(sources, negotiation)?;
+        let mut query = read::SourceQuery::default();
+        query.include(sources).map_err(contract_error)?;
+        if !query.readable_on(&mut tx, &corpus).await?.includes(sources) {
+            return Err(not_found());
+        }
+        let mut session = stored.session;
+        session.future = ChannelForecastV2 {
+            definition_revision: stored.definition.revision,
+            scheduler_revision: session.scheduler_revision,
+            policy_revision: corpus.policy_revision(),
+            corpus_revision: corpus.corpus_revision(),
+            evaluated_at: Utc::now().timestamp_millis(),
+            refresh_after_ms: PERSONAL_REFRESH_AFTER_MS,
+            stale: true,
+            ..Default::default()
+        };
+        let session = disclose_session_on(&mut tx, &corpus, session).await?;
+        tx.commit().await?;
+        Ok(session)
     }
     pub async fn archive_personal(
         &self,
@@ -2844,15 +2878,32 @@ impl PostgresChannelRepository {
             .map(ChannelDocument::Finite)
             .collect::<Vec<_>>();
         let ids=sqlx::query_scalar!("SELECT id AS \"id!\" FROM readable_channels WHERE owner_id=$1 AND document->>'kind'='personal' ORDER BY created_at,id" ,owner).fetch_all(&self.pool).await?;
+        // A definition needs access to its sources, not their programming.
+        // Resolving every source here lets one of them withhold the guide.
+        let mut tx = self.source_transaction().await?;
+        let corpus = corpus_on(&mut tx, owner).await?;
+        let mut stored = read::documents_on(&mut tx, owner, &ids).await?;
+        let mut definitions = Vec::with_capacity(ids.len());
+        let mut query = read::SourceQuery::default();
         for id in ids {
-            match self.personal_get(owner, id, negotiation).await {
-                Ok(definition) => {
-                    documents.push(ChannelDocument::Personal(definition))
-                }
-                Err(MediaError::NotFound(_)) => {}
-                Err(error) => return Err(error),
-            }
+            let Some(document) = stored.remove(&id) else {
+                continue;
+            };
+            let channel: StoredPersonal = serde_json::from_value(document)?;
+            require_collection(&channel.definition.sources, negotiation)?;
+            query
+                .include(&channel.definition.sources)
+                .map_err(contract_error)?;
+            definitions.push(channel.definition);
         }
+        let readable = query.readable_on(&mut tx, &corpus).await?;
+        tx.commit().await?;
+        documents.extend(
+            definitions
+                .into_iter()
+                .filter(|definition| readable.includes(&definition.sources))
+                .map(ChannelDocument::Personal),
+        );
         Ok(documents)
     }
     pub async fn mode_negotiated(
@@ -2869,7 +2920,20 @@ impl PostgresChannelRepository {
             .collect::<Vec<_>>();
         let ids=sqlx::query_scalar!("SELECT id AS \"id!\" FROM readable_channels WHERE owner_id=$1 AND document->>'kind'='personal' ORDER BY created_at,id" ,owner).fetch_all(&self.pool).await?;
         for id in ids {
-            match self.personal_session(owner, id, negotiation).await {
+            let session = match self
+                .personal_session(owner, id, negotiation)
+                .await
+            {
+                Err(error)
+                    if !matches!(error, MediaError::NotFound(_))
+                        && !is_transaction_retry(&error) =>
+                {
+                    tracing::warn!(channel = %id, %error, "Channel forecast failed; reading its saved position");
+                    self.saved_personal_session(owner, id, negotiation).await
+                }
+                session => session,
+            };
+            match session {
                 Ok(session) => {
                     sessions.push(ChannelSessionDocument::Personal(session))
                 }

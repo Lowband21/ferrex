@@ -3451,3 +3451,107 @@ async fn single_recipient_can_follow_a_personal_channel_without_moving_their_pla
     }
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn one_unresolved_channel_does_not_withhold_the_guide(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, _) = user(&pool).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let mut channels = Vec::new();
+    for _ in 0..2 {
+        let show = series(&pool, 3).await?;
+        let source =
+            standalone(show.media, ChannelProgressPolicy::Ordinary, None);
+        let channel =
+            create(&repo, user, vec![source], TurnLength::OneItem).await?;
+        channels.push((channel, show));
+    }
+    let (broken, show) = &channels[0];
+    // A rematch can leave the episodes under their former identity.
+    for table in ["season_references", "episode_references"] {
+        sqlx::query(&format!("UPDATE {table} SET tmdb_series_id=tmdb_series_id+1 WHERE series_id=$1"))
+            .bind(show.media.as_uuid()).execute(&pool).await?;
+    }
+    let error = repo
+        .personal_session(user, broken.id, negotiation())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("channel_source_identity_unavailable"),
+        "{error}"
+    );
+
+    let listed = repo.list_negotiated(user, negotiation()).await?;
+    assert_eq!(
+        listed,
+        channels
+            .iter()
+            .map(|(channel, _)| ChannelDocument::Personal(channel.clone()))
+            .collect::<Vec<_>>()
+    );
+    let sessions = repo.mode_negotiated(user, negotiation()).await?.sessions;
+    assert_eq!(sessions.len(), 2);
+    for (session, (channel, _)) in sessions.iter().zip(&channels) {
+        let ChannelSessionDocument::Personal(session) = session else {
+            panic!("expected a personal channel")
+        };
+        assert_eq!(session.channel_id, channel.id);
+        assert_eq!(session.future.stale, channel.id == broken.id);
+        assert_eq!(session.future.turns.is_empty(), channel.id == broken.id);
+    }
+    Ok(())
+}
+
+/// Every source read has a five second statement deadline.
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn a_long_watch_history_does_not_time_out_the_guide(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, _) = user(&pool).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let show = series(&pool, 600).await?;
+    // Alternate the two recorded identities: the title and its file.
+    for number in 2..=8 {
+        let other = series(&pool, 600).await?;
+        sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) SELECT $1,CASE WHEN episode_number%2=0 THEN id ELSE file_id END,3,$3 FROM episode_references WHERE series_id=$2")
+            .bind(user).bind(other.media.as_uuid()).bind(number).execute(&pool).await?;
+    }
+    sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) SELECT $1,CASE WHEN episode_number%2=0 THEN id ELSE file_id END,3,1 FROM episode_references WHERE series_id=$2 AND episode_number<=100")
+        .bind(user).bind(show.media.as_uuid()).execute(&pool).await?;
+    // Reviewed links share a watched mark between releases. Their keys are
+    // derived from the whole library, so reading them per episode is slow.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role=replica")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched) SELECT $1,'v1:tmdb:episode:'||tmdb_series_id||':1:'||episode_number,true FROM episode_references WHERE series_id<>$2 AND episode_number<=50")
+        .bind(user).bind(show.media.as_uuid()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO reviewed_watch_links(library_id,subject_id,item_id,source_key,target_key,episode_id,label,destination) SELECT $1,series_id,id,'v1:local:episode:'||row_number() OVER (ORDER BY id)||':1:1','v1:tmdb:episode:'||tmdb_series_id||':1:'||episode_number,1,'Release','Episode' FROM episode_references WHERE series_id<>$2 AND episode_number<=50")
+        .bind(lib().0).bind(show.media.as_uuid()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    sqlx::query("ANALYZE").execute(&pool).await?;
+    let source = standalone(show.media, ChannelProgressPolicy::Ordinary, None);
+    create(&repo, user, vec![source], TurnLength::OneItem).await?;
+
+    assert_eq!(repo.list_negotiated(user, negotiation()).await?.len(), 1);
+    let sessions = repo.mode_negotiated(user, negotiation()).await?.sessions;
+    let [ChannelSessionDocument::Personal(session)] = sessions.as_slice()
+    else {
+        panic!("expected one personal channel")
+    };
+    assert!(!session.future.stale);
+    assert_eq!(
+        session.future.turns[0].items[0].media_id, show.episodes[100],
+        "both kinds of completion are skipped"
+    );
+    Ok(())
+}
